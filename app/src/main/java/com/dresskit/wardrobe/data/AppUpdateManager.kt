@@ -110,17 +110,17 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Tüm cihazlardan hesap girişi ve şifre sıfırlama: kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap.",
-        "Mevcut kullanıcılar profillerini, gönderilerini ve mesajlarını kaybetmeden hesaplarına e-posta ve şifre ekleyebilir.",
-        "Profil açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri doğrudan ilgili içeriğe yönlendirir.",
-        "Masaüstü ve mobil kış ışık uyumu: üst yılbaşı ışıkları geniş PC ekranlarında tam uygulama sütununa hizalandı."
+        "Trendyol ve popüler mağaza linklerinden çok daha hızlı ve güvenilir fiyat, ürün adı, marka ve kategori/renk çekimi.",
+        "Paylaşılan kısa ürün linkleri (ty.gl, app.hb.biz) ve paylaşım metni içindeki bağlantılar otomatik ayıklanıp çözülür.",
+        "Bot korumalı mağazalarda bile akıllı kısmi doldurma ile ürün linki, adı, markası ve tahmini rengi kaybolmadan forma eklenir.",
+        "Ürün linkinden otomatik güvenli ürün fotoğrafı alma desteği ve geliştirilmiş istek listesi fiyat takibi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Cross-device sign-in & password reset: access the same account across PC, Web, and Android using username or email and password.",
-        "Existing users can add an email and password to protect their account without losing posts, followers, or messages.",
-        "Improved profile loading resilience and direct notification routing to the exact post, comment, or chat.",
-        "Desktop & mobile winter lights alignment: top holiday lights stay cleanly aligned to the app column on wide screens."
+        "Faster and more reliable price, title, brand, and category/color extraction from Trendyol and major storefront links.",
+        "Automatic extraction and resolution for shared short links (ty.gl, app.hb.biz) and links embedded in share messages.",
+        "Smart partial auto-fill on bot-protected stores so product link, title, brand, and color hints are preserved even when price is hidden.",
+        "Automatic safe product image fetching from links alongside improved wishlist price tracking."
     )
 
     /**

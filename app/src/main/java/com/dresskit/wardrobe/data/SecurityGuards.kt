@@ -38,6 +38,25 @@ object SecurityGuards {
         return true
     }
 
+    fun isSafePublicHttpOrHttpsUrl(raw: String, maxLen: Int = 1500): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > maxLen) return false
+        for (ch in trimmed) {
+            if (ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F) return false
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "https" && scheme != "http") return false
+        if (!uri.userInfo.isNullOrEmpty()) return false
+        val port = uri.port
+        if (scheme == "https" && port != -1 && port != 443) return false
+        if (scheme == "http" && port != -1 && port != 80) return false
+
+        val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+        if (host.isEmpty() || isDisallowedHostLiteral(host)) return false
+        return true
+    }
+
     private fun isDisallowedHostLiteral(host: String): Boolean {
         if (host == "localhost" ||
             host.endsWith(".localhost") ||

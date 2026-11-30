@@ -57,51 +57,99 @@ export function cleanGarmentTitleForName(colorId, subCategoryId, lang = 'TR') {
   return colorLabel ? `${colorLabel} ${subLabel}` : subLabel;
 }
 
-export function normalizeProductUrl(raw) {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.includes(' ') && !trimmed.toLowerCase().startsWith('https://')) {
-    const m = trimmed.match(/https:\/\/[^\s<>"'`]+/i);
-    if (m) return m[0].replace(/[.,;)\]>\?!]+$/, '');
+const NON_PRODUCT_PRICE_PHRASE_RX = /(?:taksit|ayl[ıi]k|\/ay\b|vade|pe[şs]in fiyat[ıi]na|installment|per\s*month|\/mo\b|kargo|teslimat|shipping|delivery|[üu]cretsiz|bedava|kupon|coupon|puan|cashback|kazan[çc]|minimum\s*sepet|alt\s*limit|ve\s*[üu]zeri|indirim\s*kodu|hediye\s*[çc]eki)/i;
+const INSTALLMENT_MULT_RX = /\b\d{1,2}\s*[x×]\s*(?:₺|tl|try|\$|€|£)?\s*\d/i;
+
+function encodeNonAsciiUrl(url) {
+  let out = '';
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+    if (code < 0x80) {
+      out += url[i];
+    } else {
+      // Handle surrogate pairs cleanly
+      const cp = url.codePointAt(i);
+      const ch = String.fromCodePoint(cp);
+      if (cp > 0xFFFF) i++;
+      out += encodeURIComponent(ch);
+    }
   }
-  return trimmed;
+  return out;
 }
 
-export function parsePrice(text) {
-  const cleaned = (text || '').trim();
+export function extractProductUrlFromText(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const m = trimmed.match(/https?:\/\/[^\s<>"'`]+/i);
+  if (!m) {
+    return encodeNonAsciiUrl(trimmed);
+  }
+  let candidate = m[0].replace(/[.,;)\]>\?!'"»”]+$/, '');
+  return encodeNonAsciiUrl(candidate);
+}
+
+export function normalizeProductUrl(raw) {
+  return extractProductUrlFromText(raw);
+}
+
+export function detectCurrencyCode(text = '') {
+  const s = String(text || '');
+  if (/(?:₺|\bTL\b|\bTRY\b)/i.test(s)) return 'TRY';
+  if (/(?:\$|\bUSD\b)/i.test(s)) return 'USD';
+  if (/(?:€|\bEUR\b)/i.test(s)) return 'EUR';
+  if (/(?:£|\bGBP\b)/i.test(s)) return 'GBP';
+  return 'TRY';
+}
+
+export function formatPrice(value, template = '') {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '';
+  const hasFraction = Math.abs(value - Math.trunc(value)) > 0.005;
+  const formatted = new Intl.NumberFormat('tr-TR', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: hasFraction ? 2 : 0
+  }).format(value);
+  const t = String(template || '');
+  if (t.includes('$') || /\bUSD\b/i.test(t)) return `$${formatted}`;
+  if (t.includes('€') || /\bEUR\b/i.test(t)) return `${formatted} €`;
+  if (t.includes('£') || /\bGBP\b/i.test(t)) return `£${formatted}`;
+  if (t.includes('₺') && !/\bTL\b/i.test(t)) return `${formatted} ₺`;
+  return `${formatted} TL`;
+}
+
+export function parseNormalizedPrice(text, { currencyHint = '', minValue = 1, maxValue = 1000000 } = {}) {
+  const cleaned = String(text || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
   if (!cleaned) return null;
-  const m = cleaned.match(/([0-9][0-9.,]{0,12})/);
+  if (NON_PRODUCT_PRICE_PHRASE_RX.test(cleaned) || INSTALLMENT_MULT_RX.test(cleaned)) {
+    return null;
+  }
+  const m = cleaned.match(/([0-9][0-9.,\s]{0,13}[0-9]|[0-9])/);
   if (!m) return null;
-  let num = m[1];
+  let num = m[1].replace(/\s+/g, '');
   if (num.includes(',') && num.includes('.')) {
     num = num.lastIndexOf(',') > num.lastIndexOf('.')
       ? num.replaceAll('.', '').replace(',', '.')
       : num.replaceAll(',', '');
   } else if (num.includes(',')) {
     const parts = num.split(',');
-    num = (parts[parts.length - 1].length === 3 && parts[0].length <= 3)
+    num = (parts.length >= 2 && parts[parts.length - 1].length === 3 && parts[0].length <= 3)
       ? num.replaceAll(',', '')
       : num.replace(',', '.');
   } else if (num.includes('.')) {
     const parts = num.split('.');
-    if (parts[parts.length - 1].length === 3 && parts.length >= 2) {
+    if (parts.length >= 2 && parts[parts.length - 1].length === 3 && parts.slice(1).every((p) => p.length === 3)) {
       num = num.replaceAll('.', '');
     }
   }
   const v = parseFloat(num);
-  return (!Number.isNaN(v) && v > 0 && v < 1000000) ? v : null;
+  if (Number.isNaN(v) || v < minValue || v >= maxValue) return null;
+  const rounded = Math.round(v * 100) / 100;
+  const currency = detectCurrencyCode(cleaned + ' ' + currencyHint);
+  const formatted = formatPrice(rounded, currency === 'TRY' ? 'TL' : currency);
+  return { value: rounded, currency, formatted };
 }
 
-export function formatPrice(value, template = '') {
-  const hasFraction = Math.abs(value - Math.trunc(value)) > 0.01;
-  const formatted = new Intl.NumberFormat('tr-TR', {
-    minimumFractionDigits: hasFraction ? 2 : 0,
-    maximumFractionDigits: hasFraction ? 2 : 0
-  }).format(value);
-  if (template.includes('$')) return `$${formatted}`;
-  if (template.includes('€')) return `${formatted} €`;
-  if (template.includes('£')) return `£${formatted}`;
-  return `${formatted} ₺`;
+export function parsePrice(text) {
+  return parseNormalizedPrice(text)?.value ?? null;
 }
 
 // Store Search Links (1:1 port of StoreSearchLinks.kt)

@@ -736,17 +736,19 @@ private fun DressKitApp(
         ensureNotificationPermission()
         scope.launch {
             isCheckingPrices = true
-            val live = PriceTrackerService.fetchProductPrice(targetItem.productUrl)
+            val meta = PriceTrackerService.fetchProductMetadata(targetItem.productUrl, context)
             isCheckingPrices = false
-            if (live == null) {
+            val livePrice = meta?.price
+            if (livePrice == null || livePrice <= 0.0) {
                 Toast.makeText(
                     context,
-                    if (isEn) "Could not read price from link" else "Linkten fiyat okunamadı",
-                    Toast.LENGTH_SHORT
+                    meta?.localizedMessage(isEn)
+                        ?: if (isEn) "Could not read price from link" else "Linkten fiyat okunamadı",
+                    Toast.LENGTH_LONG
                 ).show()
                 return@launch
             }
-            val (livePrice, liveFormatted) = live
+            val liveFormatted = meta.formattedPrice.ifBlank { PriceTrackerService.formatPrice(livePrice, targetItem.priceText) }
             val baseline = targetItem.lastCheckedPrice.takeIf { it > 0.0 }
                 ?: PriceTrackerService.parsePrice(targetItem.priceText)
 
@@ -3545,11 +3547,28 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.285",
+        version = "v1.43.286",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.285",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Tüm cihazlardan hesap girişi ve şifre sıfırlama: kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap.",
+            "Mevcut kullanıcılar profillerini, gönderilerini ve mesajlarını kaybetmeden hesaplarına e-posta ve şifre ekleyebilir.",
+            "Profil açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri doğrudan ilgili içeriğe yönlendirir.",
+            "Masaüstü ve mobil kış ışık uyumu: üst yılbaşı ışıkları geniş PC ekranlarında tam uygulama sütununa hizalandı."
+        ),
+        bulletsEn = listOf(
+            "Cross-device sign-in & password reset: access the same account across PC, Web, and Android using username or email and password.",
+            "Existing users can add an email and password to protect their account without losing posts, followers, or messages.",
+            "Improved profile loading resilience and direct notification routing to the exact post, comment, or chat.",
+            "Desktop & mobile winter lights alignment: top holiday lights stay cleanly aligned to the app column on wide screens."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.284",

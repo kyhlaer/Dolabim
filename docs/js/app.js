@@ -46,13 +46,16 @@ import {
 } from './backup.js';
 import {
   applyFetchedPriceToItem,
+  fetchProductMetadata,
   fetchProductPrice,
   isPriceReminderEnabled,
+  isSafeProductUrl,
   markAutoPriceCheckDone,
   requestPriceNotificationPermission,
   setPriceReminderEnabled,
   shouldRunAutoPriceCheck,
-  showPriceDropBrowserNotification
+  showPriceDropBrowserNotification,
+  upgradeHttpToHttps
 } from './price-tracker.js';
 import {
   escHtml,
@@ -241,11 +244,12 @@ let isCheckingWishlistPrices = false;
 async function checkSingleWishlistItemPrice(targetItemId) {
   const lang = getLang();
   const target = (appState.items || []).find((x) => x.id === targetItemId);
-  if (!target || !isSafePublicHttpsUrl(target.productUrl)) {
-    showToast(localizedText(lang, 'Önce geçerli bir https:// ürün linki ekle', 'Add a valid https:// product link first'));
+  if (!target || !isSafeProductUrl(target.productUrl)) {
+    showToast(localizedText(lang, 'Önce geçerli bir genel http:// veya https:// ürün linki ekle', 'Add a valid public http:// or https:// product link first'));
     return;
   }
-  const fetched = await fetchProductPrice(target.productUrl);
+  const meta = await fetchProductMetadata(target.productUrl);
+  const fetched = meta?.price;
   if (fetched && fetched > 0) {
     const res = applyFetchedPriceToItem(target, fetched, lang);
     appState.items = (appState.items || []).map((x) => (x.id === targetItemId ? res.updatedItem : x));
@@ -263,14 +267,16 @@ async function checkSingleWishlistItemPrice(targetItemId) {
       showToast(localizedText(lang, `Güncel fiyat: ${res.formatted}`, `Current price: ${res.formatted}`));
     }
   } else {
-    showToast(localizedText(lang, 'Bu mağazadan fiyat otomatik okunamadı. Fiyatı elle güncelleyebilirsin.', 'Could not auto-read price from this store. You can update it manually.'));
+    showToast(meta
+      ? (lang === 'TR' ? meta.userMessageTr : meta.userMessageEn)
+      : localizedText(lang, 'Bu mağazadan fiyat otomatik okunamadı. Fiyatı elle güncelleyebilirsin.', 'Could not auto-read price from this store. You can update it manually.'));
   }
 }
 
 async function checkAllWishlistPricesNow({ silent = false } = {}) {
   if (isCheckingWishlistPrices) return;
   const lang = getLang();
-  const tracked = (appState.items || []).filter((it) => it.isWishlist && isSafePublicHttpsUrl(it.productUrl));
+  const tracked = (appState.items || []).filter((it) => it.isWishlist && isSafeProductUrl(it.productUrl));
   if (tracked.length === 0) {
     if (!silent) showToast(localizedText(lang, 'Link ekli istek listesi ürünü yok', 'No tracked wishlist items with links'));
     return;
@@ -282,7 +288,7 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
   const dropSummaries = [];
   try {
     for (const item of tracked) {
-      const fetched = await fetchProductPrice(item.productUrl);
+      const fetched = await fetchProductPrice(item.productUrl, { bulkMode: true });
       if (fetched && fetched > 0) {
         checked += 1;
         const latest = (appState.items || []).find((x) => x.id === item.id) || item;
@@ -1758,10 +1764,11 @@ async function openAddEditItemModal({
         </div>
         <div id="aeWishFields" class="${isWish ? '' : 'hidden'}" style="display:flex; flex-direction:column; gap:10px; margin-top:10px;">
           <input type="text" class="input-pill" id="aePriceInput" placeholder="${esc(st.pricePlaceholder)}" value="${esc(priceText)}" />
-          <input type="url" class="input-pill" id="aeUrlInput" placeholder="https://... (${localizedText(lang, 'Ürün linki (Fiyat düşünce bildirim için)', 'Product Link')})" value="${esc(productUrl)}" />
+          <input type="url" class="input-pill" id="aeUrlInput" placeholder="https://... (${localizedText(lang, 'Ürün linki (otomatik bilgi & fiyat bildirimi için)', 'Product Link (auto-fill & price alerts)')})" value="${esc(productUrl)}" />
           <button type="button" class="btn-accent-outline" id="aeFetchPriceBtn" style="width:100%; margin:0; padding:9px 12px; font-size:13px;">
-            ${svgIcon('notificationsActive', 16)} ${localizedText(lang, 'Linkten Fiyat Çek', 'Fetch Price from Link')}
+            ${svgIcon('notificationsActive', 16)} ${localizedText(lang, 'Linkten Fiyat & Bilgi Çek', 'Fetch from Link')}
           </button>
+          <div id="aePriceFetchNote" class="muted-note hidden" style="font-size:12px; color:var(--accent); line-height:1.4;"></div>
         </div>
       </div>
 
@@ -2014,33 +2021,76 @@ async function openAddEditItemModal({
       modalEl.querySelector('#aeUrlInput').addEventListener('change', (e) => {
         e.target.value = normalizeProductUrl(e.target.value);
       });
+      modalEl.querySelector('#aeUrlInput').addEventListener('paste', () => {
+        setTimeout(() => {
+          const el = modalEl.querySelector('#aeUrlInput');
+          if (el && /https?:\/\//i.test(el.value) && /\s/.test(el.value.trim())) {
+            el.value = normalizeProductUrl(el.value);
+          }
+        }, 0);
+      });
       modalEl.querySelector('#aeFetchPriceBtn')?.addEventListener('click', async () => {
         const urlInp = modalEl.querySelector('#aeUrlInput');
         const priceInp = modalEl.querySelector('#aePriceInput');
+        const nameInp = modalEl.querySelector('#aeNameInput');
+        const notesInp = modalEl.querySelector('#aeNotesInput');
         const fetchBtn = modalEl.querySelector('#aeFetchPriceBtn');
+        const noteEl = modalEl.querySelector('#aePriceFetchNote');
         const normUrl = normalizeProductUrl(urlInp?.value || '');
         if (urlInp) urlInp.value = normUrl;
-        if (!isSafePublicHttpsUrl(normUrl)) {
-          showToast(localizedText(lang, 'Önce geçerli bir https:// ürün linki yapıştır', 'Paste a valid https:// product URL first'));
+        if (!isSafeProductUrl(normUrl)) {
+          const msg = localizedText(lang, 'Önce geçerli bir genel http:// veya https:// ürün linki yapıştır', 'Paste a valid public http:// or https:// product URL first');
+          if (noteEl) { noteEl.textContent = msg; noteEl.classList.remove('hidden'); }
+          showToast(msg);
           return;
         }
         if (fetchBtn) {
           fetchBtn.disabled = true;
-          fetchBtn.innerHTML = `<span class="spinner"></span> ${localizedText(lang, 'Fiyat çekiliyor...', 'Fetching price...')}`;
+          fetchBtn.innerHTML = `<span class="spinner"></span> ${localizedText(lang, 'Bilgiler çekiliyor...', 'Fetching details...')}`;
         }
+        if (noteEl) noteEl.classList.add('hidden');
         try {
-          const val = await fetchProductPrice(normUrl);
-          if (val && val > 0) {
-            const formatted = formatPrice(val, priceInp?.value || '');
-            if (priceInp) priceInp.value = formatted;
-            showToast(localizedText(lang, `Fiyat çekildi: ${formatted}`, `Price fetched: ${formatted}`));
+          const meta = await fetchProductMetadata(normUrl);
+          if (meta) {
+            if (urlInp && meta.resolvedUrl) urlInp.value = meta.resolvedUrl;
+            if (meta.price && meta.price > 0) {
+              const formatted = meta.formattedPrice || formatPrice(meta.price, priceInp?.value || 'TL');
+              if (priceInp) priceInp.value = formatted;
+            }
+            const displayTitle = (meta.title && meta.brand && !meta.title.toLocaleLowerCase('tr-TR').includes(meta.brand.toLocaleLowerCase('tr-TR')))
+              ? `${meta.brand} ${meta.title}`.slice(0, 120)
+              : (meta.title || '').slice(0, 120);
+            if (displayTitle && (!userEditedName || !nameVal.trim())) {
+              nameVal = displayTitle;
+              if (nameInp) nameInp.value = displayTitle;
+              autoPredictedBadge = true;
+              syncAutoBadge();
+            }
+            if (meta.categoryHint && meta.subCategoryHint && (!isEditing || studioPhotos.length === 0)) {
+              cat = meta.categoryHint;
+              subCat = meta.subCategoryHint;
+              renderTaxonomies();
+            }
+            if (meta.colorHint && colors.length === 0) {
+              colors.push(meta.colorHint);
+              colorStripEl.querySelector(`[data-col="${escapeCssAttr(meta.colorHint)}"]`)?.classList.add('selected');
+            }
+            if (meta.brand && notesInp && !notesInp.value.trim()) {
+              notes = localizedText(lang, `Marka: ${meta.brand}`, `Brand: ${meta.brand}`);
+              notesInp.value = notes;
+            }
+            const msg = lang === 'TR' ? meta.userMessageTr : meta.userMessageEn;
+            if (noteEl) { noteEl.textContent = msg; noteEl.classList.remove('hidden'); }
+            showToast(msg);
           } else {
-            showToast(localizedText(lang, 'Fiyat otomatik okunamadı, elle girebilirsin', 'Could not auto-read price, enter it manually'));
+            const msg = localizedText(lang, 'Fiyat otomatik okunamadı, elle girebilirsin', 'Could not auto-read price, enter it manually');
+            if (noteEl) { noteEl.textContent = msg; noteEl.classList.remove('hidden'); }
+            showToast(msg);
           }
         } finally {
           if (fetchBtn) {
             fetchBtn.disabled = false;
-            fetchBtn.innerHTML = `${svgIcon('notificationsActive', 16)} ${localizedText(lang, 'Linkten Fiyat Çek', 'Fetch Price from Link')}`;
+            fetchBtn.innerHTML = `${svgIcon('notificationsActive', 16)} ${localizedText(lang, 'Linkten Fiyat & Bilgi Çek', 'Fetch from Link')}`;
           }
         }
       });
@@ -2159,9 +2209,10 @@ async function openAddEditItemModal({
         }
         const finalName = modalEl.querySelector('#aeNameInput').value.trim() || displaySubCategory(subCat, lang);
         const finalPrice = modalEl.querySelector('#aePriceInput').value.trim();
-        const finalUrl = normalizeProductUrl(modalEl.querySelector('#aeUrlInput').value);
+        const rawFinalUrl = normalizeProductUrl(modalEl.querySelector('#aeUrlInput').value);
+        const finalUrl = rawFinalUrl ? (upgradeHttpToHttps(rawFinalUrl) || rawFinalUrl) : '';
         if (isWish && finalUrl && !isSafePublicHttpsUrl(finalUrl)) {
-          showToast(localizedText(lang, 'Ürün linki geçerli bir genel https:// adresi olmalı', 'Product link must be a valid public https:// URL'));
+          showToast(localizedText(lang, 'Ürün linki geçerli bir genel http:// veya https:// adresi olmalı', 'Product link must be a valid public http:// or https:// URL'));
           return;
         }
         const finalNotes = modalEl.querySelector('#aeNotesInput').value.trim();

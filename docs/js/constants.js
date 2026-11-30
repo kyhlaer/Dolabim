@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.43.285';
+export const APP_VERSION = 'v1.43.286';
 
 export const APP_LANGUAGES = [
   { code: 'TR', htmlLang: 'tr', label: 'Türkçe' },
@@ -218,7 +218,7 @@ export const STRINGS = {
     themeLabel: 'Tema Seçimi',
     languageLabel: 'Dil / Language',
     studioPromptBtn: 'Stüdyo Fotoğraf Promptu',
-    releaseNotesBtn: 'Sürüm Notları (v1.43.285)',
+    releaseNotesBtn: 'Sürüm Notları (v1.43.286)',
     releaseNotesTitle: 'Sürüm Notları',
     copyPrompt: 'Promptu Kopyala',
     copiedMsg: 'Prompt panoya kopyalandı',
@@ -277,7 +277,7 @@ export const STRINGS = {
     themeLabel: 'Theme Style',
     languageLabel: 'Language / Dil',
     studioPromptBtn: 'Studio Photo Prompt',
-    releaseNotesBtn: 'Release Notes (v1.43.285)',
+    releaseNotesBtn: 'Release Notes (v1.43.286)',
     releaseNotesTitle: 'Release Notes',
     copyPrompt: 'Copy Prompt',
     copiedMsg: 'Prompt copied to clipboard',
@@ -321,7 +321,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Kleiderschrank füllen', emptyWardrobeBody: 'Kleidung fotografieren oder aus der Galerie wählen, zuschneiden und automatisch Farbe & Typ erkennen.',
     takePhotoAdd: 'Foto aufnehmen', pickFromGallery: 'Aus Galerie wählen', noFilterMatch: 'Keine passenden Teile gefunden', clearFilters: 'Filter löschen',
     settingsTitle: 'Design & Einstellungen', themeLabel: 'Theme-Stil', languageLabel: 'Sprache / Language',
-    studioPromptBtn: 'Studio-Foto-Prompt', releaseNotesBtn: 'Versionshinweise (v1.43.285)', releaseNotesTitle: 'Versionshinweise',
+    studioPromptBtn: 'Studio-Foto-Prompt', releaseNotesBtn: 'Versionshinweise (v1.43.286)', releaseNotesTitle: 'Versionshinweise',
     copyPrompt: 'Prompt kopieren', copiedMsg: 'Prompt kopiert', close: 'Schließen', ok: 'Fertig',
     outfitsSubtitle: '7-Tage-Wetter & Farbharmonie', tryOn3D: '3D-Anprobe', create: 'Erstellen',
     needTwoItemsTitle: 'Mindestens 2 Teile hinzufügen', needTwoItemsBody: 'Füge Oberteile, Hosen oder Schuhe hinzu.',
@@ -340,7 +340,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Créer votre dressing', emptyWardrobeBody: 'Prenez vos vêtements en photo ou choisissez depuis la galerie avec détourage studio et détection auto.',
     takePhotoAdd: 'Prendre une photo', pickFromGallery: 'Galerie', noFilterMatch: 'Aucun article correspondant', clearFilters: 'Réinitialiser',
     settingsTitle: 'Apparence & Paramètres', themeLabel: 'Thème', languageLabel: 'Langue / Language',
-    studioPromptBtn: 'Prompt Photo Studio', releaseNotesBtn: 'Notes de version (v1.43.285)', releaseNotesTitle: 'Notes de version',
+    studioPromptBtn: 'Prompt Photo Studio', releaseNotesBtn: 'Notes de version (v1.43.286)', releaseNotesTitle: 'Notes de version',
     copyPrompt: 'Copier le prompt', copiedMsg: 'Prompt copié', close: 'Fermer', ok: 'Valider',
     outfitsSubtitle: 'Météo 7 jours & harmonie des couleurs', tryOn3D: 'Cabine 3D', create: 'Créer',
     needTwoItemsTitle: 'Ajoutez au moins 2 pièces', needTwoItemsBody: 'Ajoutez des hauts, bas ou chaussures.',
@@ -359,7 +359,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Crea tu armario', emptyWardrobeBody: 'Fotografía tu ropa o elige de la galería, recorta y detecta colores y tipo automáticamente.',
     takePhotoAdd: 'Tomar foto', pickFromGallery: 'Galería', noFilterMatch: 'Sin prendas coincidentes', clearFilters: 'Limpiar filtros',
     settingsTitle: 'Aspecto y Ajustes', themeLabel: 'Tema', languageLabel: 'Idioma / Language',
-    studioPromptBtn: 'Prompt Foto Estudio', releaseNotesBtn: 'Notas de versión (v1.43.285)', releaseNotesTitle: 'Notas de versión',
+    studioPromptBtn: 'Prompt Foto Estudio', releaseNotesBtn: 'Notas de versión (v1.43.286)', releaseNotesTitle: 'Notas de versión',
     copyPrompt: 'Copiar prompt', copiedMsg: 'Prompt copiado', close: 'Cerrar', ok: 'Listo',
     outfitsSubtitle: 'Clima 7 días y armonía de color', tryOn3D: 'Probador 3D', create: 'Crear',
     needTwoItemsTitle: 'Añade al menos 2 prendas', needTwoItemsBody: 'Añade partes de arriba, abajo o calzado.',
@@ -378,7 +378,7 @@ export const STRINGS = {
     emptyWardrobeTitle: '创建你的衣橱', emptyWardrobeBody: '拍摄衣物或从相册选择，支持裁剪、自动抠图与色系及款式识别。',
     takePhotoAdd: '拍照添加', pickFromGallery: '相册选择', noFilterMatch: '暂无符合条件的单品', clearFilters: '清除筛选',
     settingsTitle: '外观与设置', themeLabel: '主题风格', languageLabel: '语言 / Language',
-    studioPromptBtn: '影棚白底图提示词', releaseNotesBtn: '更新日志 (v1.43.285)', releaseNotesTitle: '更新日志',
+    studioPromptBtn: '影棚白底图提示词', releaseNotesBtn: '更新日志 (v1.43.286)', releaseNotesTitle: '更新日志',
     copyPrompt: '复制提示词', copiedMsg: '已复制到剪贴板', close: '关闭', ok: '确定',
     outfitsSubtitle: '7天天气预报与色彩搭配', tryOn3D: '3D试衣间', create: '新建',
     needTwoItemsTitle: '至少添加 2 件衣物', needTwoItemsBody: '添加上装、下装或鞋子后，即可在此获取基于天气的智能穿搭建议。',
@@ -398,38 +398,53 @@ export const STUDIO_ECOMMERCE_PROMPT =
 
 export const WHATS_NEW_HIGHLIGHTS = [
   {
-    icon: 'key',
-    titleTr: 'Tüm Cihazlardan Hesap Girişi & Şifre Sıfırlama',
-    descTr: "Kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap; mevcut hesabına şifre ekle veya şifreni kolayca sıfırla.",
-    titleEn: 'Cross-Device Sign-In & Password Reset',
-    descEn: 'Sign in to the same account from PC, Web, and Android using username or email and password, add a password to an existing account, or reset it anytime.'
+    icon: 'notificationsActive',
+    titleTr: 'Trendyol & Mağaza Linklerinden Hızlı Fiyat Çekimi',
+    descTr: 'Trendyol ve popüler mağaza linklerinden çok daha hızlı ve güvenilir fiyat, ürün adı, marka ve kategori/renk çekimi.',
+    titleEn: 'Fast Price & Detail Fetch from Store Links',
+    descEn: 'Faster and more reliable price, title, brand, and category/color extraction from Trendyol and major storefront links.'
   },
   {
-    icon: 'newReleases',
-    titleTr: 'Profil Açılma & Bildirim İyileştirmeleri',
-    descTr: 'Profil ziyaretlerinde açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri seni doğrudan ilgili içeriğe götürür.',
-    titleEn: 'Profile Resilience & Notification Routing',
-    descEn: 'Improved profile loading resilience and direct notification routing to the exact post, comment, or conversation.'
+    icon: 'openInNew',
+    titleTr: 'Paylaşılan Kısa Link Desteği',
+    descTr: 'Paylaşılan kısa ürün linkleri (ty.gl, app.hb.biz) ve paylaşım metni içindeki bağlantılar otomatik ayıklanıp çözülür.',
+    titleEn: 'Shared Short-Link Support',
+    descEn: 'Automatic extraction and resolution for shared short links (ty.gl, app.hb.biz) and links embedded in share messages.'
   },
   {
-    icon: 'snowflake',
-    titleTr: 'Masaüstü & Mobil Kış Işık Uyumu',
-    descTr: 'Üst yılbaşı ışıkları geniş ekranlarda uygulama sütununa tam hizalandı; tüm ekranda kar yağışı ve alt menüdeki kar birikimi pürüzsüz çalışıyor.',
-    titleEn: 'Desktop & Mobile Winter Lights Alignment',
-    descEn: 'Top holiday lights align cleanly to the app column on desktop screens while full-screen snowfall and dock snow remain smooth across devices.'
+    icon: 'autoFix',
+    titleTr: 'Bot Korumalı Sitelerde Akıllı Kısmi Doldurma',
+    descTr: 'Bot korumalı mağazalarda bile akıllı kısmi doldurma ile ürün linki, adı, markası ve tahmini rengi kaybolmadan forma eklenir.',
+    titleEn: 'Smart Partial Fill on Protected Stores',
+    descEn: 'Smart partial auto-fill on bot-protected stores so product link, title, brand, and color hints are preserved even when price is hidden.'
   },
   {
-    icon: 'explore',
-    titleTr: '112 Kombinlik İlham & Moduna Göre Kombin',
-    descTr: '6 modern tarz, tüm mevsim seçenekleri, ten uyumu rozetleri ve Kombinler sekmesinin en üstünde açılıp kapanabilen Moduna Göre Kombin.',
-    titleEn: '112-Look Catalog & Outfit by Mood',
-    descEn: '6 modern styles, all seasons, live skin-tone match badges, and the collapsible Outfit by Mood builder at the top of Outfits.'
+    icon: 'photoLibrary',
+    titleTr: 'Otomatik Ürün Fotoğrafı & Fiyat Takibi',
+    descTr: 'Ürün linkinden otomatik güvenli ürün fotoğrafı alma desteği ve geliştirilmiş istek listesi fiyat takibi.',
+    titleEn: 'Auto Product Photos & Price Tracking',
+    descEn: 'Automatic safe product image fetching from links alongside improved wishlist price tracking.'
   }
 ];
 
 export const RELEASE_NOTES_HISTORY = [
   {
     version: `${APP_VERSION} (Web & PWA)`, badgeTr: 'Güncel', badgeEn: 'Current',
+    bulletsTr: [
+      'Trendyol ve popüler mağaza linklerinden çok daha hızlı ve güvenilir fiyat, ürün adı, marka ve kategori/renk çekimi.',
+      'Paylaşılan kısa ürün linkleri (ty.gl, app.hb.biz) ve paylaşım metni içindeki bağlantılar otomatik ayıklanıp çözülür.',
+      'Bot korumalı mağazalarda bile akıllı kısmi doldurma ile ürün linki, adı, markası ve tahmini rengi kaybolmadan forma eklenir.',
+      'Ürün linkinden otomatik güvenli ürün fotoğrafı alma desteği ve geliştirilmiş istek listesi fiyat takibi.'
+    ],
+    bulletsEn: [
+      'Faster and more reliable price, title, brand, and category/color extraction from Trendyol and major storefront links.',
+      'Automatic extraction and resolution for shared short links (ty.gl, app.hb.biz) and links embedded in share messages.',
+      'Smart partial auto-fill on bot-protected stores so product link, title, brand, and color hints are preserved even when price is hidden.',
+      'Automatic safe product image fetching from links alongside improved wishlist price tracking.'
+    ]
+  },
+  {
+    version: 'v1.43.285 (Web & PWA)', badgeTr: null, badgeEn: null,
     bulletsTr: [
       "Tüm cihazlardan hesap girişi ve şifre sıfırlama: kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap.",
       'Mevcut kullanıcılar profillerini, gönderilerini ve mesajlarını kaybetmeden hesaplarına e-posta ve şifre ekleyebilir.',

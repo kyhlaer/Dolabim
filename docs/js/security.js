@@ -127,6 +127,27 @@ export function isSafePublicHttpsUrl(raw, maxLen = 1000) {
   return true;
 }
 
+export function isSafePublicHttpOrHttpsUrl(raw, maxLen = 1500) {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen) return false;
+  if (/[\s\x00-\x1F\x7F]/.test(trimmed)) return false;
+
+  let u;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (u.username || u.password) return false;
+  if (u.protocol === 'https:' && u.port !== '' && u.port !== '443') return false;
+  if (u.protocol === 'http:' && u.port !== '' && u.port !== '80') return false;
+  if (isDisallowedHostLiteral(u.hostname)) return false;
+  return true;
+}
+
 export function isSafeImageDataUrl(url, maxLen = 25 * 1024 * 1024) {
   if (typeof url !== 'string' || url.length === 0 || url.length > maxLen) return false;
   return /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url);

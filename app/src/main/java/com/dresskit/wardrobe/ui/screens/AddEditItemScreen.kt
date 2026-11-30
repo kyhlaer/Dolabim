@@ -418,7 +418,8 @@ fun AddEditItemScreen(
                                     notes.trim(),
                                     isWishlist,
                                     priceText.trim(),
-                                    PriceTrackerService.normalizeProductUrl(productUrl),
+                                    com.dresskit.wardrobe.data.ProductMetadataParser.upgradeHttpToHttps(productUrl)
+                                        .ifEmpty { PriceTrackerService.normalizeProductUrl(productUrl) },
                                     lastCheckedPrice.takeIf { it > 0.0 }
                                         ?: PriceTrackerService.parsePrice(priceText)
                                         ?: 0.0,
@@ -456,7 +457,8 @@ fun AddEditItemScreen(
                                 notes.trim(),
                                 isWishlist,
                                 priceText.trim(),
-                                PriceTrackerService.normalizeProductUrl(productUrl),
+                                com.dresskit.wardrobe.data.ProductMetadataParser.upgradeHttpToHttps(productUrl)
+                                    .ifEmpty { PriceTrackerService.normalizeProductUrl(productUrl) },
                                 lastCheckedPrice.takeIf { it > 0.0 }
                                     ?: PriceTrackerService.parsePrice(priceText)
                                     ?: 0.0,
@@ -550,7 +552,10 @@ fun AddEditItemScreen(
                         OutlinedTextField(
                             value = productUrl,
                             onValueChange = { raw ->
-                                productUrl = if (raw.contains("https://", ignoreCase = true) && raw.trim().contains(' ')) {
+                                productUrl = if (
+                                    (raw.contains("https://", ignoreCase = true) || raw.contains("http://", ignoreCase = true)) &&
+                                    raw.trim().any { it.isWhitespace() }
+                                ) {
                                     PriceTrackerService.normalizeProductUrl(raw)
                                 } else {
                                     raw
@@ -560,9 +565,9 @@ fun AddEditItemScreen(
                             label = {
                                 Text(
                                     if (isEn) {
-                                        "Product Link (https:// for price-drop alerts)"
+                                        "Product Link (for auto-fill & price-drop alerts)"
                                     } else {
-                                        "Ürün Linki (Fiyat düşünce bildirim için)"
+                                        "Ürün Linki (otomatik bilgi & fiyat bildirimi için)"
                                     }
                                 )
                             },
@@ -602,26 +607,59 @@ fun AddEditItemScreen(
                                             if (cleanUrl.isNotEmpty() && cleanUrl != productUrl) {
                                                 productUrl = cleanUrl
                                             }
-                                            val result = PriceTrackerService.fetchProductPrice(cleanUrl)
-                                            isFetchingPrice = false
-                                            if (result != null) {
-                                                lastCheckedPrice = result.first
-                                                priceText = result.second
-                                                priceFetchNote = if (isEn) {
-                                                    "Live price fetched: ${result.second}"
-                                                } else {
-                                                    "Güncel fiyat çekildi: ${result.second}"
+                                            val meta = PriceTrackerService.fetchProductMetadata(cleanUrl, context)
+                                            if (meta != null) {
+                                                if (meta.resolvedUrl.isNotBlank()) {
+                                                    productUrl = meta.resolvedUrl
                                                 }
+                                                if (meta.price != null && meta.price > 0.0) {
+                                                    lastCheckedPrice = meta.price
+                                                    priceText = meta.formattedPrice
+                                                }
+                                                val displayTitle = when {
+                                                    meta.title.isNotBlank() && meta.brand.isNotBlank() &&
+                                                        !meta.title.contains(meta.brand, ignoreCase = true) ->
+                                                        "${meta.brand} ${meta.title}".take(120)
+                                                    meta.title.isNotBlank() -> meta.title.take(120)
+                                                    else -> ""
+                                                }
+                                                if (displayTitle.isNotBlank() && (!userEditedName || name.isBlank())) {
+                                                    name = displayTitle
+                                                    autoPredictedBadge = true
+                                                }
+                                                if (meta.categoryHint != null && meta.subCategoryHint != null && (!isEditing || studioPhotos.isEmpty())) {
+                                                    category = meta.categoryHint
+                                                    subCategory = meta.subCategoryHint
+                                                }
+                                                if (meta.colorHint != null && colors.isEmpty()) {
+                                                    colors.add(meta.colorHint)
+                                                }
+                                                if (meta.brand.isNotBlank() && notes.isBlank()) {
+                                                    notes = if (isEn) "Brand: ${meta.brand}" else "Marka: ${meta.brand}"
+                                                }
+                                                if (studioPhotos.isEmpty() && meta.imageUrls.isNotEmpty()) {
+                                                    val savedPhoto = PriceTrackerService.downloadSafeProductImageToStorage(
+                                                        context,
+                                                        meta.imageUrls.first()
+                                                    )
+                                                    if (savedPhoto != null) {
+                                                        studioPhotos.add(savedPhoto.studioFileName)
+                                                        originalPhotos.add(savedPhoto.originalFileName)
+                                                        catalogPhotos.add("")
+                                                    }
+                                                }
+                                                priceFetchNote = meta.localizedMessage(isEn)
                                             } else {
                                                 priceFetchNote = if (isEn) {
-                                                    "Could not auto-read price (enter price manually; link saved)."
+                                                    "Paste a valid public http:// or https:// product URL."
                                                 } else {
-                                                    "Site koruması nedeniyle fiyat otomatik okunamadı; fiyatı elle girebilirsin."
+                                                    "Geçerli bir genel http:// veya https:// ürün linki yapıştır."
                                                 }
                                             }
+                                            isFetchingPrice = false
                                         }
                                     },
-                                    enabled = !isFetchingPrice && PriceTrackerService.isSafeHttpsUrl(productUrl),
+                                    enabled = !isFetchingPrice && PriceTrackerService.isSafeProductUrl(productUrl),
                                     shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                     border = BorderStroke(1.dp, DressKitStyle.accentColor()),
                                     colors = ButtonDefaults.outlinedButtonColors(
@@ -642,7 +680,7 @@ fun AddEditItemScreen(
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isEn) "Fetch Price" else "Linkten Fiyat Çek")
+                                    Text(if (isEn) "Fetch from Link" else "Linkten Fiyat & Bilgi Çek")
                                 }
                             }
                         }
