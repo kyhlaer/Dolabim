@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.43.284';
+export const APP_VERSION = 'v1.43.285';
 
 export const APP_LANGUAGES = [
   { code: 'TR', htmlLang: 'tr', label: 'Türkçe' },
@@ -218,7 +218,7 @@ export const STRINGS = {
     themeLabel: 'Tema Seçimi',
     languageLabel: 'Dil / Language',
     studioPromptBtn: 'Stüdyo Fotoğraf Promptu',
-    releaseNotesBtn: 'Sürüm Notları (v1.43.284)',
+    releaseNotesBtn: 'Sürüm Notları (v1.43.285)',
     releaseNotesTitle: 'Sürüm Notları',
     copyPrompt: 'Promptu Kopyala',
     copiedMsg: 'Prompt panoya kopyalandı',
@@ -277,7 +277,7 @@ export const STRINGS = {
     themeLabel: 'Theme Style',
     languageLabel: 'Language / Dil',
     studioPromptBtn: 'Studio Photo Prompt',
-    releaseNotesBtn: 'Release Notes (v1.43.284)',
+    releaseNotesBtn: 'Release Notes (v1.43.285)',
     releaseNotesTitle: 'Release Notes',
     copyPrompt: 'Copy Prompt',
     copiedMsg: 'Prompt copied to clipboard',
@@ -321,7 +321,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Kleiderschrank füllen', emptyWardrobeBody: 'Kleidung fotografieren oder aus der Galerie wählen, zuschneiden und automatisch Farbe & Typ erkennen.',
     takePhotoAdd: 'Foto aufnehmen', pickFromGallery: 'Aus Galerie wählen', noFilterMatch: 'Keine passenden Teile gefunden', clearFilters: 'Filter löschen',
     settingsTitle: 'Design & Einstellungen', themeLabel: 'Theme-Stil', languageLabel: 'Sprache / Language',
-    studioPromptBtn: 'Studio-Foto-Prompt', releaseNotesBtn: 'Versionshinweise (v1.43.284)', releaseNotesTitle: 'Versionshinweise',
+    studioPromptBtn: 'Studio-Foto-Prompt', releaseNotesBtn: 'Versionshinweise (v1.43.285)', releaseNotesTitle: 'Versionshinweise',
     copyPrompt: 'Prompt kopieren', copiedMsg: 'Prompt kopiert', close: 'Schließen', ok: 'Fertig',
     outfitsSubtitle: '7-Tage-Wetter & Farbharmonie', tryOn3D: '3D-Anprobe', create: 'Erstellen',
     needTwoItemsTitle: 'Mindestens 2 Teile hinzufügen', needTwoItemsBody: 'Füge Oberteile, Hosen oder Schuhe hinzu.',
@@ -340,7 +340,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Créer votre dressing', emptyWardrobeBody: 'Prenez vos vêtements en photo ou choisissez depuis la galerie avec détourage studio et détection auto.',
     takePhotoAdd: 'Prendre une photo', pickFromGallery: 'Galerie', noFilterMatch: 'Aucun article correspondant', clearFilters: 'Réinitialiser',
     settingsTitle: 'Apparence & Paramètres', themeLabel: 'Thème', languageLabel: 'Langue / Language',
-    studioPromptBtn: 'Prompt Photo Studio', releaseNotesBtn: 'Notes de version (v1.43.284)', releaseNotesTitle: 'Notes de version',
+    studioPromptBtn: 'Prompt Photo Studio', releaseNotesBtn: 'Notes de version (v1.43.285)', releaseNotesTitle: 'Notes de version',
     copyPrompt: 'Copier le prompt', copiedMsg: 'Prompt copié', close: 'Fermer', ok: 'Valider',
     outfitsSubtitle: 'Météo 7 jours & harmonie des couleurs', tryOn3D: 'Cabine 3D', create: 'Créer',
     needTwoItemsTitle: 'Ajoutez au moins 2 pièces', needTwoItemsBody: 'Ajoutez des hauts, bas ou chaussures.',
@@ -359,7 +359,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Crea tu armario', emptyWardrobeBody: 'Fotografía tu ropa o elige de la galería, recorta y detecta colores y tipo automáticamente.',
     takePhotoAdd: 'Tomar foto', pickFromGallery: 'Galería', noFilterMatch: 'Sin prendas coincidentes', clearFilters: 'Limpiar filtros',
     settingsTitle: 'Aspecto y Ajustes', themeLabel: 'Tema', languageLabel: 'Idioma / Language',
-    studioPromptBtn: 'Prompt Foto Estudio', releaseNotesBtn: 'Notas de versión (v1.43.284)', releaseNotesTitle: 'Notas de versión',
+    studioPromptBtn: 'Prompt Foto Estudio', releaseNotesBtn: 'Notas de versión (v1.43.285)', releaseNotesTitle: 'Notas de versión',
     copyPrompt: 'Copiar prompt', copiedMsg: 'Prompt copiado', close: 'Cerrar', ok: 'Listo',
     outfitsSubtitle: 'Clima 7 días y armonía de color', tryOn3D: 'Probador 3D', create: 'Crear',
     needTwoItemsTitle: 'Añade al menos 2 prendas', needTwoItemsBody: 'Añade partes de arriba, abajo o calzado.',
@@ -378,7 +378,7 @@ export const STRINGS = {
     emptyWardrobeTitle: '创建你的衣橱', emptyWardrobeBody: '拍摄衣物或从相册选择，支持裁剪、自动抠图与色系及款式识别。',
     takePhotoAdd: '拍照添加', pickFromGallery: '相册选择', noFilterMatch: '暂无符合条件的单品', clearFilters: '清除筛选',
     settingsTitle: '外观与设置', themeLabel: '主题风格', languageLabel: '语言 / Language',
-    studioPromptBtn: '影棚白底图提示词', releaseNotesBtn: '更新日志 (v1.43.284)', releaseNotesTitle: '更新日志',
+    studioPromptBtn: '影棚白底图提示词', releaseNotesBtn: '更新日志 (v1.43.285)', releaseNotesTitle: '更新日志',
     copyPrompt: '复制提示词', copiedMsg: '已复制到剪贴板', close: '关闭', ok: '确定',
     outfitsSubtitle: '7天天气预报与色彩搭配', tryOn3D: '3D试衣间', create: '新建',
     needTwoItemsTitle: '至少添加 2 件衣物', needTwoItemsBody: '添加上装、下装或鞋子后，即可在此获取基于天气的智能穿搭建议。',
@@ -398,32 +398,32 @@ export const STUDIO_ECOMMERCE_PROMPT =
 
 export const WHATS_NEW_HIGHLIGHTS = [
   {
-    icon: 'explore',
-    titleTr: '112 Kombinlik Yenilenen İlham Kataloğu',
-    descTr: '6 modern tarz, tüm mevsim seçenekleri ve ten uyumu rozetiyle Erkek & Kadın kombin ilhamı tamamen yenilendi.',
-    titleEn: 'Refreshed 112-Look Inspiration Catalog',
-    descEn: 'Curated Men & Women outfits across 6 modern styles, all seasons, and live skin-tone match badges.'
+    icon: 'key',
+    titleTr: 'Tüm Cihazlardan Hesap Girişi & Şifre Sıfırlama',
+    descTr: "Kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap; mevcut hesabına şifre ekle veya şifreni kolayca sıfırla.",
+    titleEn: 'Cross-Device Sign-In & Password Reset',
+    descEn: 'Sign in to the same account from PC, Web, and Android using username or email and password, add a password to an existing account, or reset it anytime.'
   },
   {
-    icon: 'autoAwesome',
-    titleTr: 'Moduna Göre Kombin',
-    descTr: 'Kombinler sekmesinin en üstünde açılıp kapanabilen mod seçiciyle ruh haline uygun kombini tek dokunuşta üret ve parçalarını değiştir.',
-    titleEn: 'Outfit by Mood',
-    descEn: 'Collapsible mood selector at the top of Outfits with one-tap outfit generation and full piece swapping.'
+    icon: 'newReleases',
+    titleTr: 'Profil Açılma & Bildirim İyileştirmeleri',
+    descTr: 'Profil ziyaretlerinde açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri seni doğrudan ilgili içeriğe götürür.',
+    titleEn: 'Profile Resilience & Notification Routing',
+    descEn: 'Improved profile loading resilience and direct notification routing to the exact post, comment, or conversation.'
   },
   {
     icon: 'snowflake',
-    titleTr: 'Kış & Yılbaşı Teması',
-    descTr: 'Alt menüde fizikli kar birikimi, sekme geçişinde dökülen kar efekti, şapkalı başlıklar ve tatlı mini yılbaşı süsleri (Ayarlar’dan aç/kapat).',
-    titleEn: 'Winter & New Year Theme',
-    descEn: 'Physics snow accumulation on the bottom dock, tab-switch snow shake, festive title hats, and mini holiday ornaments (toggleable in Settings).'
+    titleTr: 'Masaüstü & Mobil Kış Işık Uyumu',
+    descTr: 'Üst yılbaşı ışıkları geniş ekranlarda uygulama sütununa tam hizalandı; tüm ekranda kar yağışı ve alt menüdeki kar birikimi pürüzsüz çalışıyor.',
+    titleEn: 'Desktop & Mobile Winter Lights Alignment',
+    descEn: 'Top holiday lights align cleanly to the app column on desktop screens while full-screen snowfall and dock snow remain smooth across devices.'
   },
   {
-    icon: 'face',
-    titleTr: 'Güçlendirilen Yüz & Ten Analizi',
-    descTr: 'Yüksek çözünürlüklü fotoğraflarda daha hızlı ve doğru ten alt tonu algılama ile sana en çok yakışan renk paletini keşfet.',
-    titleEn: 'Enhanced Face & Skin Tone Analysis',
-    descEn: 'Faster, more accurate undertone detection on high-resolution photos to discover your best color palette.'
+    icon: 'explore',
+    titleTr: '112 Kombinlik İlham & Moduna Göre Kombin',
+    descTr: '6 modern tarz, tüm mevsim seçenekleri, ten uyumu rozetleri ve Kombinler sekmesinin en üstünde açılıp kapanabilen Moduna Göre Kombin.',
+    titleEn: '112-Look Catalog & Outfit by Mood',
+    descEn: '6 modern styles, all seasons, live skin-tone match badges, and the collapsible Outfit by Mood builder at the top of Outfits.'
   }
 ];
 
@@ -431,16 +431,29 @@ export const RELEASE_NOTES_HISTORY = [
   {
     version: `${APP_VERSION} (Web & PWA)`, badgeTr: 'Güncel', badgeEn: 'Current',
     bulletsTr: [
+      "Tüm cihazlardan hesap girişi ve şifre sıfırlama: kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap.",
+      'Mevcut kullanıcılar profillerini, gönderilerini ve mesajlarını kaybetmeden hesaplarına e-posta ve şifre ekleyebilir.',
+      'Profil açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri doğrudan ilgili içeriğe yönlendirir.',
+      'Masaüstü ve mobil kış ışık uyumu: üst yılbaşı ışıkları geniş PC ekranlarında tam uygulama sütununa hizalandı.'
+    ],
+    bulletsEn: [
+      'Cross-device sign-in & password reset: access the same account across PC, Web, and Android using username or email and password.',
+      'Existing users can add an email and password to protect their account without losing posts, followers, or messages.',
+      'Improved profile loading resilience and direct notification routing to the exact post, comment, or chat.',
+      'Desktop & mobile winter lights alignment: top holiday lights stay cleanly aligned to the app column on wide screens.'
+    ]
+  },
+  {
+    version: 'v1.43.284 (Web & PWA)', badgeTr: null, badgeEn: null,
+    bulletsTr: [
       '112 kombinlik yenilenen Kombin İlhamı kataloğu: 6 tarz, tüm mevsim filtreleri ve ten uyumu puanı eklendi.',
       'Kombinler sekmesinin en üstüne katlanabilir Moduna Göre Kombin ve tam parça değiştirme deneyimi eklendi.',
-      'Kış & Yılbaşı Teması: alt menüde fizikli kar birikimi, sekme geçişinde kar dökülmesi, şapkalı başlıklar ve mini yılbaşı süsleri.',
-      'Yüz & Ten Rengi Uyum Analizi görsel yükleme ve ten rengi algılama motoru güçlendirildi.'
+      'Kış & Yılbaşı Teması: alt menüde fizikli kar birikimi, sekme geçişinde kar dökülmesi, şapkalı başlıklar ve mini yılbaşı süsleri.'
     ],
     bulletsEn: [
       'Refreshed 112-look Inspiration Catalog with 6 styles, full season filters, and skin-tone match badges.',
       'Added collapsible Outfit by Mood selector at the top of Outfits with full piece swapping.',
-      'Winter & New Year Theme: dock-top physics snow accumulation, tab-switch snow shedding, title Santa hats, and mini ornaments.',
-      'Overhauled Face & Skin Tone Analysis with resilient image loading and adaptive skin tone detection.'
+      'Winter & New Year Theme: dock-top physics snow accumulation, tab-switch snow shedding, title Santa hats, and mini ornaments.'
     ]
   },
   {

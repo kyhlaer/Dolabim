@@ -548,12 +548,18 @@ fun ActivityHeartDialog(
                                         .clickable {
                                             scope.launch { SocialFeedService.markNotificationRead(context, n) }
                                             onDismiss()
-                                            if ((n.type == "dm_message" || n.type == "dm_request" || n.type == "dm_post_reply") && onOpenDmUid != null) {
-                                                onOpenDmUid(n.fromUid)
-                                            } else if (n.postId.isNotBlank()) {
-                                                onOpenPost(n.postId, n.postOwnerUid)
-                                            } else {
-                                                onOpenProfileUid(n.fromUid)
+                                            when (val action = SocialFeedService.resolveNotificationAction(n)) {
+                                                is SocialFeedService.NotificationAction.OpenDm -> {
+                                                    if (onOpenDmUid != null) onOpenDmUid(action.partnerUid)
+                                                    else onOpenProfileUid(action.partnerUid)
+                                                }
+                                                is SocialFeedService.NotificationAction.OpenPost -> {
+                                                    onOpenPost(action.postId, action.ownerUid)
+                                                }
+                                                is SocialFeedService.NotificationAction.OpenProfile -> {
+                                                    onOpenProfileUid(action.uid)
+                                                }
+                                                SocialFeedService.NotificationAction.None -> Unit
                                             }
                                         }
                                 ) {
@@ -562,7 +568,19 @@ fun ActivityHeartDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        UserAvatarCircle(avatarBase64 = n.fromAvatar, displayName = actor, size = 38.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    if (n.fromUid.isNotBlank()) {
+                                                        scope.launch { SocialFeedService.markNotificationRead(context, n) }
+                                                        onDismiss()
+                                                        onOpenProfileUid(n.fromUid)
+                                                    }
+                                                }
+                                        ) {
+                                            UserAvatarCircle(avatarBase64 = n.fromAvatar, displayName = actor, size = 38.dp)
+                                        }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(msg, color = primaryInk, style = MaterialTheme.typography.bodySmall)
                                             Text(fmtSocialRel(n.createdAtMs), color = secondaryInk, fontSize = 11.sp)
@@ -604,6 +622,7 @@ fun SocialFeedScreen(
     onProfileUpdated: (LocalProfileConfig) -> Unit = {},
     onReplyPostInDm: (SocialPostData) -> Unit = {},
     onForwardPostInDm: (SocialPostData) -> Unit = {},
+    accountSessionNonce: Int = 0,
     listState: LazyListState = rememberLazyListState()
 ) {
     val context = LocalContext.current
@@ -624,7 +643,7 @@ fun SocialFeedScreen(
     var fullscreenPhotoDataUrl by remember { mutableStateOf<String?>(null) }
     var zoomAvatarTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
-    val myUid = remember { AnalyticsService.getCurrentUid(context) }
+    val myUid = remember(accountSessionNonce, myProfile) { AnalyticsService.getCurrentUid(context) }
 
     val likeCounts = remember { mutableStateMapOf<String, Int>() }
     val likedByMe = remember { mutableStateMapOf<String, Boolean>() }
@@ -654,7 +673,15 @@ fun SocialFeedScreen(
         loading = false
     }
 
-    LaunchedEffect(filterMode == PostFilterMode.FOLLOWING) {
+    LaunchedEffect(accountSessionNonce) {
+        if (accountSessionNonce > 0) {
+            posts = emptyList()
+            likeCounts.clear()
+            likedByMe.clear()
+        }
+    }
+
+    LaunchedEffect(filterMode == PostFilterMode.FOLLOWING, accountSessionNonce) {
         reloadFeed()
     }
 
@@ -938,6 +965,7 @@ fun SocialFeedScreen(
                             likeCount = likeCounts[post.postId] ?: 0,
                             isLiked = likedByMe[post.postId] == true,
                             onOpenAuthor = { onOpenOtherProfile(post.ownerUid) },
+                            onOpenProfileUid = onOpenOtherProfile,
                             onZoomAvatar = { zoomAvatarTarget = Triple(post.ownerAvatar, post.ownerDisplayName, post.ownerUsername) },
                             onToggleLike = {
                                 if (!SocialProfileService.isValidUsername(currentProfile.username)) {
@@ -1069,6 +1097,7 @@ fun SocialPostCard(
     likeCount: Int,
     isLiked: Boolean,
     onOpenAuthor: () -> Unit,
+    onOpenProfileUid: (String) -> Unit = {},
     onZoomAvatar: () -> Unit = {},
     onToggleLike: () -> Unit,
     onOpenComments: () -> Unit,
@@ -1088,7 +1117,16 @@ fun SocialPostCard(
     val authorLabel = post.ownerDisplayName.ifBlank { post.ownerUsername.ifBlank { "Dolabım Kullanıcısı" } }
     var menuExpanded by remember { mutableStateOf(false) }
     var showLikers by remember(post.postId) { mutableStateOf(false) }
-    if (showLikers) PostLikersDialog(post.postId, onDismiss = { showLikers = false })
+    if (showLikers) {
+        PostLikersDialog(
+            postId = post.postId,
+            onOpenProfileUid = { uid ->
+                showLikers = false
+                onOpenProfileUid(uid)
+            },
+            onDismiss = { showLikers = false }
+        )
+    }
 
     var playingVideoFile by remember { mutableStateOf<File?>(null) }
     var loadingVideo by remember { mutableStateOf(false) }
@@ -1414,7 +1452,11 @@ fun SocialPostCard(
 }
 
 @Composable
-private fun PostLikersDialog(postId: String, onDismiss: () -> Unit) {
+private fun PostLikersDialog(
+    postId: String,
+    onOpenProfileUid: (String) -> Unit = {},
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
     val primaryInk = DressKitStyle.primaryInk()
@@ -1442,7 +1484,13 @@ private fun PostLikersDialog(postId: String, onDismiss: () -> Unit) {
                             person.username.ifBlank { localizedText(lang, "Kullanıcı", "User") }
                         }
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (person.uid.isNotBlank()) onOpenProfileUid(person.uid)
+                                }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -2446,6 +2494,7 @@ fun SinglePostDeepLinkDialog(
                         likeCount = likeCnt,
                         isLiked = isLiked,
                         onOpenAuthor = { onDismiss(); onOpenOtherProfile(loadedPost.ownerUid) },
+                        onOpenProfileUid = { uid -> onDismiss(); onOpenOtherProfile(uid) },
                         onZoomAvatar = { zoomAvatarTarget = Triple(loadedPost.ownerAvatar, loadedPost.ownerDisplayName, loadedPost.ownerUsername) },
                         onToggleLike = {
                             if (!SocialProfileService.isValidUsername(currentProfile.username)) {

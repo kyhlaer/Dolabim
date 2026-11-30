@@ -177,6 +177,7 @@ import com.dresskit.wardrobe.ui.screens.OtherProfileDialog
 import com.dresskit.wardrobe.ui.screens.OutfitDetailScreen
 import com.dresskit.wardrobe.ui.screens.OutfitsScreen
 import com.dresskit.wardrobe.ui.screens.PaletteStatsScreen
+import com.dresskit.wardrobe.ui.screens.AccountSecurityCard
 import com.dresskit.wardrobe.ui.screens.ProfileHubScreen
 import com.dresskit.wardrobe.ui.screens.ReplyPostInDmDialog
 import com.dresskit.wardrobe.ui.screens.ShareGarmentDialog
@@ -1386,6 +1387,18 @@ private fun DressKitApp(
                 showReleaseNotesDialog = true
             },
             onCheckForUpdate = { checkAppUpdateManually { showSettingsDialog = false } },
+            myProfile = userProfile,
+            allItems = items,
+            allOutfits = outfits,
+            onProfileUpdated = { next -> userProfile = next },
+            onAccountChanged = {
+                social.pendingRequestsCount = 0
+                social.unreadNotificationsCount = 0
+                social.unreadDmCount = 0
+                SocialProfileService.invalidateProfileHeaderCache()
+                userProfile = SocialProfileService.loadLocalProfile(context)
+                social.accountSessionNonce++
+            },
             onBackupRestored = {
                 scope.launch {
                     repository.load()
@@ -1901,6 +1914,7 @@ private fun DressKitApp(
                                 onProfileUpdated = { next -> userProfile = next },
                                 onReplyPostInDm = { post -> social.replyPostInDmTarget = post },
                                 onForwardPostInDm = { post -> social.forwardPostInDmTarget = post },
+                                accountSessionNonce = social.accountSessionNonce,
                                 listState = socialListState
                             )
 
@@ -1999,6 +2013,7 @@ internal class SocialOverlayState {
     var pendingRequestsCount by mutableIntStateOf(0)
     var unreadNotificationsCount by mutableIntStateOf(0)
     var unreadDmCount by mutableIntStateOf(0)
+    var accountSessionNonce by mutableIntStateOf(0)
     var showProfileHub by mutableStateOf(false)
     var showDiscoverDialog by mutableStateOf(false)
     var showActivityHeartDialog by mutableStateOf(false)
@@ -2148,6 +2163,14 @@ private fun SocialAndShareModals(
             onOpenActivity = {
                 onEnsureNotificationPermission()
                 social.showActivityHeartDialog = true
+            },
+            onAccountChanged = {
+                social.pendingRequestsCount = 0
+                social.unreadNotificationsCount = 0
+                social.unreadDmCount = 0
+                SocialProfileService.invalidateProfileHeaderCache()
+                onProfileUpdated(SocialProfileService.loadLocalProfile(context))
+                social.accountSessionNonce++
             },
             onOpenDeepLink = { target ->
                 social.showProfileHub = false
@@ -2609,6 +2632,11 @@ private fun ThemeSettingsDialog(
     onOpenPromptDialog: () -> Unit,
     onOpenReleaseNotesDialog: () -> Unit,
     onCheckForUpdate: () -> Unit = {},
+    myProfile: LocalProfileConfig = LocalProfileConfig(),
+    allItems: List<ClothingItem> = emptyList(),
+    allOutfits: List<Outfit> = emptyList(),
+    onProfileUpdated: (LocalProfileConfig) -> Unit = {},
+    onAccountChanged: () -> Unit = {},
     onBackupRestored: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -3173,6 +3201,15 @@ private fun ThemeSettingsDialog(
                     }
                 }
 
+                // Cross-Platform Account & Sign-In Card (1:1 with Web Settings)
+                AccountSecurityCard(
+                    myProfile = myProfile,
+                    allItems = allItems,
+                    allOutfits = allOutfits,
+                    onProfileUpdated = onProfileUpdated,
+                    onAccountChanged = onAccountChanged
+                )
+
                 // Full Backup & Restore Card (With Account / Without Account)
                 Surface(
                     shape = RoundedCornerShape(DressKitStyle.cardCorner()),
@@ -3508,11 +3545,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.284",
+        version = "v1.43.285",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.284",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "112 kombinlik yenilenen Kombin İlhamı kataloğu: 6 tarz, tüm mevsim seçenekleri ve ten uyumu rozetleri.",
+            "Kombinler sekmesinin en üstünde açılıp kapanabilen Moduna Göre Kombin ve tam parça değiştirme deneyimi.",
+            "Kış & Yılbaşı Teması: alt menüde fizikli kar birikimi, sekme geçişinde dökülen kar, şapkalı başlıklar ve mini yılbaşı süsleri."
+        ),
+        bulletsEn = listOf(
+            "Refreshed 112-look Inspiration Catalog across 6 styles, all seasons, and live skin-tone match badges.",
+            "Collapsible Outfit by Mood selector at the top of Outfits with one-tap generation and full piece swapping.",
+            "Winter & New Year Theme: dock-top physics snow accumulation, tab-switch snow shake, festive title hats, and mini ornaments."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.281",

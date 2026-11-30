@@ -404,30 +404,135 @@ function drawSnowFrame(dt, animate) {
     }
   }
 
+  drawTopGarlandCanvas(dark, animate);
   drawDockSnowCanvas(dark);
   updateAndDrawShedClumps(ctx, animate ? dt : 0, h, dark);
 }
 
-function buildTopGarlandSvg() {
-  const bulbs = [];
-  const count = 11;
-  for (let i = 0; i < count; i++) {
-    const x = Math.round(((i + 0.5) / count) * 360);
-    const u = ((i + 0.5) / count) * 4 % 1;
-    const drop = Math.round(4 * u * (1 - u) * 7.5 + 8);
-    const toneClass = i % 3 === 0 ? 'winter-bulb-gold' : i % 3 === 1 ? 'winter-bulb-ice' : 'winter-bulb-red';
-    const delayClass = `winter-twinkle-${i % 3}`;
-    bulbs.push(
-      `<circle class="winter-bulb-glow ${toneClass} ${delayClass}" cx="${x}" cy="${drop}" r="4.5"/>` +
-      `<circle class="winter-bulb-core ${toneClass} ${delayClass}" cx="${x}" cy="${drop}" r="2.1"/>`
-    );
+const TOP_GARLAND_HEIGHT_PX = 26;
+let lastGarlandLeftPx = -1;
+let lastGarlandWidthPx = -1;
+
+function getAppShellGarlandBounds() {
+  const shell = document.querySelector('.app-shell') || document.getElementById('mainContent');
+  if (shell) {
+    const r = shell.getBoundingClientRect();
+    if (r.width >= 200) {
+      return {
+        left: Math.max(0, Math.round(r.left)),
+        width: Math.max(240, Math.round(r.width))
+      };
+    }
   }
-  return `
-    <svg class="winter-garland-svg" viewBox="0 0 360 22" preserveAspectRatio="none" aria-hidden="true">
-      <path class="winter-garland-wire" d="M0,4 Q45,14 90,4 Q135,14 180,4 Q225,14 270,4 Q315,14 360,4" fill="none" stroke-width="1.2"/>
-      ${bulbs.join('')}
-    </svg>
-  `;
+  const vw = Math.max(320, Math.round(window.innerWidth || 390));
+  const width = Math.min(vw, 480);
+  return {
+    left: Math.max(0, Math.round((vw - width) * 0.5)),
+    width
+  };
+}
+
+function syncTopGarlandBounds(canvas) {
+  const bounds = getAppShellGarlandBounds();
+  if (lastGarlandLeftPx !== bounds.left || lastGarlandWidthPx !== bounds.width) {
+    lastGarlandLeftPx = bounds.left;
+    lastGarlandWidthPx = bounds.width;
+    canvas.style.left = `${bounds.left}px`;
+    canvas.style.width = `${bounds.width}px`;
+    canvas.style.right = 'auto';
+  }
+  return bounds;
+}
+
+function drawTopGarlandCanvas(dark, animate = true) {
+  const canvas = document.getElementById(TOP_GARLAND_ID);
+  if (!canvas || !winterEnabled) return;
+  const { width: w } = syncTopGarlandBounds(canvas);
+  const h = TOP_GARLAND_HEIGHT_PX;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  // 1:1 with Android WinterTopGarlandOverlay: proportional arches & fixed ~38px bulb spacing
+  const segs = Math.max(5, Math.round(w / 78));
+  const bulbCount = Math.max(11, Math.round(w / 38));
+  const sag = 7;
+  const topY = 3;
+  const segW = w / segs;
+
+  // Delicate sagging wire
+  ctx.beginPath();
+  ctx.moveTo(0, topY);
+  for (let s = 0; s < segs; s++) {
+    const x0 = s * segW;
+    const x1 = (s + 1) * segW;
+    ctx.quadraticCurveTo((x0 + x1) * 0.5, topY + sag, x1, topY);
+  }
+  ctx.strokeStyle = dark ? 'rgba(159, 181, 207, 0.28)' : 'rgba(86, 107, 130, 0.24)';
+  ctx.lineWidth = 1;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Palette matching Android reference (Image 1) in both dark & light themes
+  const palette = dark
+    ? [
+      [243, 197, 94],  // warm gold (#F3C55E)
+      [221, 240, 255], // ice white-blue (#DDF0FF)
+      [224, 82, 82]    // soft red (#E05252)
+    ]
+    : [
+      [234, 178, 56],  // crisp warm gold on light canvas
+      [115, 172, 224], // crisp ice blue on light canvas
+      [224, 82, 82]    // soft red (#E05252)
+    ];
+
+  const haloRadius = 7.4;
+  const coreRadius = 2.25;
+  const t = elapsedSec;
+
+  for (let i = 0; i < bulbCount; i++) {
+    const u = (i + 0.5) / bulbCount;
+    const bx = u * w;
+    const segPos = (u * segs) % 1;
+    const curveDrop = 4 * segPos * (1 - segPos) * sag * 0.52;
+    const by = topY + curveDrop + 3;
+    const pulse = animate ? (0.55 + 0.45 * Math.sin(t * 2.1 + i * 0.95)) : 0.82;
+    const [r, g, b] = palette[i % 3];
+
+    // 1) Soft circular radial halo (always 1:1 round at any viewport width)
+    const haloAlphaInner = dark ? (0.20 + 0.16 * pulse) : (0.17 + 0.13 * pulse);
+    const haloAlphaMid = dark ? (0.09 + 0.08 * pulse) : (0.07 + 0.06 * pulse);
+    const haloGrad = ctx.createRadialGradient(bx, by, coreRadius * 0.5, bx, by, haloRadius);
+    haloGrad.addColorStop(0, `rgba(${r},${g},${b},${haloAlphaInner.toFixed(3)})`);
+    haloGrad.addColorStop(0.55, `rgba(${r},${g},${b},${haloAlphaMid.toFixed(3)})`);
+    haloGrad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = haloGrad;
+    ctx.beginPath();
+    ctx.arc(bx, by, haloRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2) Crisp small round bulb core
+    const coreAlpha = dark ? (0.62 + 0.34 * pulse) : (0.76 + 0.22 * pulse);
+    ctx.fillStyle = `rgba(${r},${g},${b},${coreAlpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(bx, by, coreRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3) Tiny specular highlight dot inside core for jewel-like finish
+    ctx.fillStyle = `rgba(255,255,255,${(dark ? 0.36 * pulse : 0.42 * pulse).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(bx - 0.45, by - 0.45, 0.85, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function buildDockMiniOrnamentsSvg() {
@@ -475,12 +580,14 @@ function buildDockMiniOrnamentsSvg() {
 
 function ensureOverlayNodes() {
   if (!document.getElementById(TOP_GARLAND_ID)) {
-    const garland = document.createElement('div');
+    const garland = document.createElement('canvas');
     garland.id = TOP_GARLAND_ID;
     garland.className = 'winter-top-garland';
     garland.setAttribute('aria-hidden', 'true');
-    garland.innerHTML = buildTopGarlandSvg();
     document.body.appendChild(garland);
+    lastGarlandLeftPx = -1;
+    lastGarlandWidthPx = -1;
+    syncTopGarlandBounds(garland);
   }
   if (!document.getElementById(SNOW_CANVAS_ID)) {
     const canvas = document.createElement('canvas');
@@ -516,6 +623,8 @@ function removeOverlayNodes() {
   document.querySelectorAll('.winter-title-hat').forEach((el) => el.remove());
   snowInitialized = false;
   shedClumps = [];
+  lastGarlandLeftPx = -1;
+  lastGarlandWidthPx = -1;
 }
 
 function startSnowLoop() {
@@ -559,7 +668,10 @@ function bindGlobalLifecycleListeners() {
   });
   window.addEventListener('resize', () => {
     if (!winterEnabled) return;
+    lastGarlandLeftPx = -1;
+    lastGarlandWidthPx = -1;
     flakes = createFlakePool(window.innerWidth || 390, window.innerHeight || 844);
+    drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
     drawSnowFrame(0, !prefersReducedMotion());
   });
   if (typeof window.matchMedia === 'function') {
@@ -639,6 +751,7 @@ export function setWinterThemeEnabled(enabled) {
   }
   bindGlobalLifecycleListeners();
   ensureOverlayNodes();
+  drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
   startSnowLoop();
 }
 
@@ -649,6 +762,7 @@ export function isWinterThemeEnabled() {
 export function refreshWinterThemeColors() {
   if (!winterEnabled) return;
   ensureOverlayNodes();
+  drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
   if (prefersReducedMotion()) drawSnowFrame(0, false);
 }
 

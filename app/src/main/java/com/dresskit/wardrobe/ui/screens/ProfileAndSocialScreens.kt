@@ -307,128 +307,14 @@ fun UsernameRequiredDialog(
     onSaved: (LocalProfileConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val lang = LocalAppLanguage.current
-    val scope = rememberCoroutineScope()
-    val primaryInk = DressKitStyle.primaryInk()
-    val secondaryInk = DressKitStyle.secondaryInk()
-
-    var rawInput by remember(myProfile.username) { mutableStateOf(myProfile.username) }
-    var saving by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    val normalized = SocialProfileService.normalizeUsername(rawInput)
-    val isValid = SocialProfileService.isValidUsername(normalized)
-
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        containerColor = DressKitStyle.cardSurface(),
-        title = {
-            Text(
-                text = localizedText(lang, "Kullanıcı Adı Gerekli", "Username Required"),
-                color = primaryInk,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = reasonText.ifBlank {
-                        localizedText(
-                            lang,
-                            "Takip etmek, beğenmek, yorum yapmak, gönderi atmak veya sohbet başlatmak için bir kullanıcı adı belirlemelisin.",
-                            "Set a unique @username before following, liking, commenting, posting, or messaging."
-                        )
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = secondaryInk
-                )
-                OutlinedTextField(
-                    value = rawInput,
-                    onValueChange = {
-                        rawInput = SocialProfileService.normalizeUsername(it)
-                        errorMsg = null
-                    },
-                    singleLine = true,
-                    prefix = { Text("@", color = DressKitStyle.accentColor()) },
-                    placeholder = { Text(localizedText(lang, "kullanici_adi", "username")) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = primaryInk,
-                        unfocusedTextColor = primaryInk,
-                        focusedBorderColor = DressKitStyle.accentColor(),
-                        unfocusedBorderColor = DressKitStyle.borderColor()
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = localizedText(
-                        lang,
-                        "3-24 karakter: küçük harf, rakam, alt çizgi (_) veya nokta (.).",
-                        "3-24 characters: lowercase letters, digits, _ or ."
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = secondaryInk
-                )
-                if (!errorMsg.isNullOrBlank()) {
-                    Text(
-                        text = errorMsg!!,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = DressKitStyle.dangerColor()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (saving) return@Button
-                    if (!isValid) {
-                        errorMsg = localizedText(lang, "Geçerli bir kullanıcı adı yaz (en az 3 karakter).", "Enter a valid username (3-24 chars).")
-                        return@Button
-                    }
-                    scope.launch {
-                        saving = true
-                        errorMsg = null
-                        val availRes = SocialProfileService.checkUsernameAvailable(context, normalized)
-                        val available = availRes.getOrElse {
-                            errorMsg = it.message ?: localizedText(lang, "Kontrol edilemedi", "Could not verify username")
-                            saving = false
-                            return@launch
-                        }
-                        if (!available) {
-                            errorMsg = localizedText(lang, "Bu kullanıcı adı zaten alınmış.", "This username is already taken.")
-                            saving = false
-                            return@launch
-                        }
-                        val nextCfg = myProfile.copy(username = normalized)
-                        SocialProfileService.saveAndSyncProfile(context, nextCfg, allItems, allOutfits)
-                            .onSuccess { saved ->
-                                AnalyticsService.updateProfileIdentity(context, saved.username, saved.displayName, saved.avatarThumbBase64)
-                                Toast.makeText(context, localizedText(lang, "@${saved.username} oluşturuldu!", "@${saved.username} claimed!"), Toast.LENGTH_SHORT).show()
-                                onSaved(saved)
-                                onDismiss()
-                            }
-                            .onFailure { err ->
-                                errorMsg = err.message ?: localizedText(lang, "Kaydedilemedi", "Save failed")
-                            }
-                        saving = false
-                    }
-                },
-                enabled = !saving && isValid,
-                colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg())
-            ) {
-                if (saving) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = DressKitStyle.buttonFg())
-                } else {
-                    Text(localizedText(lang, "Oluştur", "Claim"))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (!saving) onDismiss() }) {
-                Text(localizedText(lang, "Vazgeç", "Cancel"), color = primaryInk)
-            }
-        }
+    AccountAuthDialog(
+        myProfile = myProfile,
+        allItems = allItems,
+        allOutfits = allOutfits,
+        initialMode = AccountAuthMode.REGISTER,
+        reasonText = reasonText,
+        onSaved = onSaved,
+        onDismiss = onDismiss
     )
 }
 
@@ -456,10 +342,32 @@ fun ShareGarmentDialog(
 
     // Inline quick username creation when user has no username yet
     var showInlineCreate by remember { mutableStateOf(false) }
-    var inlineUsername by remember { mutableStateOf("") }
-    var inlineDisplayName by remember { mutableStateOf(curProfile.displayName) }
-    var isSavingUser by remember { mutableStateOf(false) }
-    var userError by remember { mutableStateOf<String?>(null) }
+
+    if (showInlineCreate) {
+        AccountAuthDialog(
+            myProfile = curProfile,
+            allItems = allItems,
+            allOutfits = allOutfits,
+            initialMode = AccountAuthMode.REGISTER,
+            reasonText = localizedText(
+                lang,
+                "Arkadaşlarının bu parçayı senden geldiğini görebilmesi için hesabını oluştur veya mevcut hesabına giriş yap.",
+                "Create an account or sign in so friends see this garment comes from you."
+            ),
+            onSaved = { updated ->
+                curProfile = updated
+                onProfileUpdated(updated)
+                val curShared = sharedData
+                if (curShared != null) {
+                    scope.launch {
+                        SocialProfileService.updateSharedItemOwner(context, curShared, updated)
+                            .onSuccess { sharedData = it }
+                    }
+                }
+            },
+            onDismiss = { showInlineCreate = false }
+        )
+    }
 
     LaunchedEffect(item.id) {
         isUploading = true
@@ -681,98 +589,25 @@ fun ShareGarmentDialog(
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = primaryInk
                                 )
-                                if (!showInlineCreate) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = { showInlineCreate = true },
-                                            shape = RoundedCornerShape(DressKitStyle.chipCorner()),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = DressKitStyle.accentColor(),
-                                                contentColor = Color.White
-                                            ),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text(
-                                                localizedText(lang, "Hemen Kullanıcı Adı Oluştur", "Create Username Now"),
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        TextButton(onClick = onOpenProfileSettings) {
-                                            Text(localizedText(lang, "Profil", "Profile"), color = DressKitStyle.accentColor(), fontSize = 12.sp)
-                                        }
-                                    }
-                                } else {
-                                    OutlinedTextField(
-                                        value = inlineUsername,
-                                        onValueChange = { inlineUsername = it.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' || c == '_' || c == '.' }.take(24) },
-                                        singleLine = true,
-                                        prefix = { Text("@", color = DressKitStyle.accentColor()) },
-                                        label = { Text(localizedText(lang, "Kullanıcı Adı", "Username")) },
-                                        placeholder = { Text("ör: kerem_style") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = inlineDisplayName,
-                                        onValueChange = { inlineDisplayName = it.take(50) },
-                                        singleLine = true,
-                                        label = { Text(localizedText(lang, "Görünen Ad", "Display Name")) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    if (userError != null) {
-                                        Text(userError!!, color = DressKitColors.DangerRust, style = MaterialTheme.typography.labelSmall)
-                                    }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            if (!SocialProfileService.isValidUsername(inlineUsername)) {
-                                                userError = localizedText(
-                                                    lang,
-                                                    "En az 3 karakter (küçük harf, rakam, _, .)",
-                                                    "Min 3 chars (lowercase, digits, _, .)"
-                                                )
-                                                return@Button
-                                            }
-                                            scope.launch {
-                                                isSavingUser = true
-                                                userError = null
-                                                val draft = curProfile.copy(
-                                                    username = inlineUsername,
-                                                    displayName = inlineDisplayName.trim().ifBlank { inlineUsername }
-                                                )
-                                                val syncRes = SocialProfileService.saveAndSyncProfile(context, draft, allItems, allOutfits)
-                                                syncRes.onSuccess { updated ->
-                                                    curProfile = updated
-                                                    onProfileUpdated(updated)
-                                                    val curShared = sharedData
-                                                    if (curShared != null) {
-                                                        SocialProfileService.updateSharedItemOwner(context, curShared, updated)
-                                                            .onSuccess { sharedData = it }
-                                                    }
-                                                    showInlineCreate = false
-                                                    Toast.makeText(
-                                                        context,
-                                                        localizedText(lang, "@${updated.username} oluşturuldu!", "@${updated.username} created!"),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }.onFailure { err ->
-                                                    userError = err.message
-                                                }
-                                                isSavingUser = false
-                                            }
-                                        },
-                                        enabled = !isSavingUser,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { showInlineCreate = true },
+                                        shape = RoundedCornerShape(DressKitStyle.chipCorner()),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = DressKitStyle.accentColor(),
                                             contentColor = Color.White
-                                        )
+                                        ),
+                                        modifier = Modifier.weight(1f)
                                     ) {
-                                        if (isSavingUser) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                        } else {
-                                            Text(localizedText(lang, "Oluştur ve Linke Ekle", "Save & Attach to Link"))
-                                        }
+                                        Text(
+                                            localizedText(lang, "Hemen Kullanıcı Adı Oluştur", "Create Username Now"),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(onClick = onOpenProfileSettings) {
+                                        Text(localizedText(lang, "Profil", "Profile"), color = DressKitStyle.accentColor(), fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -1370,6 +1205,7 @@ fun ProfileHubScreen(
     onRequestCustomShowcasePhoto: () -> Unit,
     unreadActivityCount: Int = 0,
     onOpenActivity: () -> Unit = {},
+    onAccountChanged: () -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onOpenDeepLink: (DeepLinkTarget) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1393,6 +1229,7 @@ fun ProfileHubScreen(
     var showAddCustomDialog by remember { mutableStateOf(false) }
     var zoomAvatarTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
+    var pendingNewAccountDraft by remember { mutableStateOf<LocalProfileConfig?>(null) }
 
     // Edit form draft state synced cleanly when opening / updating
     var editUsername by remember(myProfile.username) { mutableStateOf(myProfile.username) }
@@ -1548,16 +1385,46 @@ fun ProfileHubScreen(
     }
 
     usernameGateReason?.let { reason ->
-        UsernameRequiredDialog(
+        AccountAuthDialog(
             myProfile = myProfile,
             allItems = items,
             allOutfits = outfits,
+            initialMode = AccountAuthMode.REGISTER,
             reasonText = reason,
             onSaved = { saved ->
                 onProfileUpdated(saved)
                 scope.launch { refreshMySocialMeta() }
             },
+            onAccountChanged = {
+                onAccountChanged()
+                scope.launch { refreshMySocialMeta() }
+            },
             onDismiss = { usernameGateReason = null }
+        )
+    }
+
+    pendingNewAccountDraft?.let { draftToRegister ->
+        AccountAuthDialog(
+            myProfile = draftToRegister,
+            allItems = items,
+            allOutfits = outfits,
+            initialMode = AccountAuthMode.REGISTER,
+            prefillUsername = draftToRegister.username,
+            reasonText = localizedText(
+                lang,
+                "Yeni kullanıcı adını oluşturmak ve tüm cihazlardan erişmek için e-posta ve şifre belirle.",
+                "Set an email and password to claim your new username and access it across devices."
+            ),
+            onSaved = { saved ->
+                onProfileUpdated(saved)
+                subTab = 0
+                scope.launch { refreshMySocialMeta() }
+            },
+            onAccountChanged = {
+                onAccountChanged()
+                scope.launch { refreshMySocialMeta() }
+            },
+            onDismiss = { pendingNewAccountDraft = null }
         )
     }
 
@@ -1958,6 +1825,23 @@ fun ProfileHubScreen(
                                 }
                             }
 
+                            // Cross-Platform Account Security Card (1:1 with Web)
+                            item {
+                                AccountSecurityCard(
+                                    myProfile = myProfile,
+                                    allItems = items,
+                                    allOutfits = outfits,
+                                    onProfileUpdated = { updated ->
+                                        onProfileUpdated(updated)
+                                        scope.launch { refreshMySocialMeta() }
+                                    },
+                                    onAccountChanged = {
+                                        onAccountChanged()
+                                        scope.launch { refreshMySocialMeta() }
+                                    }
+                                )
+                            }
+
                             // Pending Follow Requests Card
                             if (pendingRequests.isNotEmpty()) {
                                 item {
@@ -2165,6 +2049,20 @@ fun ProfileHubScreen(
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
+                                AccountSecurityCard(
+                                    myProfile = myProfile,
+                                    allItems = items,
+                                    allOutfits = outfits,
+                                    onProfileUpdated = { updated ->
+                                        onProfileUpdated(updated)
+                                        scope.launch { refreshMySocialMeta() }
+                                    },
+                                    onAccountChanged = {
+                                        onAccountChanged()
+                                        scope.launch { refreshMySocialMeta() }
+                                    }
+                                )
+
                                 // Avatar and identity card
                                 Surface(
                                     shape = RoundedCornerShape(DressKitStyle.cardCorner()),
@@ -2554,7 +2452,8 @@ fun ProfileHubScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        if (editUsername.isNotBlank() && !SocialProfileService.isValidUsername(editUsername)) {
+                                        val cleanNewUser = SocialProfileService.normalizeUsername(editUsername)
+                                        if (cleanNewUser.isNotBlank() && !SocialProfileService.isValidUsername(cleanNewUser)) {
                                             Toast.makeText(
                                                 context,
                                                 localizedText(lang, "Kullanıcı adı 3-24 karakter olmalı (a-z, 0-9, _, .)", "Invalid username format"),
@@ -2562,20 +2461,24 @@ fun ProfileHubScreen(
                                             ).show()
                                             return@Button
                                         }
+                                        val draft = myProfile.copy(
+                                            username = cleanNewUser,
+                                            displayName = editDisplayName.trim(),
+                                            bio = editBio.trim(),
+                                            isPrivate = editIsPrivate,
+                                            styleTags = editTags,
+                                            statsVisibility = editVis,
+                                            showcaseSections = editSections,
+                                            selectedShowcaseItemIds = editSelectedIds,
+                                            customShowcaseItems = editCustomItems
+                                        )
+                                        if (cleanNewUser.isNotBlank() && myProfile.username.isBlank() && !AnalyticsService.isEmailLinked(context)) {
+                                            pendingNewAccountDraft = draft
+                                            return@Button
+                                        }
                                         scope.launch {
                                             isSavingProfile = true
                                             AnalyticsService.trackFeature("profile_edit")
-                                            val draft = myProfile.copy(
-                                                username = SocialProfileService.normalizeUsername(editUsername),
-                                                displayName = editDisplayName.trim(),
-                                                bio = editBio.trim(),
-                                                isPrivate = editIsPrivate,
-                                                styleTags = editTags,
-                                                statsVisibility = editVis,
-                                                showcaseSections = editSections,
-                                                selectedShowcaseItemIds = editSelectedIds,
-                                                customShowcaseItems = editCustomItems
-                                            )
                                             val res = SocialProfileService.saveAndSyncProfile(context, draft, items, outfits)
                                             isSavingProfile = false
                                             res.onSuccess { updated ->
@@ -2631,6 +2534,7 @@ fun OtherProfileDialog(
     val dangerInk = DressKitStyle.dangerColor()
 
     var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var bundle by remember { mutableStateOf<LoadedProfileBundle?>(null) }
     var followBusy by remember { mutableStateOf(false) }
     var blockBusy by remember { mutableStateOf(false) }
@@ -2645,8 +2549,12 @@ fun OtherProfileDialog(
 
     suspend fun reload() {
         loading = true
+        loadError = null
         SocialProfileService.fetchProfileBundle(context, targetUidOrUsername, isUsername)
             .onSuccess { bundle = it }
+            .onFailure { err ->
+                loadError = err.message ?: localizedText(lang, "Profil yüklenemedi.", "Could not load profile.")
+            }
         loading = false
     }
 
@@ -2806,6 +2714,18 @@ fun OtherProfileDialog(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = DressKitStyle.accentColor())
                     }
+                } else if (loadError != null && bundle == null) {
+                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(loadError!!, color = dangerInk, style = MaterialTheme.typography.bodyMedium)
+                            OutlinedButton(onClick = { scope.launch { reload() } }) {
+                                Text(localizedText(lang, "Tekrar Dene", "Retry"), color = primaryInk)
+                            }
+                        }
+                    }
                 } else if (bundle == null) {
                     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                         Text(localizedText(lang, "Kullanıcı profili bulunamadı.", "Profile not found."), color = secondaryInk)
@@ -2813,6 +2733,10 @@ fun OtherProfileDialog(
                 } else {
                     val b = bundle!!
                     val h = b.header
+                    val displayTitle = h.displayName.ifBlank {
+                        if (h.username.isNotBlank()) "@${h.username}"
+                        else localizedText(lang, "Dolabım Kullanıcısı", "Dolabım User")
+                    }
                     val shareThisProfile = {
                         val link = if (h.username.isNotBlank()) "https://kyhlaer.github.io/Dolabim/?u=${h.username}"
                         else "https://kyhlaer.github.io/Dolabim/?uid=${h.uid}"
@@ -2840,10 +2764,10 @@ fun OtherProfileDialog(
                                                     zoomAvatarTarget = Triple(h.avatarBase64, h.displayName, h.username)
                                                 }
                                         ) {
-                                            UserAvatarCircle(h.avatarBase64, h.displayName.ifBlank { h.username }, size = 68.dp)
+                                            UserAvatarCircle(h.avatarBase64, displayTitle, size = 68.dp)
                                         }
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(h.displayName.ifBlank { "@${h.username}" }, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold), color = primaryInk)
+                                            Text(displayTitle, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold), color = primaryInk)
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -3693,10 +3617,32 @@ fun ShareOutfitDialog(
     var sharedData by remember { mutableStateOf<SharedOutfitData?>(null) }
 
     var showInlineCreate by remember { mutableStateOf(false) }
-    var inlineUsername by remember { mutableStateOf("") }
-    var inlineDisplayName by remember { mutableStateOf(curProfile.displayName) }
-    var isSavingUser by remember { mutableStateOf(false) }
-    var userError by remember { mutableStateOf<String?>(null) }
+
+    if (showInlineCreate) {
+        AccountAuthDialog(
+            myProfile = curProfile,
+            allItems = allItems,
+            allOutfits = allOutfits,
+            initialMode = AccountAuthMode.REGISTER,
+            reasonText = localizedText(
+                lang,
+                "Arkadaşlarının bu kombini senin oluşturduğunu görebilmesi için hesabını oluştur veya mevcut hesabına giriş yap.",
+                "Create an account or sign in so friends see this outfit comes from you."
+            ),
+            onSaved = { updated ->
+                curProfile = updated
+                onProfileUpdated(updated)
+                val curShared = sharedData
+                if (curShared != null) {
+                    scope.launch {
+                        SocialProfileService.updateSharedOutfitOwner(context, curShared, updated)
+                            .onSuccess { sharedData = it }
+                    }
+                }
+            },
+            onDismiss = { showInlineCreate = false }
+        )
+    }
 
     suspend fun uploadOutfitShare() {
         isUploading = true
@@ -3909,73 +3855,12 @@ fun ShareOutfitDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = secondaryInk
                                 )
-                                if (!showInlineCreate) {
-                                    OutlinedButton(onClick = { showInlineCreate = true }, modifier = Modifier.fillMaxWidth()) {
-                                        Text(localizedText(lang, "Hemen Kullanıcı Adı Oluştur", "Create Username Now"), color = DressKitStyle.accentColor(), fontWeight = FontWeight.SemiBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { showInlineCreate = true }, modifier = Modifier.weight(1f)) {
+                                        Text(localizedText(lang, "Hemen Kullanıcı Adı Oluştur", "Create Username Now"), color = DressKitStyle.accentColor(), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                     }
-                                } else {
-                                    OutlinedTextField(
-                                        value = inlineUsername,
-                                        onValueChange = { inlineUsername = SocialProfileService.normalizeUsername(it); userError = null },
-                                        singleLine = true,
-                                        label = { Text(localizedText(lang, "Kullanıcı Adı (@...)", "Username (@...)")) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = inlineDisplayName,
-                                        onValueChange = { inlineDisplayName = it.take(50) },
-                                        singleLine = true,
-                                        label = { Text(localizedText(lang, "Görünen Ad (İsteğe Bağlı)", "Display Name")) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    if (userError != null) {
-                                        Text(userError!!, style = MaterialTheme.typography.labelSmall, color = DressKitColors.DangerRust)
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = onOpenProfileSettings, modifier = Modifier.weight(1f)) {
-                                            Text(localizedText(lang, "Tam Profil", "Full Profile"), color = primaryInk, fontSize = 11.sp)
-                                        }
-                                        Button(
-                                            onClick = {
-                                                val norm = SocialProfileService.normalizeUsername(inlineUsername)
-                                                if (!SocialProfileService.isValidUsername(norm)) {
-                                                    userError = localizedText(lang, "En az 3 karakter: a-z, 0-9, _, .", "3-24 chars: a-z, 0-9, _, .")
-                                                    return@Button
-                                                }
-                                                scope.launch {
-                                                    isSavingUser = true
-                                                    userError = null
-                                                    val availRes = SocialProfileService.checkUsernameAvailable(context, norm)
-                                                    if (availRes.getOrNull() != true) {
-                                                        userError = availRes.exceptionOrNull()?.message
-                                                            ?: localizedText(lang, "@$norm başka biri tarafından alınmış", "@$norm is taken")
-                                                        isSavingUser = false
-                                                        return@launch
-                                                    }
-                                                    val nextDraft = curProfile.copy(
-                                                        username = norm,
-                                                        displayName = inlineDisplayName.trim().ifBlank { norm }
-                                                    )
-                                                    SocialProfileService.saveAndSyncProfile(context, nextDraft, allItems, allOutfits)
-                                                        .onSuccess { updated ->
-                                                            curProfile = updated
-                                                            onProfileUpdated(updated)
-                                                            SocialProfileService.updateSharedOutfitOwner(context, sd, updated)
-                                                                .onSuccess { sharedData = it }
-                                                            showInlineCreate = false
-                                                            Toast.makeText(context, localizedText(lang, "@$norm linke eklendi", "@$norm attached"), Toast.LENGTH_SHORT).show()
-                                                        }
-                                                        .onFailure { userError = it.message ?: "Kaydedilemedi" }
-                                                    isSavingUser = false
-                                                }
-                                            },
-                                            enabled = !isSavingUser,
-                                            modifier = Modifier.weight(1.3f),
-                                            colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg())
-                                        ) {
-                                            if (isSavingUser) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = DressKitStyle.buttonFg())
-                                            else Text(localizedText(lang, "Oluştur ve Ekle", "Save & Attach"), fontSize = 11.sp)
-                                        }
+                                    TextButton(onClick = onOpenProfileSettings) {
+                                        Text(localizedText(lang, "Profil", "Profile"), color = DressKitStyle.accentColor(), fontSize = 12.sp)
                                     }
                                 }
                             }

@@ -66,8 +66,14 @@ object SocialNotificationService {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val lastSeen = prefs.getLong("time:$uid", prefs.getLong("installedAt", System.currentTimeMillis()))
         val page = SocialFeedService.notificationPage(uid, token, lastSeen, prefs.getString("name:$uid", "") ?: "")
-        for ((name, n) in page) {
-            acknowledge(context, name, n)
+        for ((name, rawNotif) in page) {
+            val liveProfile = runCatching {
+                SocialProfileService.fetchPublicProfileHeaderCached(token, rawNotif.fromUid)
+            }.getOrNull()
+            val hydrated = if (liveProfile != null) {
+                SocialFeedService.hydrateNotificationsWithProfiles(listOf(rawNotif), mapOf(rawNotif.fromUid to liveProfile)).first()
+            } else rawNotif
+            acknowledge(context, name, hydrated)
         }
     }
 

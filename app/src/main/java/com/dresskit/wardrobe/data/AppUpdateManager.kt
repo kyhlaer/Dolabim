@@ -110,17 +110,17 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "112 kombinlik yenilenen Kombin İlhamı kataloğu: 6 tarz, tüm mevsim seçenekleri ve ten uyumu rozetleri.",
-        "Kombinler sekmesinin en üstünde açılıp kapanabilen Moduna Göre Kombin ve tam parça değiştirme deneyimi.",
-        "Kış & Yılbaşı Teması: alt menüde fizikli kar birikimi, sekme geçişinde dökülen kar, şapkalı başlıklar ve mini yılbaşı süsleri.",
-        "Yüksek çözünürlüklü fotoğraflarda daha hızlı ve doğru Yüz & Ten Rengi Uyum Analizi."
+        "Tüm cihazlardan hesap girişi ve şifre sıfırlama: kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap.",
+        "Mevcut kullanıcılar profillerini, gönderilerini ve mesajlarını kaybetmeden hesaplarına e-posta ve şifre ekleyebilir.",
+        "Profil açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri doğrudan ilgili içeriğe yönlendirir.",
+        "Masaüstü ve mobil kış ışık uyumu: üst yılbaşı ışıkları geniş PC ekranlarında tam uygulama sütununa hizalandı."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Refreshed 112-look Inspiration Catalog across 6 styles, all seasons, and live skin-tone match badges.",
-        "Collapsible Outfit by Mood selector at the top of Outfits with one-tap generation and full piece swapping.",
-        "Winter & New Year Theme: dock-top physics snow accumulation, tab-switch snow shake, festive title hats, and mini ornaments.",
-        "Faster, more accurate Face & Skin Tone Analysis on high-resolution photos."
+        "Cross-device sign-in & password reset: access the same account across PC, Web, and Android using username or email and password.",
+        "Existing users can add an email and password to protect their account without losing posts, followers, or messages.",
+        "Improved profile loading resilience and direct notification routing to the exact post, comment, or chat.",
+        "Desktop & mobile winter lights alignment: top holiday lights stay cleanly aligned to the app column on wide screens."
     )
 
     /**

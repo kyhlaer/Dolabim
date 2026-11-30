@@ -1,6 +1,6 @@
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FIREBASE_API_KEY = 'AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ';
-const APP_VERSION = '1.43.284';
+const APP_VERSION = '1.43.285';
 const STORAGE_KEY = 'dolabim_telemetry_v1';
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
@@ -48,9 +48,14 @@ function clampInt(v, minVal, maxVal) {
 function readLocalStore() {
   try {
     const raw = window.localStorage?.getItem(STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
+    if (raw === null || raw === undefined) {
+      memStore = {};
+      return {};
+    }
+    const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
-      memStore = { ...memStore, ...parsed };
+      memStore = { ...parsed };
+      return { ...memStore };
     }
   } catch {
     // Safari Private / restricted WebViews fallback cleanly to memStore
@@ -99,8 +104,251 @@ export function getStoredUid() {
   return UID_REGEX.test(st.uid || '') ? st.uid : '';
 }
 
-export async function ensureFirebaseAuth() {
-  return ensureAnonAuth();
+const AUTH_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidAuthEmail(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return clean.length >= 5 && clean.length <= 160 && AUTH_EMAIL_REGEX.test(clean);
+}
+
+export function validateAuthPassword(password, confirmPassword = null, lang = 'TR') {
+  const pw = String(password || '');
+  const isTr = lang === 'TR';
+  if (pw.length < 6) {
+    return isTr ? 'Şifre en az 6 karakter olmalıdır.' : 'Password must be at least 6 characters.';
+  }
+  if (pw.length > 128) {
+    return isTr ? 'Şifre en fazla 128 karakter olabilir.' : 'Password must be at most 128 characters.';
+  }
+  if (confirmPassword !== null && pw !== String(confirmPassword || '')) {
+    return isTr ? 'Şifreler birbiriyle eşleşmiyor.' : 'Passwords do not match.';
+  }
+  return '';
+}
+
+export function parseLoginIdentifier(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { kind: 'invalid', value: '' };
+  if (trimmed.startsWith('@') && trimmed.indexOf('@', 1) === -1) {
+    return { kind: 'username', value: trimmed.slice(1).trim() };
+  }
+  if (trimmed.includes('@')) {
+    return { kind: 'email', value: trimmed.toLowerCase() };
+  }
+  return { kind: 'username', value: trimmed };
+}
+
+export function translateFirebaseAuthError(rawCodeOrMessage, lang = 'TR') {
+  const isTr = lang === 'TR';
+  const raw = String(rawCodeOrMessage || '').trim().toUpperCase();
+  const code = raw.split(/[\s:]+/)[0] || raw;
+  switch (code) {
+    case 'EMAIL_EXISTS':
+      return isTr
+        ? 'Bu e-posta adresi başka bir hesapta zaten kullanılıyor. Giriş yapmayı deneyebilirsin.'
+        : 'This email address is already in use by another account. Try signing in instead.';
+    case 'INVALID_LOGIN_CREDENTIALS':
+    case 'INVALID_PASSWORD':
+    case 'WRONG_PASSWORD':
+      return isTr
+        ? 'Kullanıcı adı/e-posta veya şifre hatalı. Bilgilerini kontrol edip tekrar dene.'
+        : 'Incorrect username/email or password. Please check your credentials and try again.';
+    case 'EMAIL_NOT_FOUND':
+    case 'USER_NOT_FOUND':
+      return isTr
+        ? 'Bu e-posta adresiyle kayıtlı bir hesap bulunamadı.'
+        : 'No account found with this email address.';
+    case 'WEAK_PASSWORD':
+      return isTr
+        ? 'Şifre çok zayıf. En az 6 karakterli daha güçlü bir şifre belirle.'
+        : 'Password is too weak. Please use at least 6 characters.';
+    case 'TOO_MANY_ATTEMPTS_TRY_LATER':
+      return isTr
+        ? 'Çok fazla deneme yapıldı. Lütfen birkaç dakika sonra tekrar dene.'
+        : 'Too many attempts. Please wait a few minutes and try again.';
+    case 'INVALID_EMAIL':
+    case 'MISSING_EMAIL':
+      return isTr
+        ? 'Geçersiz e-posta adresi. Lütfen doğru bir e-posta gir.'
+        : 'Invalid email address. Please enter a valid email.';
+    case 'MISSING_PASSWORD':
+      return isTr
+        ? 'Lütfen şifreni gir.'
+        : 'Please enter your password.';
+    case 'USER_DISABLED':
+      return isTr
+        ? 'Bu hesap devre dışı bırakılmış.'
+        : 'This account has been disabled.';
+    case 'CREDENTIAL_TOO_OLD_LOGIN_AGAIN':
+    case 'TOKEN_EXPIRED':
+    case 'INVALID_ID_TOKEN':
+      return isTr
+        ? 'Oturumun yenilenmesi gerekiyor. Lütfen tekrar dene.'
+        : 'Your session needs to be refreshed. Please try again.';
+    case 'OPERATION_NOT_ALLOWED':
+      return isTr
+        ? 'E-posta/şifre girişi sunucuda etkinleştirilmemiş.'
+        : 'Email/password sign-in is not enabled on the server.';
+    default:
+      return isTr
+        ? 'Hesap işlemi tamamlanamadı. İnternet bağlantını kontrol edip tekrar dene.'
+        : 'Account action could not be completed. Please check your connection and try again.';
+  }
+}
+
+export function getAuthAccountState() {
+  const st = readLocalStore();
+  const uid = UID_REGEX.test(st.uid || '') ? st.uid : '';
+  const email = typeof st.authEmail === 'string' && isValidAuthEmail(st.authEmail)
+    ? st.authEmail.trim().toLowerCase()
+    : '';
+  return {
+    uid,
+    email,
+    isEmailLinked: Boolean(email)
+  };
+}
+
+export async function ensureFirebaseAuth(forceRefresh = false) {
+  return ensureAnonAuth(forceRefresh);
+}
+
+async function postIdentityToolkit(endpoint, payload) {
+  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/${endpoint}?key=${encodeURIComponent(FIREBASE_API_KEY)}`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(10000),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  const errCode = String(data?.error?.message || '').trim();
+  return { ok: res.ok, status: res.status, data, errCode };
+}
+
+export async function linkEmailPasswordToCurrentAccount(email, password, lang = 'TR') {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!isValidAuthEmail(cleanEmail)) {
+    throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+  }
+  const pwErr = validateAuthPassword(password, null, lang);
+  if (pwErr) throw new Error(pwErr);
+
+  let auth = await ensureAnonAuth(false);
+  if (!auth) {
+    throw new Error(lang === 'TR' ? 'Sunucuya bağlanılamadı.' : 'Could not connect to server.');
+  }
+  let res = await postIdentityToolkit('accounts:update', {
+    idToken: auth.idToken,
+    email: cleanEmail,
+    password: String(password),
+    returnSecureToken: true
+  });
+  if (!res.ok && (res.errCode.includes('INVALID_ID_TOKEN') || res.errCode.includes('TOKEN_EXPIRED'))) {
+    auth = await ensureAnonAuth(true);
+    if (auth) {
+      res = await postIdentityToolkit('accounts:update', {
+        idToken: auth.idToken,
+        email: cleanEmail,
+        password: String(password),
+        returnSecureToken: true
+      });
+    }
+  }
+  if (!res.ok) {
+    throw new Error(translateFirebaseAuthError(res.errCode, lang));
+  }
+  const d = res.data || {};
+  const nextUid = UID_REGEX.test(d.localId || '') ? d.localId : auth.uid;
+  const nextToken = d.idToken || auth.idToken;
+  const st = readLocalStore();
+  const nextRefresh = d.refreshToken || st.refreshToken || '';
+  const expSec = Math.max(60, Number(d.expiresIn || 3600) - 90);
+  const linkedEmail = String(d.email || cleanEmail).trim().toLowerCase();
+  writeLocalStore({
+    ...st,
+    uid: nextUid,
+    idToken: nextToken,
+    refreshToken: nextRefresh,
+    expiresAtMs: Date.now() + expSec * 1000,
+    authEmail: linkedEmail
+  });
+  return { uid: nextUid, idToken: nextToken, email: linkedEmail };
+}
+
+export async function signInWithEmailPassword(email, password, lang = 'TR') {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!isValidAuthEmail(cleanEmail)) {
+    throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+  }
+  if (!String(password || '')) {
+    throw new Error(translateFirebaseAuthError('MISSING_PASSWORD', lang));
+  }
+  const res = await postIdentityToolkit('accounts:signInWithPassword', {
+    email: cleanEmail,
+    password: String(password),
+    returnSecureToken: true
+  });
+  if (!res.ok) {
+    throw new Error(translateFirebaseAuthError(res.errCode, lang));
+  }
+  const d = res.data || {};
+  if (!UID_REGEX.test(d.localId || '') || !d.idToken) {
+    throw new Error(translateFirebaseAuthError('UNKNOWN', lang));
+  }
+  const st = readLocalStore();
+  const now = clampInt(Date.now(), MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000);
+  const expSec = Math.max(60, Number(d.expiresIn || 3600) - 90);
+  const signedEmail = String(d.email || cleanEmail).trim().toLowerCase();
+  sessionId = `${d.localId}_${now}`;
+  writeLocalStore({
+    ...st,
+    uid: d.localId,
+    idToken: d.idToken,
+    refreshToken: d.refreshToken || '',
+    expiresAtMs: Date.now() + expSec * 1000,
+    authEmail: signedEmail,
+    profileUsername: '',
+    profileDisplayName: '',
+    profileAvatar: ''
+  });
+  try { window.dispatchEvent(new Event('dolabim-auth-account-changed')); } catch {}
+  return { uid: d.localId, idToken: d.idToken, email: signedEmail };
+}
+
+export async function sendPasswordResetEmail(email, lang = 'TR') {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!isValidAuthEmail(cleanEmail)) {
+    throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+  }
+  const res = await postIdentityToolkit('accounts:sendOobCode', {
+    requestType: 'PASSWORD_RESET',
+    email: cleanEmail
+  });
+  if (!res.ok) {
+    throw new Error(translateFirebaseAuthError(res.errCode, lang));
+  }
+  return { email: cleanEmail };
+}
+
+export async function signOutAndResetAuthSession() {
+  const st = readLocalStore();
+  delete st.uid;
+  delete st.idToken;
+  delete st.refreshToken;
+  delete st.expiresAtMs;
+  delete st.authEmail;
+  delete st.profileUsername;
+  delete st.profileDisplayName;
+  delete st.profileAvatar;
+  sessionId = '';
+  writeLocalStore(st);
+  await signUpNewAnonUid().catch(() => null);
+  try { window.dispatchEvent(new Event('dolabim-auth-account-changed')); } catch {}
 }
 
 export function updateTelemetryProfile({ username, displayName, avatarThumb } = {}) {
@@ -440,7 +688,7 @@ async function loadAnonymousSession(forceRefresh) {
       // A failed refresh must preserve the account that owns the social data.
     }
   }
-  return st.uid || st.refreshToken ? null : signUpNewAnonUid();
+  return (st.uid || st.refreshToken || st.authEmail) ? null : signUpNewAnonUid();
 }
 
 async function fetchCoarseGeoIfStale() {

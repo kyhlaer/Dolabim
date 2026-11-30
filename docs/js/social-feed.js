@@ -6,7 +6,7 @@ import { ensureFirebaseAuth, getStoredUid, trackFeature } from './analytics.js';
 import { isSafeGifDataUrl, isSafeExternalGifUrl } from './gif-library.js';
 import { cleanGarmentTitleForName } from './recommendation-engine.js';
 import { isSafeImageDataUrl } from './security.js';
-import { fetchPublicProfileHeader } from './social.js';
+import { fetchPublicProfileHeaderCached } from './social.js';
 
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -652,7 +652,7 @@ export async function fetchPostLikers(postId) {
   for (let index = 0; index < visible.length; index += 8) {
     const batch = visible.slice(index, index + 8);
     people.push(...await Promise.all(batch.map(async (uid) => {
-      const profile = await fetchPublicProfileHeader(auth.idToken, uid);
+      const profile = await fetchPublicProfileHeaderCached(auth.idToken, uid).catch(() => null);
       return profile || { uid, username: '', displayName: '', avatarBase64: '' };
     })));
   }
@@ -843,12 +843,47 @@ export async function sendNotificationBestEffort({
   }).catch(() => {});
 }
 
+export function hydrateNotificationsWithProfiles(notifs = [], profileByUid = new Map()) {
+  return (notifs || []).map((n) => {
+    if (!n || !n.fromUid) return n;
+    const live = profileByUid instanceof Map ? profileByUid.get(n.fromUid) : profileByUid?.[n.fromUid];
+    if (!live) return n;
+    return {
+      ...n,
+      fromUsername: live.username || n.fromUsername || '',
+      fromDisplayName: live.displayName || live.username || n.fromDisplayName || '',
+      fromAvatar: live.avatarBase64 || n.fromAvatar || ''
+    };
+  });
+}
+
+export function resolveNotificationRoute(notif) {
+  if (!notif) return { kind: 'none' };
+  const fromUid = String(notif.fromUid || '').trim();
+  const type = String(notif.type || '').trim();
+  if (type === 'dm_message' || type === 'dm_request' || type === 'dm_post_reply') {
+    if (fromUid) return { kind: 'dm', uid: fromUid };
+  }
+  if ((type === 'post_like' || type === 'post_comment' || notif.postId) && notif.postId) {
+    return {
+      kind: 'post',
+      postId: String(notif.postId),
+      postOwnerUid: String(notif.postOwnerUid || notif.targetUid || '').trim(),
+      fromUid
+    };
+  }
+  if (fromUid) {
+    return { kind: 'profile', uid: fromUid, isUsername: false };
+  }
+  return { kind: 'none' };
+}
+
 export async function fetchMyNotifications() {
   const auth = await ensureFirebaseAuth();
   if (!auth) return [];
   const { uid: myUid, idToken } = auth;
   const docs = await listCollectionPath(idToken, `notifications/${encodeURIComponent(myUid)}/items`);
-  return docs.map((doc) => {
+  const parsed = docs.map((doc) => {
     const f = doc.fields;
     if (!f) return null;
     const notifId = fsStr(f, 'notifId') || (doc.name || '').split('/').pop() || '';
@@ -870,28 +905,35 @@ export async function fetchMyNotifications() {
       createdAtMs: fsInt(f, 'createdAtMs')
     };
   }).filter(Boolean).sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  // Refresh live username/displayName/avatar for unique sender UIDs using lightweight cache
+  const uniqueFromUids = [...new Set(parsed.map((n) => n.fromUid).filter((u) => UID_REGEX.test(u)))].slice(0, 40);
+  if (!uniqueFromUids.length) return parsed;
+  const liveByUid = new Map();
+  for (let i = 0; i < uniqueFromUids.length; i += 6) {
+    const batch = uniqueFromUids.slice(i, i + 6);
+    const settled = await Promise.allSettled(
+      batch.map((uid) => fetchPublicProfileHeaderCached(idToken, uid))
+    );
+    settled.forEach((res, idx) => {
+      if (res.status === 'fulfilled' && res.value) {
+        liveByUid.set(batch[idx], res.value);
+      }
+    });
+  }
+  return hydrateNotificationsWithProfiles(parsed, liveByUid);
 }
 
 export async function markNotificationRead(n) {
   if (!n || n.read) return;
   const auth = await ensureFirebaseAuth();
   if (!auth || auth.uid !== n.targetUid) return;
-  await execFs('PATCH', `${FS_BASE}/notifications/${encodeURIComponent(auth.uid)}/items/${encodeURIComponent(n.notifId)}`, auth.idToken, {
-    fields: {
-      notifId: strVal(n.notifId),
-      targetUid: strVal(n.targetUid),
-      type: strVal(n.type),
-      fromUid: strVal(n.fromUid),
-      fromUsername: strVal(n.fromUsername),
-      fromDisplayName: strVal(n.fromDisplayName),
-      fromAvatar: strVal(n.fromAvatar),
-      postId: strVal(n.postId || ''),
-      postOwnerUid: strVal(n.postOwnerUid || ''),
-      previewText: strVal(n.previewText || ''),
-      read: boolVal(true),
-      createdAtMs: intVal(n.createdAtMs)
-    }
-  }).catch(() => {});
+  await execFs(
+    'PATCH',
+    `${FS_BASE}/notifications/${encodeURIComponent(auth.uid)}/items/${encodeURIComponent(n.notifId)}?updateMask.fieldPaths=read`,
+    auth.idToken,
+    { fields: { read: boolVal(true) } }
+  ).catch(() => {});
 }
 
 export async function markAllNotificationsRead(list) {

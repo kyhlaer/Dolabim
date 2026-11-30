@@ -31,13 +31,14 @@ object AnalyticsService {
 
     private const val FIREBASE_PROJECT_ID = "dolabim-stats"
     private const val FIREBASE_API_KEY = "AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ"
-    private const val APP_VERSION = "1.43.284"
+    private const val APP_VERSION = "1.43.285"
     private const val PREFS_NAME = "dolabim_telemetry"
     private const val KEY_ENABLED = "analytics_enabled"
     private const val KEY_UID = "auth_uid"
     private const val KEY_ID_TOKEN = "auth_id_token"
     private const val KEY_REFRESH_TOKEN = "auth_refresh_token"
     private const val KEY_EXPIRES_AT = "auth_expires_ms"
+    private const val KEY_AUTH_EMAIL = "auth_email"
     private const val KEY_FIRST_SEEN = "first_seen_ms"
     private const val KEY_LAST_SENT_SEEN = "last_sent_seen_ms"
     private const val KEY_SESSION_COUNT = "session_count"
@@ -142,17 +143,102 @@ object AnalyticsService {
         }
     }
 
+    internal fun firebaseApiKey(): String = FIREBASE_API_KEY
+
     fun getCurrentUid(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val uid = prefs.getString(KEY_UID, "") ?: ""
         return if (UID_REGEX.matches(uid)) uid else ""
     }
 
+    fun getAuthEmail(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val email = (prefs.getString(KEY_AUTH_EMAIL, "") ?: "").trim().lowercase(Locale.ROOT)
+        return if (AccountAuthService.isValidEmail(email)) email else ""
+    }
+
+    fun isEmailLinked(context: Context): Boolean = getAuthEmail(context).isNotBlank()
+
     fun getOrCreateAuthCredentials(context: Context): Pair<String, String>? {
         val app = context.applicationContext
         appContext = app
         return synchronized(networkLock) {
-            ensureAnonymousAuth(app)
+            ensureAnonymousAuth(app, forceRefresh = false)
+        }
+    }
+
+    fun forceRefreshAuthCredentials(context: Context): Pair<String, String>? {
+        val app = context.applicationContext
+        appContext = app
+        return synchronized(networkLock) {
+            ensureAnonymousAuth(app, forceRefresh = true)
+        }
+    }
+
+    fun saveAuthenticatedSession(
+        context: Context,
+        uid: String,
+        idToken: String,
+        refreshToken: String,
+        expiresInSec: Long,
+        email: String
+    ) {
+        val app = context.applicationContext
+        appContext = app
+        if (!UID_REGEX.matches(uid) || idToken.isBlank()) return
+        val cleanEmail = email.trim().lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis().coerceIn(MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000L)
+        synchronized(networkLock) {
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prevUid = prefs.getString(KEY_UID, "") ?: ""
+            val nextRefresh = refreshToken.ifBlank { prefs.getString(KEY_REFRESH_TOKEN, "") ?: "" }
+            val editor = prefs.edit()
+                .putString(KEY_UID, uid)
+                .putString(KEY_ID_TOKEN, idToken)
+                .putString(KEY_REFRESH_TOKEN, nextRefresh)
+                .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + (expiresInSec - 90L).coerceAtLeast(60L) * 1000L)
+                .putString(KEY_AUTH_EMAIL, cleanEmail)
+            if (prevUid != uid) {
+                editor.putString(KEY_PROF_USER, "")
+                editor.putString(KEY_PROF_DISPLAY, "")
+                editor.putString(KEY_PROF_AVATAR, "")
+            }
+            if (prefs.getLong(KEY_FIRST_SEEN, 0L) !in MIN_VALID_EPOCH_MS..MAX_VALID_EPOCH_MS) {
+                editor.putLong(KEY_FIRST_SEEN, now)
+            }
+            editor.apply()
+            if (prevUid != uid) {
+                synchronized(lock) {
+                    profileUsername = ""
+                    profileDisplayName = ""
+                    profileAvatarThumb = ""
+                    activeSessionId = "${uid}_$now"
+                }
+            }
+        }
+    }
+
+    fun clearSocialAuthSession(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        synchronized(networkLock) {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_UID)
+                .remove(KEY_ID_TOKEN)
+                .remove(KEY_REFRESH_TOKEN)
+                .remove(KEY_EXPIRES_AT)
+                .remove(KEY_AUTH_EMAIL)
+                .remove(KEY_PROF_USER)
+                .remove(KEY_PROF_DISPLAY)
+                .remove(KEY_PROF_AVATAR)
+                .apply()
+            synchronized(lock) {
+                profileUsername = ""
+                profileDisplayName = ""
+                profileAvatarThumb = ""
+                activeSessionId = ""
+            }
         }
     }
 
@@ -493,14 +579,15 @@ object AnalyticsService {
         }
     }
 
-    private fun ensureAnonymousAuth(context: Context): Pair<String, String>? {
+    private fun ensureAnonymousAuth(context: Context, forceRefresh: Boolean = false): Pair<String, String>? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val uid = prefs.getString(KEY_UID, "") ?: ""
         val token = prefs.getString(KEY_ID_TOKEN, "") ?: ""
         val refresh = prefs.getString(KEY_REFRESH_TOKEN, "") ?: ""
+        val authEmail = prefs.getString(KEY_AUTH_EMAIL, "") ?: ""
         val expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L)
 
-        if (UID_REGEX.matches(uid) && token.isNotBlank() && System.currentTimeMillis() < expiresAt) {
+        if (!forceRefresh && UID_REGEX.matches(uid) && token.isNotBlank() && System.currentTimeMillis() < expiresAt) {
             return uid to token
         }
 
@@ -509,23 +596,22 @@ object AnalyticsService {
                 "https://securetoken.googleapis.com/v1/token?key=${URLEncoder.encode(FIREBASE_API_KEY, "UTF-8")}",
                 "grant_type=refresh_token&refresh_token=${URLEncoder.encode(refresh, "UTF-8")}"
             )
-            val nextId = refreshed?.optString("id_token") ?: ""
-            val nextRef = refreshed?.optString("refresh_token") ?: refresh
-            val nextUid = refreshed?.optString("user_id") ?: uid
-            val expSec = refreshed?.optString("expires_in")?.toLongOrNull() ?: 3600L
-            if (nextId.isNotBlank() && nextUid == uid) {
+            val parsed = refreshed?.let {
+                AccountAuthService.parseRefreshTokenResponse(it.toString(), expectedUid = uid, fallbackRefreshToken = refresh)
+            }
+            if (parsed != null) {
                 prefs.edit()
-                    .putString(KEY_UID, nextUid)
-                    .putString(KEY_ID_TOKEN, nextId)
-                    .putString(KEY_REFRESH_TOKEN, nextRef)
-                    .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + (expSec - 90).coerceAtLeast(60) * 1000L)
+                    .putString(KEY_UID, parsed.uid)
+                    .putString(KEY_ID_TOKEN, parsed.idToken)
+                    .putString(KEY_REFRESH_TOKEN, parsed.refreshToken)
+                    .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + (parsed.expiresInSec - 90L).coerceAtLeast(60L) * 1000L)
                     .apply()
-                return nextUid to nextId
+                return parsed.uid to parsed.idToken
             }
         }
 
         // A temporary refresh failure must never replace the account's social identity.
-        if (uid.isNotBlank() || refresh.isNotBlank()) return null
+        if (uid.isNotBlank() || refresh.isNotBlank() || authEmail.isNotBlank()) return null
         val signUp = postJson(
             "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${URLEncoder.encode(FIREBASE_API_KEY, "UTF-8")}",
             JSONObject().put("returnSecureToken", true).toString()

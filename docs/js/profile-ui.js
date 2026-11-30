@@ -15,14 +15,23 @@ import {
   escHtml as esc,
   isSafePublicHttpsUrl,
   safeImgSrc,
+  sanitizeErrorMessage,
   sanitizeHexColor
 } from './security.js';
 import { svgIcon } from './icons.js';
-import { ensureFirebaseAuth, getStoredUid, trackFeature } from './analytics.js';
+import {
+  ensureFirebaseAuth,
+  getAuthAccountState,
+  getStoredUid,
+  isValidAuthEmail,
+  trackFeature,
+  validateAuthPassword
+} from './analytics.js';
 import {
   DEFAULT_STATS_VISIBILITY,
   STYLE_VIBE_PRESETS,
   acceptFollowRequest,
+  addCredentialsToExistingAccount,
   blockUser,
   buildShareItemUrl,
   buildShareOutfitUrl,
@@ -44,10 +53,14 @@ import {
   loadLocalProfile,
   normalizeUsername,
   parseDeepLink,
+  registerAccountWithCredentials,
+  requestCrossPlatformPasswordReset,
   saveAndSyncProfile,
   searchProfiles,
   shareGarment,
   shareOutfit,
+  signInCrossPlatformAccount,
+  signOutCrossPlatformAccount,
   toggleLike,
   unblockUser,
   unfollowOrCancel,
@@ -156,6 +169,118 @@ export function bindLongPressElement(el, onLongPress, onShortTap) {
   el.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
+function authPasswordFieldHtml(id, placeholder, autocomplete = 'current-password', lang = 'TR') {
+  return `
+    <div class="auth-pw-wrap">
+      <input type="password" class="input-field" id="${esc(id)}" placeholder="${esc(placeholder)}" maxlength="128" autocomplete="${esc(autocomplete)}" spellcheck="false" />
+      <button type="button" class="auth-pw-toggle" data-pw-toggle="${esc(id)}" aria-label="${localizedText(lang, 'Şifreyi göster/gizle', 'Show/hide password')}">
+        ${svgIcon('visibility', 18)}
+      </button>
+    </div>
+  `;
+}
+
+function bindAuthPasswordToggles(root) {
+  if (!root) return;
+  root.querySelectorAll('[data-pw-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = root.querySelector(`#${btn.dataset.pwToggle}`);
+      if (!target) return;
+      const reveal = target.type === 'password';
+      target.type = reveal ? 'text' : 'password';
+      btn.innerHTML = svgIcon(reveal ? 'visibilityOff' : 'visibility', 18);
+    });
+  });
+}
+
+export function openAddCredentialsModal({
+  openModal,
+  showToast,
+  lang = 'TR',
+  onSuccess
+}) {
+  let busy = false;
+  const profile = loadLocalProfile();
+  openModal({
+    title: localizedText(lang, 'Hesabına E-posta & Şifre Ekle', 'Add Email & Password'),
+    subtitle: profile.username ? `@${profile.username}` : '',
+    bodyHtml: `
+      <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+        <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
+          ${localizedText(
+            lang,
+            'Mevcut profilini, gönderilerini, takipçilerini ve mesajlarını hiç kaybetmeden hesabına e-posta ve şifre ekle. Böylece PC, Web ve Android\'den aynı hesabına giriş yapabilirsin.',
+            'Add an email and password without losing your existing profile, posts, followers, or messages so you can sign in from PC, Web, and Android.'
+          )}
+        </p>
+        <div>
+          <label class="auth-field-label" for="acEmailInput">${localizedText(lang, 'E-posta Adresi', 'Email Address')}</label>
+          <input type="email" class="input-field" id="acEmailInput" placeholder="ornek@eposta.com" maxlength="160" autocomplete="email" autocapitalize="off" spellcheck="false" />
+        </div>
+        <div>
+          <label class="auth-field-label" for="acPwInput">${localizedText(lang, 'Şifre (en az 6 karakter)', 'Password (min 6 characters)')}</label>
+          ${authPasswordFieldHtml('acPwInput', localizedText(lang, 'En az 6 karakter', 'At least 6 characters'), 'new-password', lang)}
+        </div>
+        <div>
+          <label class="auth-field-label" for="acPwConfirmInput">${localizedText(lang, 'Şifre Tekrar', 'Confirm Password')}</label>
+          ${authPasswordFieldHtml('acPwConfirmInput', localizedText(lang, 'Şifreni tekrar gir', 'Re-enter password'), 'new-password', lang)}
+        </div>
+        <div id="acStatusBox" class="auth-status-banner error hidden"></div>
+      </div>
+    `,
+    footerHtml: `
+      <div class="btn-row" style="width:100%;">
+        <button type="button" class="btn-secondary btn-sm" id="acCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+        <button type="button" class="btn-primary btn-sm" id="acSaveBtn">${svgIcon('key', 15)} ${localizedText(lang, 'Kaydet & Koru', 'Save & Protect')}</button>
+      </div>
+    `,
+    onMount: (close, modalEl) => {
+      bindAuthPasswordToggles(modalEl);
+      const emailEl = modalEl.querySelector('#acEmailInput');
+      const pwEl = modalEl.querySelector('#acPwInput');
+      const pw2El = modalEl.querySelector('#acPwConfirmInput');
+      const statusBox = modalEl.querySelector('#acStatusBox');
+      const saveBtn = modalEl.querySelector('#acSaveBtn');
+      modalEl.querySelector('#acCancelBtn')?.addEventListener('click', () => { if (!busy) close(); });
+      const showErr = (msg) => {
+        if (!statusBox) return;
+        statusBox.textContent = msg;
+        statusBox.classList.remove('hidden');
+      };
+      saveBtn?.addEventListener('click', async () => {
+        if (busy) return;
+        statusBox?.classList.add('hidden');
+        const email = (emailEl?.value || '').trim().toLowerCase();
+        const pw = pwEl?.value || '';
+        const pw2 = pw2El?.value || '';
+        if (!isValidAuthEmail(email)) {
+          showErr(localizedText(lang, 'Lütfen geçerli bir e-posta adresi gir.', 'Please enter a valid email address.'));
+          return;
+        }
+        const pwErr = validateAuthPassword(pw, pw2, lang);
+        if (pwErr) {
+          showErr(pwErr);
+          return;
+        }
+        busy = true;
+        saveBtn.disabled = true;
+        saveBtn.textContent = localizedText(lang, 'Kaydediliyor...', 'Saving...');
+        try {
+          const linked = await addCredentialsToExistingAccount({ email, password: pw, confirmPassword: pw2, lang });
+          showToast(localizedText(lang, 'E-posta ve şifre hesabına eklendi!', 'Email & password linked to your account!'));
+          close();
+          onSuccess?.(linked);
+        } catch (err) {
+          showErr(err?.message || localizedText(lang, 'E-posta ve şifre eklenemedi.', 'Could not link email & password.'));
+          busy = false;
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = `${svgIcon('key', 15)} ${localizedText(lang, 'Kaydet & Koru', 'Save & Protect')}`;
+        }
+      });
+    }
+  });
+}
+
 export function openUsernameRequiredModal({
   openModal,
   showToast,
@@ -164,99 +289,562 @@ export function openUsernameRequiredModal({
   items = [],
   outfits = [],
   photoMap = new Map(),
+  initialMode = 'register',
+  prefillUsername = '',
+  profileDraft = null,
   onSuccess,
+  onAccountChanged,
   onCancel
 }) {
-  let profile = loadLocalProfile();
+  const profile = profileDraft ? { ...loadLocalProfile(), ...profileDraft } : loadLocalProfile();
+  const authState = getAuthAccountState();
+  const alreadyLinked = authState.isEmailLinked;
+  let mode = alreadyLinked ? 'register' : (initialMode === 'login' || initialMode === 'reset' ? initialMode : 'register');
   let busy = false;
   let resolved = false;
+  let draftUsername = normalizeUsername(prefillUsername || profile.username || '');
+  let draftEmail = '';
+  let draftIdentifier = '';
+  let resetSentEmail = '';
+
   openModal({
-    title: localizedText(lang, 'Kullanıcı Adı Gerekli', 'Username Required'),
+    title: mode === 'login'
+      ? localizedText(lang, 'Hesabına Giriş Yap', 'Sign In to Your Account')
+      : (mode === 'reset'
+        ? localizedText(lang, 'Şifre Sıfırlama', 'Reset Password')
+        : (alreadyLinked
+          ? localizedText(lang, 'Kullanıcı Adı Belirle', 'Choose Username')
+          : localizedText(lang, 'Hesap Oluştur / Giriş Yap', 'Create Account / Sign In'))),
     onClose: () => {
       if (!resolved) {
         resolved = true;
         onCancel?.();
       }
     },
-    bodyHtml: `
-      <div class="card" style="display:flex; flex-direction:column; gap:10px;">
-        <p class="muted-note" style="margin:0; font-size:13px; color:var(--ink);">
-          ${esc(reasonText || localizedText(lang, 'Takip etmek, beğenmek, yorum yapmak, gönderi atmak veya sohbet başlatmak için önce bir kullanıcı adı belirlemelisin.', 'Set a unique @username before following, liking, commenting, posting, or messaging.'))}
-        </p>
-        <input type="text" class="input-field" id="urUsernameInput" value="${esc(profile.username || '')}" placeholder="${localizedText(lang, '@kullanici_adi', '@username')}" maxlength="24" autocapitalize="off" spellcheck="false" />
-        <div class="muted-note" id="urHint" style="font-size:11.5px;">${localizedText(lang, '3-24 karakter: küçük harf, rakam, _ veya .', '3-24 characters: lowercase letters, numbers, _ or .')}</div>
-      </div>
-    `,
-    footerHtml: `
-      <div class="btn-row" style="width:100%;">
-        <button type="button" class="btn-secondary btn-sm" id="urCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
-        <button type="button" class="btn-primary btn-sm" id="urSaveBtn">${localizedText(lang, 'Oluştur ve Devam Et', 'Claim & Continue')}</button>
-      </div>
-    `,
+    bodyHtml: `<div id="urAuthMount" style="display:flex; flex-direction:column; gap:10px;"></div>`,
+    footerHtml: `<div id="urAuthFooter" style="width:100%;"></div>`,
     onMount: (close, modalEl) => {
-      const inp = modalEl.querySelector('#urUsernameInput');
-      const hint = modalEl.querySelector('#urHint');
-      const saveBtn = modalEl.querySelector('#urSaveBtn');
-      const cancelBtn = modalEl.querySelector('#urCancelBtn');
-      inp?.addEventListener('input', () => {
-        inp.value = normalizeUsername(inp.value);
-        if (hint) {
-          hint.style.color = '';
-          hint.textContent = localizedText(lang, '3-24 karakter: küçük harf, rakam, _ veya .', '3-24 characters: lowercase letters, numbers, _ or .');
-        }
-      });
-      cancelBtn?.addEventListener('click', () => {
-        close();
-        if (!resolved) onCancel?.();
-      });
-      saveBtn?.addEventListener('click', async () => {
-        if (busy) return;
-        const uname = normalizeUsername(inp?.value || '');
-        if (!isValidUsername(uname)) {
-          if (hint) {
-            hint.style.color = 'var(--danger-vivid, #DC2626)';
-            hint.textContent = localizedText(lang, 'Geçerli bir kullanıcı adı gir (en az 3 karakter).', 'Enter a valid username (3-24 chars).');
-          }
-          return;
-        }
-        busy = true;
-        saveBtn.disabled = true;
-        saveBtn.textContent = localizedText(lang, 'Kaydediliyor...', 'Saving...');
-        try {
-          const available = await checkUsernameAvailable(uname);
-          if (!available) {
-            if (hint) {
-              hint.style.color = 'var(--danger-vivid, #DC2626)';
-              hint.textContent = localizedText(lang, 'Bu kullanıcı adı zaten alınmış.', 'Username already taken.');
+      const mountEl = modalEl.querySelector('#urAuthMount');
+      const footerEl = modalEl.querySelector('#urAuthFooter');
+      const titleEl = modalEl.querySelector('.modal-title');
+
+      const syncTitle = () => {
+        if (!titleEl) return;
+        if (mode === 'login') titleEl.textContent = localizedText(lang, 'Hesabına Giriş Yap', 'Sign In to Your Account');
+        else if (mode === 'reset') titleEl.textContent = localizedText(lang, 'Şifre Sıfırlama', 'Reset Password');
+        else if (alreadyLinked) titleEl.textContent = localizedText(lang, 'Kullanıcı Adı Belirle', 'Choose Username');
+        else titleEl.textContent = localizedText(lang, 'Hesap Oluştur / Giriş Yap', 'Create Account / Sign In');
+      };
+
+      const renderMode = () => {
+        syncTitle();
+        if (!mountEl || !footerEl) return;
+        const tabBarHtml = !alreadyLinked ? `
+          <div class="seg-toggle" id="urModeTabs">
+            <button type="button" class="seg-btn ${mode === 'register' ? 'active' : ''}" data-ur-mode="register">${localizedText(lang, 'Hesap Oluştur', 'Create Account')}</button>
+            <button type="button" class="seg-btn ${mode === 'login' || mode === 'reset' ? 'active' : ''}" data-ur-mode="login">${localizedText(lang, 'Giriş Yap', 'Sign In')}</button>
+          </div>
+        ` : '';
+
+        if (mode === 'register') {
+          mountEl.innerHTML = `
+            ${tabBarHtml}
+            <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+              <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
+                ${esc(reasonText || (alreadyLinked
+                  ? localizedText(lang, 'Sosyal özellikleri kullanmak için benzersiz bir @kullanici_adi belirle.', 'Choose a unique @username to use social features.')
+                  : localizedText(lang, 'Kullanıcı adın, e-postan ve şifrenle hesabını oluştur; PC, Web ve Android\'den aynı hesabına giriş yap.', 'Create your account with username, email & password to sign in across PC, Web, and Android.')))}
+              </p>
+              <div>
+                <label class="auth-field-label" for="urUsernameInput">${localizedText(lang, 'Kullanıcı Adı (@)', 'Username (@)')}</label>
+                <div style="display:flex; gap:6px;">
+                  <input type="text" class="input-field" id="urUsernameInput" value="${esc(draftUsername)}" placeholder="${localizedText(lang, 'kullanici_adi', 'username')}" maxlength="24" autocapitalize="off" spellcheck="false" style="flex:1;" />
+                  <button type="button" class="btn-secondary btn-sm" id="urCheckUserBtn">${localizedText(lang, 'Kontrol Et', 'Check')}</button>
+                </div>
+                <div class="muted-note" id="urUserHint" style="font-size:11px; margin-top:4px;">${localizedText(lang, '3-24 karakter: küçük harf, rakam, _ veya .', '3-24 characters: lowercase letters, numbers, _ or .')}</div>
+              </div>
+              ${!alreadyLinked ? `
+                <div>
+                  <label class="auth-field-label" for="urEmailInput">${localizedText(lang, 'E-posta Adresi', 'Email Address')}</label>
+                  <input type="email" class="input-field" id="urEmailInput" value="${esc(draftEmail)}" placeholder="ornek@eposta.com" maxlength="160" autocomplete="email" autocapitalize="off" spellcheck="false" />
+                </div>
+                <div>
+                  <label class="auth-field-label" for="urPwInput">${localizedText(lang, 'Şifre (en az 6 karakter)', 'Password (min 6 characters)')}</label>
+                  ${authPasswordFieldHtml('urPwInput', localizedText(lang, 'En az 6 karakter', 'At least 6 characters'), 'new-password', lang)}
+                </div>
+                <div>
+                  <label class="auth-field-label" for="urPwConfirmInput">${localizedText(lang, 'Şifre Tekrar', 'Confirm Password')}</label>
+                  ${authPasswordFieldHtml('urPwConfirmInput', localizedText(lang, 'Şifreni tekrar gir', 'Re-enter password'), 'new-password', lang)}
+                </div>
+              ` : `
+                <div class="auth-status-banner">
+                  ${svgIcon('mail', 14)} ${localizedText(lang, 'Bağlı e-posta:', 'Linked email:')} <strong>${esc(authState.email)}</strong>
+                </div>
+              `}
+              <div id="urErrorBox" class="auth-status-banner error hidden"></div>
+              ${!alreadyLinked ? `
+                <button type="button" class="auth-inline-link" id="urSwitchToLoginLink">
+                  ${localizedText(lang, 'Hesabın var mı? Giriş Yap', 'Already have an account? Sign In')}
+                </button>
+              ` : ''}
+            </div>
+          `;
+          footerEl.innerHTML = `
+            <div class="btn-row" style="width:100%;">
+              <button type="button" class="btn-secondary btn-sm" id="urCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+              <button type="button" class="btn-primary btn-sm" id="urSaveBtn">${localizedText(lang, 'Oluştur ve Devam Et', 'Create & Continue')}</button>
+            </div>
+          `;
+          bindAuthPasswordToggles(mountEl);
+
+          const inp = mountEl.querySelector('#urUsernameInput');
+          const userHint = mountEl.querySelector('#urUserHint');
+          const emailInp = mountEl.querySelector('#urEmailInput');
+          const pwInp = mountEl.querySelector('#urPwInput');
+          const pw2Inp = mountEl.querySelector('#urPwConfirmInput');
+          const errBox = mountEl.querySelector('#urErrorBox');
+          const saveBtn = footerEl.querySelector('#urSaveBtn');
+
+          const showErr = (msg) => {
+            if (!errBox) return;
+            errBox.textContent = msg;
+            errBox.classList.remove('hidden');
+          };
+
+          inp?.addEventListener('input', () => {
+            inp.value = normalizeUsername(inp.value);
+            draftUsername = inp.value;
+            if (userHint) {
+              userHint.style.color = '';
+              userHint.textContent = localizedText(lang, '3-24 karakter: küçük harf, rakam, _ veya .', '3-24 characters: lowercase letters, numbers, _ or .');
             }
-            busy = false;
-            saveBtn.disabled = false;
-            saveBtn.textContent = localizedText(lang, 'Oluştur ve Devam Et', 'Claim & Continue');
-            return;
-          }
-          const saved = await saveAndSyncProfile({ ...profile, username: uname }, items, outfits, photoMap, lang);
-          resolved = true;
-          showToast(localizedText(lang, `@${saved.username} oluşturuldu!`, `@${saved.username} claimed!`));
-          close();
-          onSuccess?.(saved);
-        } catch (err) {
-          if (hint) {
-            hint.style.color = 'var(--danger-vivid, #DC2626)';
-            hint.textContent = err?.message || localizedText(lang, 'Kaydedilemedi', 'Could not save username');
-          }
-          busy = false;
-          saveBtn.disabled = false;
-          saveBtn.textContent = localizedText(lang, 'Oluştur ve Devam Et', 'Claim & Continue');
+          });
+          emailInp?.addEventListener('input', () => { draftEmail = emailInp.value; });
+
+          mountEl.querySelector('#urCheckUserBtn')?.addEventListener('click', async () => {
+            const uname = normalizeUsername(inp?.value || '');
+            if (!isValidUsername(uname)) {
+              if (userHint) {
+                userHint.style.color = 'var(--danger-vivid, #DC2626)';
+                userHint.textContent = localizedText(lang, 'Geçersiz format (3-24 karakter: a-z, 0-9, _, .)', 'Invalid format (3-24 chars)');
+              }
+              return;
+            }
+            try {
+              const avail = await checkUsernameAvailable(uname);
+              if (userHint) {
+                userHint.style.color = avail ? 'var(--olive, #4D7C0F)' : 'var(--danger-vivid, #DC2626)';
+                userHint.textContent = avail
+                  ? localizedText(lang, `@${uname} kullanılabilir!`, `@${uname} is available!`)
+                  : localizedText(lang, `@${uname} zaten alınmış.`, `@${uname} is already taken.`);
+              }
+            } catch (e) {
+              if (userHint) {
+                userHint.style.color = 'var(--danger-vivid, #DC2626)';
+                userHint.textContent = e?.message || 'Hata';
+              }
+            }
+          });
+
+          mountEl.querySelector('#urSwitchToLoginLink')?.addEventListener('click', () => {
+            if (busy) return;
+            mode = 'login';
+            renderMode();
+          });
+
+          footerEl.querySelector('#urCancelBtn')?.addEventListener('click', () => {
+            if (busy) return;
+            close();
+            if (!resolved) {
+              resolved = true;
+              onCancel?.();
+            }
+          });
+
+          saveBtn?.addEventListener('click', async () => {
+            if (busy) return;
+            errBox?.classList.add('hidden');
+            const uname = normalizeUsername(inp?.value || '');
+            if (!isValidUsername(uname)) {
+              showErr(localizedText(lang, 'Geçerli bir kullanıcı adı gir (en az 3 karakter: a-z, 0-9, _, .).', 'Enter a valid username (3-24 chars: a-z, 0-9, _, .).'));
+              return;
+            }
+            const emailVal = (emailInp?.value || '').trim().toLowerCase();
+            const pwVal = pwInp?.value || '';
+            const pw2Val = pw2Inp?.value || '';
+            if (!alreadyLinked) {
+              if (!isValidAuthEmail(emailVal)) {
+                showErr(localizedText(lang, 'Lütfen geçerli bir e-posta adresi gir.', 'Please enter a valid email address.'));
+                return;
+              }
+              const pwErr = validateAuthPassword(pwVal, pw2Val, lang);
+              if (pwErr) {
+                showErr(pwErr);
+                return;
+              }
+            }
+            busy = true;
+            saveBtn.disabled = true;
+            saveBtn.textContent = localizedText(lang, 'Kaydediliyor...', 'Saving...');
+            try {
+              const { profile: saved } = await registerAccountWithCredentials({
+                profileDraft: profile,
+                username: uname,
+                email: emailVal,
+                password: pwVal,
+                confirmPassword: pw2Val,
+                items,
+                outfits,
+                photoMap,
+                lang
+              });
+              resolved = true;
+              showToast(localizedText(lang, `@${saved.username} hesabın hazır!`, `@${saved.username} account ready!`));
+              close();
+              onSuccess?.(saved);
+              onAccountChanged?.(saved);
+            } catch (err) {
+              showErr(err?.message || localizedText(lang, 'Hesap oluşturulamadı.', 'Could not create account.'));
+              busy = false;
+              saveBtn.disabled = false;
+              saveBtn.textContent = localizedText(lang, 'Oluştur ve Devam Et', 'Create & Continue');
+            }
+          });
+        } else if (mode === 'login') {
+          mountEl.innerHTML = `
+            ${tabBarHtml}
+            <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+              <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
+                ${localizedText(
+                  lang,
+                  'Kullanıcı adın (veya e-posta adresin) ve şifrenle PC, Web veya Android\'deki mevcut hesabına giriş yap. Bu cihazdaki dolap kıyafetlerin silinmez.',
+                  'Sign in to your existing account with your username (or email) and password. Local garments on this device remain untouched.'
+                )}
+              </p>
+              <div>
+                <label class="auth-field-label" for="urLoginIdInput">${localizedText(lang, 'Kullanıcı Adı veya E-posta', 'Username or Email')}</label>
+                <input type="text" class="input-field" id="urLoginIdInput" value="${esc(draftIdentifier)}" placeholder="${localizedText(lang, '@kullanici_adi veya e-posta', '@username or email')}" maxlength="160" autocomplete="username" autocapitalize="off" spellcheck="false" />
+              </div>
+              <div>
+                <label class="auth-field-label" for="urLoginPwInput">${localizedText(lang, 'Şifre', 'Password')}</label>
+                ${authPasswordFieldHtml('urLoginPwInput', localizedText(lang, 'Şifreni gir', 'Enter your password'), 'current-password', lang)}
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="auth-inline-link" id="urForgotPwLink">${localizedText(lang, 'Şifremi Unuttum', 'Forgot Password?')}</button>
+                <button type="button" class="auth-inline-link" id="urSwitchToRegLink">${localizedText(lang, 'Yeni Hesap Oluştur', 'Create New Account')}</button>
+              </div>
+              <div id="urLoginErrBox" class="auth-status-banner error hidden"></div>
+            </div>
+          `;
+          footerEl.innerHTML = `
+            <div class="btn-row" style="width:100%;">
+              <button type="button" class="btn-secondary btn-sm" id="urCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+              <button type="button" class="btn-primary btn-sm" id="urLoginSubmitBtn">${svgIcon('login', 15)} ${localizedText(lang, 'Giriş Yap', 'Sign In')}</button>
+            </div>
+          `;
+          bindAuthPasswordToggles(mountEl);
+
+          const idInp = mountEl.querySelector('#urLoginIdInput');
+          const pwInp = mountEl.querySelector('#urLoginPwInput');
+          const errBox = mountEl.querySelector('#urLoginErrBox');
+          const submitBtn = footerEl.querySelector('#urLoginSubmitBtn');
+
+          idInp?.addEventListener('input', () => { draftIdentifier = idInp.value; });
+          mountEl.querySelector('#urForgotPwLink')?.addEventListener('click', () => {
+            if (busy) return;
+            resetSentEmail = '';
+            mode = 'reset';
+            renderMode();
+          });
+          mountEl.querySelector('#urSwitchToRegLink')?.addEventListener('click', () => {
+            if (busy) return;
+            mode = 'register';
+            renderMode();
+          });
+          footerEl.querySelector('#urCancelBtn')?.addEventListener('click', () => {
+            if (busy) return;
+            close();
+            if (!resolved) {
+              resolved = true;
+              onCancel?.();
+            }
+          });
+          const doLogin = async () => {
+            if (busy) return;
+            errBox?.classList.add('hidden');
+            const idVal = (idInp?.value || '').trim();
+            const pwVal = pwInp?.value || '';
+            if (!idVal) {
+              if (errBox) {
+                errBox.textContent = localizedText(lang, 'Lütfen kullanıcı adını veya e-posta adresini gir.', 'Please enter your username or email.');
+                errBox.classList.remove('hidden');
+              }
+              return;
+            }
+            if (!pwVal) {
+              if (errBox) {
+                errBox.textContent = localizedText(lang, 'Lütfen şifreni gir.', 'Please enter your password.');
+                errBox.classList.remove('hidden');
+              }
+              return;
+            }
+            busy = true;
+            if (submitBtn) {
+              submitBtn.disabled = true;
+              submitBtn.textContent = localizedText(lang, 'Giriş yapılıyor...', 'Signing in...');
+            }
+            try {
+              const res = await signInCrossPlatformAccount({ identifier: idVal, password: pwVal, lang });
+              resolved = true;
+              const welcomeLabel = res.profile?.username ? `@${res.profile.username}` : res.email;
+              showToast(localizedText(lang, `Hoş geldin ${welcomeLabel}!`, `Welcome back ${welcomeLabel}!`));
+              close();
+              onSuccess?.(res.profile);
+              onAccountChanged?.(res.profile);
+            } catch (err) {
+              if (errBox) {
+                errBox.textContent = err?.message || localizedText(lang, 'Giriş yapılamadı.', 'Sign in failed.');
+                errBox.classList.remove('hidden');
+              }
+              busy = false;
+              if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = `${svgIcon('login', 15)} ${localizedText(lang, 'Giriş Yap', 'Sign In')}`;
+              }
+            }
+          };
+          submitBtn?.addEventListener('click', doLogin);
+          pwInp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+        } else {
+          mountEl.innerHTML = `
+            <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+              <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
+                ${localizedText(
+                  lang,
+                  'Hesabına kayıtlı e-posta adresini veya kullanıcı adını yaz; şifre sıfırlama bağlantısını hemen e-postana gönderelim.',
+                  'Enter your email address or username and we will send a password reset link to your email.'
+                )}
+              </p>
+              <div>
+                <label class="auth-field-label" for="urResetIdInput">${localizedText(lang, 'E-posta veya Kullanıcı Adı', 'Email or Username')}</label>
+                <input type="text" class="input-field" id="urResetIdInput" value="${esc(draftIdentifier)}" placeholder="${localizedText(lang, 'ornek@eposta.com veya @kullanici_adi', 'email@example.com or @username')}" maxlength="160" autocapitalize="off" spellcheck="false" />
+              </div>
+              ${resetSentEmail ? `
+                <div class="auth-status-banner success" id="urResetSuccessBox">
+                  ${localizedText(
+                    lang,
+                    'Şifre sıfırlama bağlantısı e-posta adresine gönderildi. Gelen kutunu ve spam klasörünü kontrol et.',
+                    'A password reset link has been sent to your email address. Please check your inbox and spam folder.'
+                  )}
+                </div>
+              ` : ''}
+              <div id="urResetErrBox" class="auth-status-banner error hidden"></div>
+            </div>
+          `;
+          footerEl.innerHTML = `
+            <div class="btn-row" style="width:100%;">
+              <button type="button" class="btn-secondary btn-sm" id="urBackLoginBtn">${localizedText(lang, 'Girişe Dön', 'Back to Sign In')}</button>
+              <button type="button" class="btn-primary btn-sm" id="urSendResetBtn">${svgIcon('mail', 15)} ${localizedText(lang, 'Bağlantı Gönder', 'Send Reset Link')}</button>
+            </div>
+          `;
+          const idInp = mountEl.querySelector('#urResetIdInput');
+          const errBox = mountEl.querySelector('#urResetErrBox');
+          const sendBtn = footerEl.querySelector('#urSendResetBtn');
+
+          idInp?.addEventListener('input', () => { draftIdentifier = idInp.value; });
+          footerEl.querySelector('#urBackLoginBtn')?.addEventListener('click', () => {
+            if (busy) return;
+            mode = 'login';
+            renderMode();
+          });
+          sendBtn?.addEventListener('click', async () => {
+            if (busy) return;
+            errBox?.classList.add('hidden');
+            const idVal = (idInp?.value || '').trim();
+            if (!idVal) {
+              if (errBox) {
+                errBox.textContent = localizedText(lang, 'Lütfen e-posta adresini veya kullanıcı adını gir.', 'Please enter your email or username.');
+                errBox.classList.remove('hidden');
+              }
+              return;
+            }
+            busy = true;
+            sendBtn.disabled = true;
+            sendBtn.textContent = localizedText(lang, 'Gönderiliyor...', 'Sending...');
+            try {
+              const { email } = await requestCrossPlatformPasswordReset({ identifier: idVal, lang });
+              resetSentEmail = email;
+              busy = false;
+              showToast(localizedText(lang, 'Şifre sıfırlama bağlantısı gönderildi.', 'Password reset link sent.'));
+              renderMode();
+            } catch (err) {
+              if (errBox) {
+                errBox.textContent = err?.message || localizedText(lang, 'Sıfırlama bağlantısı gönderilemedi.', 'Could not send reset link.');
+                errBox.classList.remove('hidden');
+              }
+              busy = false;
+              sendBtn.disabled = false;
+              sendBtn.innerHTML = `${svgIcon('mail', 15)} ${localizedText(lang, 'Bağlantı Gönder', 'Send Reset Link')}`;
+            }
+          });
         }
-      });
+
+        mountEl.querySelectorAll('[data-ur-mode]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            if (busy) return;
+            const next = btn.dataset.urMode;
+            if (next && next !== mode) {
+              mode = next;
+              renderMode();
+            }
+          });
+        });
+      };
+
+      renderMode();
     }
+  });
+}
+
+export function openAccountSignInModal(opts = {}) {
+  openUsernameRequiredModal({ ...opts, initialMode: opts.initialMode || 'login' });
+}
+
+export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR', idPrefix = 'acc' }) {
+  const hasUser = Boolean(normalizeUsername(profile?.username || ''));
+  const isLinked = Boolean(authState?.isEmailLinked);
+  if (isLinked) {
+    return `
+      <div class="card" style="background:var(--secondary); display:flex; flex-direction:column; gap:8px;" id="${esc(idPrefix)}AccountCard">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
+            <span style="color:var(--accent); display:inline-flex;">${svgIcon('verified', 16)}</span>
+            ${localizedText(lang, 'Hesap & Oturum', 'Account & Session')}
+          </strong>
+          <span class="chip-pill compact selected">${localizedText(lang, 'Korumalı', 'Protected')}</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:2px;">
+          ${hasUser ? `<span style="font-size:13px; font-weight:700; color:var(--accent);">@${esc(profile.username)}</span>` : ''}
+          <span class="muted-note" style="font-size:12px;">${esc(authState.email)}</span>
+          <span class="muted-note" style="font-size:11px;">${localizedText(lang, 'PC, Web ve Android\'den kullanıcı adı veya e-posta ile giriş yapabilirsin.', 'Sign in from PC, Web, and Android using your username or email.')}</span>
+        </div>
+        <button type="button" class="btn-danger-outline btn-sm" id="${esc(idPrefix)}SignOutBtn" style="width:100%;">
+          ${svgIcon('logout', 15)} ${localizedText(lang, 'Çıkış Yap / Hesap Değiştir', 'Sign Out / Switch Account')}
+        </button>
+      </div>
+    `;
+  }
+  if (hasUser) {
+    return `
+      <div class="card" style="background:var(--accent-soft); border-color:var(--accent); display:flex; flex-direction:column; gap:8px;" id="${esc(idPrefix)}AccountCard">
+        <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
+          <span style="color:var(--accent); display:inline-flex;">${svgIcon('key', 16)}</span>
+          ${localizedText(lang, 'Hesabına E-posta & Şifre Ekle', 'Add Email & Password to Account')}
+        </strong>
+        <p class="muted-note" style="margin:0; font-size:12px; line-height:1.45; color:var(--ink);">
+          ${localizedText(
+            lang,
+            `@${profile.username} profilini, gönderilerini, takipçilerini ve mesajlarını kaybetmeden şifreyle koru; PC, Web ve Android'den aynı hesabına giriş yap.`,
+            `Protect @${profile.username} without losing posts, followers, or DMs and sign in across PC, Web, and Android.`
+          )}
+        </p>
+        <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}AddCredsBtn" style="width:100%;">
+          ${svgIcon('key', 15)} ${localizedText(lang, 'Hesabına E-posta & Şifre Ekle', 'Add Email & Password')}
+        </button>
+        <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn" style="width:100%;">
+          ${svgIcon('login', 15)} ${localizedText(lang, 'Başka Hesaba Giriş Yap', 'Sign In to Another Account')}
+        </button>
+      </div>
+    `;
+  }
+  return `
+    <div class="card" style="background:var(--secondary); display:flex; flex-direction:column; gap:8px;" id="${esc(idPrefix)}AccountCard">
+      <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
+        <span style="color:var(--accent); display:inline-flex;">${svgIcon('person', 16)}</span>
+        ${localizedText(lang, 'Hesap & Giriş', 'Account & Sign In')}
+      </strong>
+      <p class="muted-note" style="margin:0; font-size:12px; line-height:1.45;">
+        ${localizedText(
+          lang,
+          'Kullanıcı adı ve şifreyle hesap oluştur veya başka cihazdaki hesabına hemen giriş yap.',
+          'Create an account with username & password, or sign in to your account from another device.'
+        )}
+      </p>
+      <div class="btn-row">
+        <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}CreateAccBtn">${svgIcon('personAdd', 15)} ${localizedText(lang, 'Hesap Oluştur', 'Create Account')}</button>
+        <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn">${svgIcon('login', 15)} ${localizedText(lang, 'Giriş Yap', 'Sign In')}</button>
+      </div>
+    </div>
+  `;
+}
+
+export function bindAccountSecurityCardEvents({
+  root,
+  idPrefix = 'acc',
+  openModal,
+  showToast,
+  lang = 'TR',
+  appState = {},
+  photoMap = new Map(),
+  onRefresh,
+  onAccountChanged
+}) {
+  if (!root) return;
+  root.querySelector(`#${idPrefix}AddCredsBtn`)?.addEventListener('click', () => {
+    openAddCredentialsModal({
+      openModal,
+      showToast,
+      lang,
+      onSuccess: () => {
+        onRefresh?.();
+        onAccountChanged?.();
+      }
+    });
+  });
+  root.querySelector(`#${idPrefix}CreateAccBtn`)?.addEventListener('click', () => {
+    openUsernameRequiredModal({
+      openModal,
+      showToast,
+      lang,
+      items: appState.items || [],
+      outfits: appState.outfits || [],
+      photoMap,
+      initialMode: 'register',
+      onSuccess: () => onRefresh?.(),
+      onAccountChanged: () => onAccountChanged?.()
+    });
+  });
+  root.querySelector(`#${idPrefix}SignInBtn`)?.addEventListener('click', () => {
+    openAccountSignInModal({
+      openModal,
+      showToast,
+      lang,
+      items: appState.items || [],
+      outfits: appState.outfits || [],
+      photoMap,
+      initialMode: 'login',
+      onSuccess: () => onRefresh?.(),
+      onAccountChanged: () => onAccountChanged?.()
+    });
+  });
+  root.querySelector(`#${idPrefix}SignOutBtn`)?.addEventListener('click', async () => {
+    const ok = window.confirm(localizedText(
+      lang,
+      'Sosyal hesabından çıkış yapılsın mı? Bu cihazdaki yerel dolap kıyafetlerin ve kombinlerin silinmez.',
+      'Sign out of your social account? Your local wardrobe clothes and outfits on this device will stay safe.'
+    ));
+    if (!ok) return;
+    await signOutCrossPlatformAccount();
+    showToast(localizedText(lang, 'Hesaptan çıkış yapıldı.', 'Signed out of account.'));
+    onRefresh?.();
+    onAccountChanged?.();
   });
 }
 
 export function requireUsernameOrPrompt(ctx = {}, reasonText = '') {
   const cur = loadLocalProfile();
   if (isValidUsername(cur.username)) return Promise.resolve(true);
-  const { openModal, showToast, lang = 'TR', appState = {}, items, outfits, photoMap = new Map(), onProfileUpdated } = ctx;
+  const { openModal, showToast, lang = 'TR', appState = {}, items, outfits, photoMap = new Map(), onProfileUpdated, onAccountChanged } = ctx;
   if (!openModal) return Promise.resolve(false);
   return new Promise((resolve) => {
     openUsernameRequiredModal({
@@ -269,6 +857,7 @@ export function requireUsernameOrPrompt(ctx = {}, reasonText = '') {
       photoMap,
       onSuccess: (saved) => {
         onProfileUpdated?.(saved);
+        onAccountChanged?.(saved);
         resolve(true);
       },
       onCancel: () => resolve(false)
@@ -441,11 +1030,29 @@ export async function openShareGarmentModal({
         });
 
         contentEl.querySelector('#sgRevealQuickUserBtn')?.addEventListener('click', () => {
-          const btn = contentEl.querySelector('#sgRevealQuickUserBtn');
-          const form = contentEl.querySelector('#sgQuickUserForm');
-          if (btn) btn.style.display = 'none';
-          if (form) form.style.display = 'flex';
-          contentEl.querySelector('#sgQuickUserInput')?.focus();
+          openUsernameRequiredModal({
+            openModal,
+            showToast,
+            lang,
+            reasonText: localizedText(
+              lang,
+              'Arkadaşlarının bu parçayı senden geldiğini görebilmesi için hesabını oluştur veya mevcut hesabına giriş yap.',
+              'Create an account or sign in so friends see this garment comes from you.'
+            ),
+            items: items || [],
+            outfits: outfits || [],
+            photoMap,
+            onSuccess: async (saved) => {
+              profile = saved || loadLocalProfile();
+              try {
+                shared = await updateSharedItemOwner(shared, profile);
+              } catch {
+                // keep shared link usable even if user switched to another uid
+              }
+              onProfileUpdated?.();
+              renderSharedBody();
+            }
+          });
         });
 
         contentEl.querySelector('#sgQuickUserSaveBtn')?.addEventListener('click', async () => {
@@ -600,8 +1207,13 @@ export function openSharedItemViewerModal({
           `;
 
           bodyEl.querySelector('#sivOwnerCard')?.addEventListener('click', () => {
-            if (item.ownerUsername) onOpenPublicProfile(item.ownerUsername, false);
-            else if (item.ownerUid) onOpenPublicProfile(item.ownerUid, true);
+            if (item.ownerUid) {
+              close();
+              onOpenPublicProfile?.(item.ownerUid, false);
+            } else if (item.ownerUsername) {
+              close();
+              onOpenPublicProfile?.(item.ownerUsername, true);
+            }
           });
           bodyEl.querySelector('#sivPrevPhoto')?.addEventListener('click', () => {
             photoIdx = (photoIdx - 1 + item.photos.length) % item.photos.length;
@@ -944,9 +1556,9 @@ export function openPublicProfileModal(ctx) {
           mountEl.innerHTML = `
             <div class="card profile-identity-card" style="display:flex; flex-direction:column; gap:12px;">
               <div style="display:flex; align-items:center; gap:14px;">
-                <span class="avatar-clickable-zoom" id="ppAvatarZoomBtn" role="button" tabindex="0" aria-label="${localizedText(lang, 'Profil fotoğrafını büyüt', 'Zoom profile photo')}">${avatarCircleHtml(header.avatarBase64, header.username || header.displayName, 68)}</span>
+                <span class="avatar-clickable-zoom" id="ppAvatarZoomBtn" role="button" tabindex="0" aria-label="${localizedText(lang, 'Profil fotoğrafını büyüt', 'Zoom profile photo')}">${avatarCircleHtml(header.avatarBase64, header.username || header.displayName || 'D', 68)}</span>
                 <div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:3px;">
-                  <strong class="profile-display-name">${esc(header.displayName || header.username || 'Kullanıcı')}</strong>
+                  <strong class="profile-display-name">${esc(header.displayName || (header.username ? `@${header.username}` : localizedText(lang, 'Dolabım Kullanıcısı', 'Dolabım User')))}</strong>
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     ${header.username ? `<span class="accent-note" style="font-size:13px;">@${esc(header.username)}</span>` : ''}
                     <span class="privacy-badge">${svgIcon(header.isPrivate ? 'lock' : 'publicGlobe', 12)} ${header.isPrivate ? localizedText(lang, 'Gizli', 'Private') : localizedText(lang, 'Açık', 'Public')}</span>
@@ -1054,7 +1666,13 @@ export function openPublicProfileModal(ctx) {
             }
           });
         } catch (err) {
-          mountEl.innerHTML = `<div class="card muted-note" style="color:var(--danger);">${esc(err?.message || 'Hata')}</div>`;
+          mountEl.innerHTML = `
+            <div class="card" style="text-align:center; padding:24px; display:flex; flex-direction:column; gap:10px; align-items:center;">
+              <div class="muted-note" style="color:var(--danger);">${esc(err?.message || localizedText(lang, 'Profil yüklenemedi', 'Could not load profile'))}</div>
+              <button type="button" class="btn-secondary btn-sm" id="ppRetryBtn">${localizedText(lang, 'Tekrar Dene', 'Retry')}</button>
+            </div>
+          `;
+          mountEl.querySelector('#ppRetryBtn')?.addEventListener('click', loadAndRender);
         }
       };
       loadAndRender();
@@ -1353,7 +1971,8 @@ export function openProfileHubModal(ctx) {
     createId,
     unreadActivityCount = 0,
     onOpenActivity = null,
-    onProfileUpdated
+    onProfileUpdated,
+    onAccountChanged
   } = ctx;
 
   trackFeature('profile_open');
@@ -1501,12 +2120,14 @@ export function openProfileHubModal(ctx) {
             </div>
           </div>
 
+          ${renderAccountSecurityCardHtml({ profile: draft, authState: getAuthAccountState(), lang, idPrefix: 'phAcc' })}
+
           ${pendingRequests.length > 0 ? `
             <div class="card" style="background:var(--accent-soft); border-color:var(--accent); display:flex; flex-direction:column; gap:8px;">
               <strong style="font-size:13px;">${localizedText(lang, `Takip İstekleri (${pendingRequests.length})`, `Follow Requests (${pendingRequests.length})`)}</strong>
               ${pendingRequests.map((rq) => `
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                  <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                  <div data-ph-req-uid="${esc(rq.uid)}" style="display:flex; align-items:center; gap:8px; min-width:0; flex:1; cursor:pointer;">
                     ${avatarCircleHtml(rq.avatarBase64, rq.username || rq.displayName, 32)}
                     <div style="min-width:0;">
                       <strong style="font-size:13px; display:block;">${esc(rq.displayName || rq.username || 'Kullanıcı')}</strong>
@@ -1597,6 +2218,11 @@ export function openProfileHubModal(ctx) {
           if (!uid) return;
           openFollowListModal({ targetUid: uid, followers: false, openModal, onSelectUser: (t) => openPublicProfileModal({ ...ctx, targetUidOrUsername: t, isUsername: false }), lang, S });
         });
+        mountEl.querySelectorAll('[data-ph-req-uid]').forEach((el) => el.addEventListener('click', () => {
+          const reqUid = el.dataset.phReqUid;
+          if (!reqUid) return;
+          openPublicProfileModal({ ...ctx, targetUidOrUsername: reqUid, isUsername: false });
+        }));
         mountEl.querySelectorAll('[data-acc-req]').forEach((b) => b.addEventListener('click', async () => {
           const ok = await requireUsernameOrPrompt(ctx, localizedText(lang, 'Takip isteğini onaylamak için önce kullanıcı adı oluşturmalısın.', 'Create a username before accepting follow requests.'));
           if (!ok) return;
@@ -1609,6 +2235,25 @@ export function openProfileHubModal(ctx) {
           await unfollowOrCancel(b.dataset.decReq, uid).catch((e) => showToast(e?.message || 'Hata'));
           await loadCloudState();
         }));
+        bindAccountSecurityCardEvents({
+          root: mountEl,
+          idPrefix: 'phAcc',
+          openModal,
+          showToast,
+          lang,
+          appState,
+          photoMap,
+          onRefresh: () => {
+            draft = loadLocalProfile();
+            myBundle = null;
+            pendingRequests = [];
+            blockedAccounts = [];
+            onProfileUpdated?.();
+            renderSubTab();
+            loadCloudState();
+          },
+          onAccountChanged: () => onAccountChanged?.()
+        });
       };
 
       const renderEdit = () => {
@@ -1633,6 +2278,7 @@ export function openProfileHubModal(ctx) {
         const allItems = appState.items || [];
 
         mountEl.innerHTML = `
+          ${renderAccountSecurityCardHtml({ profile: draft, authState: getAuthAccountState(), lang, idPrefix: 'peAcc' })}
           <div class="card" style="display:flex; flex-direction:column; gap:10px;">
             <strong style="font-size:14px;">${localizedText(lang, 'Profil Fotoğrafı & Kimlik', 'Avatar & Identity')}</strong>
             <div style="display:flex; align-items:center; gap:12px;">
@@ -1875,11 +2521,64 @@ export function openProfileHubModal(ctx) {
             b.disabled = false;
           }
         }));
+        bindAccountSecurityCardEvents({
+          root: mountEl,
+          idPrefix: 'peAcc',
+          openModal,
+          showToast,
+          lang,
+          appState,
+          photoMap,
+          onRefresh: () => {
+            draft = loadLocalProfile();
+            myBundle = null;
+            pendingRequests = [];
+            blockedAccounts = [];
+            onProfileUpdated?.();
+            renderSubTab();
+            loadCloudState();
+          },
+          onAccountChanged: () => onAccountChanged?.()
+        });
       };
 
       footerSaveBtn?.addEventListener('click', async () => {
         if (saving) return;
         bindDraftInputs();
+        const prevLocal = loadLocalProfile();
+        const cleanNewUser = normalizeUsername(draft.username);
+        if (cleanNewUser && !isValidUsername(cleanNewUser)) {
+          showToast(localizedText(lang, 'Kullanıcı adı 3-24 karakter olmalı (a-z, 0-9, _, .)', 'Username must be 3-24 chars (a-z, 0-9, _, .)'));
+          return;
+        }
+        if (cleanNewUser && !normalizeUsername(prevLocal.username) && !getAuthAccountState().isEmailLinked) {
+          openUsernameRequiredModal({
+            openModal,
+            showToast,
+            lang,
+            reasonText: localizedText(
+              lang,
+              'Yeni kullanıcı adını oluşturmak ve tüm cihazlardan erişmek için e-posta ve şifre belirle.',
+              'Set an email and password to claim your new username and access it across devices.'
+            ),
+            items: appState.items || [],
+            outfits: appState.outfits || [],
+            photoMap,
+            initialMode: 'register',
+            prefillUsername: cleanNewUser,
+            profileDraft: draft,
+            onSuccess: (saved) => {
+              draft = saved || loadLocalProfile();
+              onProfileUpdated?.();
+              activeSubTab = 'preview';
+              updateTabBtns();
+              renderSubTab();
+              loadCloudState();
+            },
+            onAccountChanged: () => onAccountChanged?.()
+          });
+          return;
+        }
         saving = true;
         syncFooterForTab();
         try {
@@ -2046,11 +2745,29 @@ export async function openShareOutfitModal({
         });
 
         contentEl.querySelector('#soRevealQuickUserBtn')?.addEventListener('click', () => {
-          const btn = contentEl.querySelector('#soRevealQuickUserBtn');
-          const form = contentEl.querySelector('#soQuickUserForm');
-          if (btn) btn.style.display = 'none';
-          if (form) form.style.display = 'flex';
-          contentEl.querySelector('#soQuickUserInput')?.focus();
+          openUsernameRequiredModal({
+            openModal,
+            showToast,
+            lang,
+            reasonText: localizedText(
+              lang,
+              'Arkadaşlarının bu kombini senden geldiğini görebilmesi için hesabını oluştur veya mevcut hesabına giriş yap.',
+              'Create an account or sign in so friends see this outfit comes from you.'
+            ),
+            items: items || [],
+            outfits: outfits || [],
+            photoMap,
+            onSuccess: async (saved) => {
+              profile = saved || loadLocalProfile();
+              try {
+                shared = await updateSharedOutfitOwner(shared, profile);
+              } catch {
+                // keep shared link usable even if user switched to another uid
+              }
+              onProfileUpdated?.();
+              renderSharedBody();
+            }
+          });
         });
 
         contentEl.querySelector('#soQuickUserSaveBtn')?.addEventListener('click', async () => {
@@ -2198,7 +2915,10 @@ export function openSharedOutfitViewerModal({
           bodyEl.querySelector('#sovOwnerRow')?.addEventListener('click', () => {
             if (shared.ownerUid) {
               close();
-              onOpenPublicProfile?.(shared.ownerUid, true);
+              onOpenPublicProfile?.(shared.ownerUid, false);
+            } else if (shared.ownerUsername) {
+              close();
+              onOpenPublicProfile?.(shared.ownerUsername, true);
             }
           });
           bodyEl.querySelector('#sovLikeBtn')?.addEventListener('click', async () => {

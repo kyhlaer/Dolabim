@@ -129,6 +129,7 @@ import { openVirtualTryOn3DModal } from './tryon3d-modal.js';
 import { svgIcon } from './icons.js';
 import {
   endFeatureTimer,
+  getAuthAccountState,
   storedNotificationSession,
   isAnalyticsEnabled,
   setAnalyticsEnabled,
@@ -142,6 +143,7 @@ import {
 import {
   compressAvatarPair,
   fetchPendingFollowRequests,
+  invalidateProfileHeaderCache,
   loadLocalProfile,
   normalizeUsername,
   parseDeepLink,
@@ -150,6 +152,7 @@ import {
 } from './social.js';
 import {
   avatarCircleHtml,
+  bindAccountSecurityCardEvents,
   openDiscoverUsersModal,
   openHourlyWeatherModal,
   openProfileHubModal,
@@ -158,6 +161,7 @@ import {
   openShareOutfitModal,
   openSharedItemViewerModal,
   openSharedOutfitViewerModal,
+  renderAccountSecurityCardHtml,
   requireUsernameOrPrompt
 } from './profile-ui.js';
 import {
@@ -165,7 +169,8 @@ import {
   openActivityHeartModal,
   openCreatePostModal,
   openSinglePostModal,
-  renderSocialFeedTab
+  renderSocialFeedTab,
+  resetSocialFeedCaches
 } from './feed-ui.js';
 import {
   countUnreadConversations,
@@ -4865,6 +4870,8 @@ async function openSettingsModal(opts) {
         </div>
       </div>
 
+      ${renderAccountSecurityCardHtml({ profile: loadLocalProfile(), authState: getAuthAccountState(), lang, idPrefix: 'setAcc' })}
+
       <div class="card" style="background:var(--secondary); display:flex; flex-direction:column; gap:8px;">
         <strong style="font-size:13px; display:flex; align-items:center; gap:6px;"><span style="color:var(--accent);">${svgIcon('download', 16)}</span> ${localizedText(lang, 'Yedekleme & Geri Yükleme', 'Backup & Restore')}</strong>
         <p class="muted-note" style="margin:0; font-size:11.5px; line-height:1.45;">
@@ -4906,6 +4913,20 @@ async function openSettingsModal(opts) {
     `,
     footerHtml: `<button type="button" class="btn-primary" id="setOkBtn" style="width:100%;">${esc(st.ok)}</button>`,
     onMount: (close, modalEl) => {
+      bindAccountSecurityCardEvents({
+        root: modalEl,
+        idPrefix: 'setAcc',
+        openModal,
+        showToast,
+        lang,
+        appState,
+        photoMap,
+        onRefresh: () => {
+          close({ skipHistoryBack: true });
+          openSettingsModal({ replaceHistory: true });
+        },
+        onAccountChanged: handleSocialAccountChanged
+      });
       modalEl.querySelector('#allowSocialAlerts')?.addEventListener('click', async () => {
         if (await requestPriceNotificationPermission() === 'granted') {
           modalEl.querySelector('#allowSocialAlerts').hidden = true;
@@ -5415,6 +5436,7 @@ async function syncInboxSession() {
 }
 
 function initInboxNotifications() {
+  window.addEventListener('dolabim-auth-account-changed', () => handleSocialAccountChanged());
   if (!('serviceWorker' in navigator)) return;
   const sync = () => syncInboxSession().catch(() => {});
   sync();
@@ -5450,6 +5472,21 @@ function startActivityPolling() {
   window.addEventListener('pagehide', () => setMyOnlinePresence(false, { keepalive: true }));
 }
 
+function handleSocialAccountChanged() {
+  resetSocialFeedCaches();
+  invalidateProfileHeaderCache();
+  unreadActivityCount = 0;
+  unreadDmCount = 0;
+  seenNotifIds.clear();
+  firstActivityPollDone = false;
+  updateActivityBadgeDom();
+  updateDmBadgeDom();
+  syncTelemetryIdentityFromLocalProfile();
+  syncInboxSession().catch(() => {});
+  pollActivityNotificationsOnce().catch(() => {});
+  renderCurrentTab();
+}
+
 function openProfileHub(initialTab = 'preview') {
   openProfileHubModal({
     initialTab,
@@ -5468,7 +5505,8 @@ function openProfileHub(initialTab = 'preview') {
     renderCurrentTab,
     unreadActivityCount,
     onOpenActivity: openActivityModal,
-    onProfileUpdated: () => renderCurrentTab()
+    onProfileUpdated: () => renderCurrentTab(),
+    onAccountChanged: handleSocialAccountChanged
   });
 }
 
@@ -5487,7 +5525,8 @@ function openPublicProfile(targetUidOrUsername, isUsername = false) {
     commitState,
     syncPhotosAndPersonalProfile,
     renderCurrentTab,
-    onProfileUpdated: () => renderCurrentTab()
+    onProfileUpdated: () => renderCurrentTab(),
+    onAccountChanged: handleSocialAccountChanged
   });
 }
 
@@ -5506,7 +5545,7 @@ function openSharedItem(shareId) {
     syncPhotosAndPersonalProfile,
     renderCurrentTab,
     onProfileUpdated: () => renderCurrentTab(),
-    onOpenPublicProfile: (target, isUid) => openPublicProfile(target, !isUid)
+    onOpenPublicProfile: (target, isUsername) => openPublicProfile(target, Boolean(isUsername))
   });
 }
 
@@ -5539,7 +5578,7 @@ function openSharedOutfit(shareId) {
     syncPhotosAndPersonalProfile,
     renderCurrentTab,
     onProfileUpdated: () => renderCurrentTab(),
-    onOpenPublicProfile: (target, isUid) => openPublicProfile(target, !isUid)
+    onOpenPublicProfile: (target, isUsername) => openPublicProfile(target, Boolean(isUsername))
   });
 }
 

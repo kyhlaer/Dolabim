@@ -19,9 +19,18 @@ import {
 } from './security.js';
 import {
   ensureFirebaseAuth,
+  getAuthAccountState,
   getStoredUid,
+  isValidAuthEmail,
+  linkEmailPasswordToCurrentAccount,
+  parseLoginIdentifier,
+  sendPasswordResetEmail,
+  signInWithEmailPassword,
+  signOutAndResetAuthSession,
   trackFeature,
-  updateTelemetryProfile
+  translateFirebaseAuthError,
+  updateTelemetryProfile,
+  validateAuthPassword
 } from './analytics.js';
 import {
   migrateMyPostsForPrivacy,
@@ -475,9 +484,37 @@ async function queryBySingleField(token, collectionId, fieldPath, stringValue) {
   return res.data.map((row) => row?.document).filter(Boolean);
 }
 
+const PROFILE_HEADER_CACHE_TTL_MS = 60000;
+const PROFILE_HEADER_CACHE_MAX = 150;
+const profileHeaderCache = new Map();
+
+export function invalidateProfileHeaderCache(uid = '') {
+  if (uid) profileHeaderCache.delete(uid);
+  else profileHeaderCache.clear();
+}
+
 export async function fetchPublicProfileHeader(idToken, uid) {
+  if (!uid || !UID_REGEX.test(uid)) return null;
   const response = await execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(uid)}`, idToken);
-  return response.ok ? parsePublicProfileDoc(response.data) : null;
+  if (!response.ok) return null;
+  const parsed = parsePublicProfileDoc(response.data);
+  if (parsed) {
+    if (profileHeaderCache.size >= PROFILE_HEADER_CACHE_MAX) {
+      const oldest = profileHeaderCache.keys().next().value;
+      if (oldest) profileHeaderCache.delete(oldest);
+    }
+    profileHeaderCache.set(uid, { profile: parsed, fetchedAtMs: Date.now() });
+  }
+  return parsed;
+}
+
+export async function fetchPublicProfileHeaderCached(idToken, uid) {
+  if (!uid || !UID_REGEX.test(uid)) return null;
+  const cached = profileHeaderCache.get(uid);
+  if (cached && (Date.now() - cached.fetchedAtMs) < PROFILE_HEADER_CACHE_TTL_MS) {
+    return cached.profile;
+  }
+  return fetchPublicProfileHeader(idToken, uid);
 }
 
 function parsePublicProfileDoc(doc) {
@@ -618,7 +655,7 @@ function allItemCloudPhotoSrcs(item, photoMap) {
   return ids.slice(0, 3).map((id) => photoMap.get(id)).filter(Boolean);
 }
 
-export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang = 'TR') {
+export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang = 'TR', opts = {}) {
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı', 'Connection failed'));
   const { uid, idToken } = auth;
@@ -632,6 +669,10 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
   const cleanBio = (draft.bio || '').trim().slice(0, 220);
   const cleanTags = [...new Set((draft.styleTags || []).map((t) => String(t).trim().slice(0, 24)).filter(Boolean))].slice(0, 4);
   const nowMs = safeNowMs();
+  const oldUser = normalizeUsername(prev.username);
+
+  let resolvedLoginEmail = String(opts?.loginEmail || getAuthAccountState().email || '').trim().toLowerCase();
+  if (!isValidAuthEmail(resolvedLoginEmail)) resolvedLoginEmail = '';
 
   if (cleanUser) {
     const check = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, idToken);
@@ -640,19 +681,33 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
       if (owner !== uid) {
         throw new Error(localizedText(lang, `Bu kullanıcı adı (@${cleanUser}) başka biri tarafından alınmış`, `Username @${cleanUser} is already taken`));
       }
+      if (!resolvedLoginEmail) {
+        const existingEmail = fsStr(check.data?.fields, 'loginEmail').trim().toLowerCase();
+        if (isValidAuthEmail(existingEmail)) resolvedLoginEmail = existingEmail;
+      }
+    }
+    if (!resolvedLoginEmail && oldUser && oldUser !== cleanUser) {
+      const oldDoc = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(oldUser)}`, idToken).catch(() => null);
+      if (oldDoc?.ok && fsStr(oldDoc.data?.fields, 'uid') === uid) {
+        const carriedEmail = fsStr(oldDoc.data?.fields, 'loginEmail').trim().toLowerCase();
+        if (isValidAuthEmail(carriedEmail)) resolvedLoginEmail = carriedEmail;
+      }
+    }
+    const usernameFields = {
+      uid: strVal(uid),
+      username: strVal(cleanUser),
+      updatedAtMs: intVal(nowMs)
+    };
+    if (resolvedLoginEmail) {
+      usernameFields.loginEmail = strVal(resolvedLoginEmail);
     }
     const uRes = await execFs('PATCH', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, idToken, {
-      fields: {
-        uid: strVal(uid),
-        username: strVal(cleanUser),
-        updatedAtMs: intVal(nowMs)
-      }
+      fields: usernameFields
     });
     if (!uRes.ok) {
       throw new Error(formatFsError(uRes.status, uRes.data, localizedText(lang, 'Kullanıcı adı kaydedilemedi', 'Username save failed')));
     }
   }
-  const oldUser = normalizeUsername(prev.username);
   if (oldUser && oldUser !== cleanUser) {
     await execFs('DELETE', `${FS_BASE}/usernames/${encodeURIComponent(oldUser)}`, idToken).catch(() => {});
   }
@@ -816,6 +871,7 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
     lastSyncedAtMs: nowMs
   };
   saveLocalProfile(finalProfile);
+  invalidateProfileHeaderCache(uid);
   if (Boolean(prev.isPrivate) !== Boolean(finalProfile.isPrivate)) {
     await migrateMyPostsForPrivacy(uid, Boolean(finalProfile.isPrivate)).catch(() => {});
   }
@@ -1045,38 +1101,41 @@ export async function searchProfiles(query = '') {
     .slice(0, 40);
 }
 
-export async function fetchProfileBundle(targetUidOrUsername, isUsername = false) {
-  const auth = await ensureFirebaseAuth();
-  if (!auth) throw new Error('Bağlantı kurulamadı');
-  const { uid: myUid, idToken } = auth;
+export function assembleProfileBundleResilient({
+  myUid = '',
+  header,
+  blockedResult = null,
+  followersResult = null,
+  followingResult = null,
+  contentResult = null,
+  showcaseResult = null
+}) {
+  if (!header || !header.uid) return null;
+  const resolvedUid = header.uid;
+  const safeHeader = {
+    uid: resolvedUid,
+    username: String(header.username || ''),
+    usernameLower: String(header.usernameLower || normalizeUsername(header.username || '')),
+    displayName: String(header.displayName || ''),
+    bio: String(header.bio || ''),
+    avatarBase64: String(header.avatarBase64 || ''),
+    styleTags: Array.isArray(header.styleTags) ? header.styleTags.filter(Boolean) : [],
+    isPrivate: Boolean(header.isPrivate),
+    updatedAtMs: Number(header.updatedAtMs) || 0
+  };
 
-  let resolvedUid = targetUidOrUsername;
-  if (isUsername) {
-    const norm = normalizeUsername(targetUidOrUsername);
-    const uRes = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, idToken);
-    if (uRes.ok) {
-      resolvedUid = fsStr(uRes.data?.fields, 'uid');
-    } else {
-      const docs = await listCollectionDocs(idToken, 'public_profiles');
-      const found = docs.map(parsePublicProfileDoc).find((p) => p && p.usernameLower === norm);
-      resolvedUid = found?.uid || '';
-    }
-  }
-  if (!resolvedUid) return null;
+  const blockedSets = blockedResult?.status === 'fulfilled' && blockedResult.value
+    ? blockedResult.value
+    : { blockedByMe: new Set(), blockedMe: new Set() };
+  const blockedByMe = blockedSets.blockedByMe instanceof Set ? blockedSets.blockedByMe : new Set();
+  const blockedMe = blockedSets.blockedMe instanceof Set ? blockedSets.blockedMe : new Set();
 
-  const pRes = await execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}`, idToken);
-  if (pRes.status === 404) return null;
-  if (!pRes.ok) throw new Error(formatFsError(pRes.status, pRes.data, 'Profil yüklenemedi'));
-  const header = parsePublicProfileDoc(pRes.data);
-  if (!header) return null;
-
-  const { blockedByMe, blockedMe } = await fetchBlockedUidSets(idToken, myUid);
   const isBlockedByMe = resolvedUid !== myUid && blockedByMe.has(resolvedUid);
   const hasBlockedMe = resolvedUid !== myUid && blockedMe.has(resolvedUid);
   if (isBlockedByMe || hasBlockedMe) {
     return {
       myUid,
-      header,
+      header: safeHeader,
       canViewContent: false,
       followStatus: null,
       followersCount: 0,
@@ -1089,12 +1148,14 @@ export async function fetchProfileBundle(targetUidOrUsername, isUsername = false
     };
   }
 
-  const [followersRaw, followingRaw] = await Promise.all([
-    queryBySingleField(idToken, 'follows', 'targetUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean)),
-    queryBySingleField(idToken, 'follows', 'followerUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean))
-  ]);
-  const followersList = followersRaw.filter((r) => !blockedByMe.has(r.followerUid) && !blockedMe.has(r.followerUid));
-  const followingList = followingRaw.filter((r) => !blockedByMe.has(r.targetUid) && !blockedMe.has(r.targetUid));
+  const followersRaw = followersResult?.status === 'fulfilled' && Array.isArray(followersResult.value)
+    ? followersResult.value
+    : [];
+  const followingRaw = followingResult?.status === 'fulfilled' && Array.isArray(followingResult.value)
+    ? followingResult.value
+    : [];
+  const followersList = followersRaw.filter((r) => r && !blockedByMe.has(r.followerUid) && !blockedMe.has(r.followerUid));
+  const followingList = followingRaw.filter((r) => r && !blockedByMe.has(r.targetUid) && !blockedMe.has(r.targetUid));
 
   const followersCount = followersList.filter((r) => r.status === 'accepted').length;
   const followingCount = followingList.filter((r) => r.status === 'accepted').length;
@@ -1102,22 +1163,18 @@ export async function fetchProfileBundle(targetUidOrUsername, isUsername = false
     ? followersList.filter((r) => r.status === 'pending').map((r) => r.followerUid)
     : [];
   const myRel = resolvedUid === myUid ? null : followersList.find((r) => r.followerUid === myUid);
-  const canViewContent = (resolvedUid === myUid) || !header.isPrivate || (myRel?.status === 'accepted');
+  const canViewContent = (resolvedUid === myUid) || !safeHeader.isPrivate || (myRel?.status === 'accepted');
 
-  let content = null;
-  let showcaseItems = [];
-  if (canViewContent) {
-    const [cRes, scDocs] = await Promise.all([
-      execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}/content/main`, idToken),
-      listCollectionDocs(idToken, `public_profiles/${encodeURIComponent(resolvedUid)}/showcase`)
-    ]);
-    if (cRes.ok) content = parseProfileContentDoc(cRes.data);
-    showcaseItems = scDocs.map(parseShowcaseDoc).filter(Boolean).sort((a, b) => a.sortOrder - b.sortOrder);
-  }
+  const content = canViewContent && contentResult?.status === 'fulfilled'
+    ? (contentResult.value || null)
+    : null;
+  const showcaseItems = canViewContent && showcaseResult?.status === 'fulfilled' && Array.isArray(showcaseResult.value)
+    ? [...showcaseResult.value].filter(Boolean).sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+    : [];
 
   return {
     myUid,
-    header,
+    header: safeHeader,
     canViewContent,
     followStatus: myRel?.status || null,
     followersCount,
@@ -1128,6 +1185,94 @@ export async function fetchProfileBundle(targetUidOrUsername, isUsername = false
     isBlockedByMe: false,
     hasBlockedMe: false
   };
+}
+
+export async function fetchProfileBundle(targetUidOrUsername, isUsername = false, { fallbackUid = '' } = {}) {
+  const auth = await ensureFirebaseAuth();
+  if (!auth) throw new Error('Bağlantı kurulamadı');
+  const { uid: myUid, idToken } = auth;
+
+  const cleanTarget = String(targetUidOrUsername || '').trim();
+  const cleanFallbackUid = String(fallbackUid || '').trim();
+  let resolvedUid = '';
+
+  if (cleanFallbackUid && UID_REGEX.test(cleanFallbackUid)) {
+    resolvedUid = cleanFallbackUid;
+  } else if (!isUsername) {
+    resolvedUid = cleanTarget;
+  } else {
+    const norm = normalizeUsername(cleanTarget);
+    if (norm) {
+      try {
+        const uRes = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, idToken);
+        if (uRes.ok) {
+          resolvedUid = fsStr(uRes.data?.fields, 'uid');
+        }
+      } catch {
+        // fall through to public_profiles scan / UID fallback
+      }
+      if (!resolvedUid) {
+        try {
+          const docs = await listCollectionDocs(idToken, 'public_profiles');
+          const found = docs.map(parsePublicProfileDoc).find((p) => p && p.usernameLower === norm);
+          resolvedUid = found?.uid || '';
+        } catch {
+          resolvedUid = '';
+        }
+      }
+    }
+    if (!resolvedUid && UID_REGEX.test(cleanTarget)) {
+      resolvedUid = cleanTarget;
+    }
+  }
+  if (!resolvedUid) return null;
+
+  const pRes = await execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}`, idToken);
+  if (pRes.status === 404) return null;
+  if (!pRes.ok) throw new Error(formatFsError(pRes.status, pRes.data, 'Profil yüklenemedi'));
+  const header = parsePublicProfileDoc(pRes.data);
+  if (!header) return null;
+
+  // Cache fresh header for notifications/lists
+  if (profileHeaderCache.size >= PROFILE_HEADER_CACHE_MAX) {
+    const oldest = profileHeaderCache.keys().next().value;
+    if (oldest) profileHeaderCache.delete(oldest);
+  }
+  profileHeaderCache.set(header.uid, { profile: header, fetchedAtMs: Date.now() });
+
+  const [blockedResult, followersResult, followingResult] = await Promise.allSettled([
+    fetchBlockedUidSets(idToken, myUid),
+    queryBySingleField(idToken, 'follows', 'targetUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean)),
+    queryBySingleField(idToken, 'follows', 'followerUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean))
+  ]);
+
+  const preliminary = assembleProfileBundleResilient({
+    myUid,
+    header,
+    blockedResult,
+    followersResult,
+    followingResult
+  });
+  if (!preliminary || !preliminary.canViewContent) {
+    return preliminary;
+  }
+
+  const [contentResult, showcaseResult] = await Promise.allSettled([
+    execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}/content/main`, idToken)
+      .then((cRes) => (cRes.ok ? parseProfileContentDoc(cRes.data) : null)),
+    listCollectionDocs(idToken, `public_profiles/${encodeURIComponent(resolvedUid)}/showcase`)
+      .then((scDocs) => scDocs.map(parseShowcaseDoc).filter(Boolean))
+  ]);
+
+  return assembleProfileBundleResilient({
+    myUid,
+    header,
+    blockedResult,
+    followersResult,
+    followingResult,
+    contentResult,
+    showcaseResult
+  });
 }
 
 function requireLocalUsernameOrThrow() {
@@ -1569,4 +1714,209 @@ export async function fetchSharedOutfit(shareId) {
     pieces,
     createdAtMs: fsInt(f, 'createdAtMs')
   };
+}
+
+// ==================== Cross-Platform Account Auth (Email + Username + Password) ====================
+
+export async function lookupLoginEmailForUsername(rawUsername, lang = 'TR') {
+  const norm = normalizeUsername(rawUsername);
+  if (!isValidUsername(norm)) {
+    throw new Error(localizedText(
+      lang,
+      'Geçerli bir kullanıcı adı veya e-posta adresi gir.',
+      'Enter a valid username or email address.'
+    ));
+  }
+  const auth = await ensureFirebaseAuth();
+  if (!auth) {
+    throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı.', 'Could not connect to server.'));
+  }
+  const res = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, auth.idToken);
+  if (res.status === 404) {
+    throw new Error(localizedText(
+      lang,
+      'Bu kullanıcı adı bulunamadı. Kullanıcı adını veya e-posta adresini kontrol et.',
+      'Username not found. Please check your username or email.'
+    ));
+  }
+  if (!res.ok) {
+    throw new Error(formatFsError(res.status, res.data, localizedText(lang, 'Kullanıcı bilgisi alınamadı', 'Could not look up username')));
+  }
+  const email = fsStr(res.data?.fields, 'loginEmail').trim().toLowerCase();
+  if (!isValidAuthEmail(email)) {
+    throw new Error(localizedText(
+      lang,
+      'Bu kullanıcı adına bağlı e-posta/şifre bulunamadı. Önce hesabına şifre eklemelisin.',
+      'No email/password is linked to this username. Add a password to your account first.'
+    ));
+  }
+  return email;
+}
+
+export async function resolveEmailFromIdentifier(rawIdentifier, lang = 'TR') {
+  const parsed = parseLoginIdentifier(rawIdentifier);
+  if (parsed.kind === 'email') {
+    if (!isValidAuthEmail(parsed.value)) {
+      throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+    }
+    return parsed.value;
+  }
+  if (parsed.kind === 'username') {
+    return lookupLoginEmailForUsername(parsed.value, lang);
+  }
+  throw new Error(localizedText(
+    lang,
+    'Lütfen kullanıcı adını veya e-posta adresini gir.',
+    'Please enter your username or email address.'
+  ));
+}
+
+export async function hydrateLocalProfileFromCloud(uid, idToken) {
+  if (!uid || !UID_REGEX.test(uid) || !idToken) return loadLocalProfile();
+  const [headerRes, contentRes] = await Promise.all([
+    execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(uid)}`, idToken).catch(() => null),
+    execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(uid)}/content/main`, idToken).catch(() => null)
+  ]);
+  const header = headerRes?.ok ? parsePublicProfileDoc(headerRes.data) : null;
+  const content = contentRes?.ok ? parseProfileContentDoc(contentRes.data) : null;
+  const nextProfile = {
+    username: header?.username || '',
+    displayName: header?.displayName || '',
+    bio: header?.bio || '',
+    avatarBase64: isSafeImageDataUrl(header?.avatarBase64 || '', 90000) ? header.avatarBase64 : '',
+    avatarThumbBase64: isSafeImageDataUrl(header?.avatarBase64 || '', 35000) ? header.avatarBase64 : '',
+    styleTags: Array.isArray(header?.styleTags) ? header.styleTags.slice(0, 4) : [],
+    isPrivate: Boolean(header?.isPrivate),
+    statsVisibility: content?.statsVisibility ? { ...DEFAULT_STATS_VISIBILITY, ...content.statsVisibility } : { ...DEFAULT_STATS_VISIBILITY },
+    showcaseSections: Array.isArray(content?.showcaseSections) && content.showcaseSections.length
+      ? content.showcaseSections.filter((s) => ['favorites', 'wishlist', 'selected', 'custom'].includes(s))
+      : ['favorites', 'wishlist', 'selected', 'custom'],
+    selectedShowcaseItemIds: [],
+    customShowcaseItems: [],
+    lastSyncedAtMs: header?.updatedAtMs || safeNowMs()
+  };
+  saveLocalProfile(nextProfile);
+  invalidateProfileHeaderCache();
+  return nextProfile;
+}
+
+export async function registerAccountWithCredentials({
+  profileDraft = null,
+  username,
+  email = '',
+  password = '',
+  confirmPassword = '',
+  items = [],
+  outfits = [],
+  photoMap = new Map(),
+  lang = 'TR'
+}) {
+  const norm = normalizeUsername(username);
+  if (!isValidUsername(norm)) {
+    throw new Error(localizedText(
+      lang,
+      'Kullanıcı adı 3-24 karakter olmalı (küçük harf, rakam, _ veya .).',
+      'Username must be 3-24 characters (lowercase letters, digits, _ or .).'
+    ));
+  }
+  const authState = getAuthAccountState();
+  let linkedEmail = authState.email;
+  if (!authState.isEmailLinked) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!isValidAuthEmail(cleanEmail)) {
+      throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+    }
+    const pwErr = validateAuthPassword(password, confirmPassword, lang);
+    if (pwErr) throw new Error(pwErr);
+  }
+  const available = await checkUsernameAvailable(norm);
+  if (!available) {
+    throw new Error(localizedText(
+      lang,
+      `Bu kullanıcı adı (@${norm}) zaten alınmış.`,
+      `Username @${norm} is already taken.`
+    ));
+  }
+  if (!authState.isEmailLinked) {
+    const linked = await linkEmailPasswordToCurrentAccount(email, password, lang);
+    linkedEmail = linked.email;
+  }
+  const baseProfile = profileDraft ? { ...loadLocalProfile(), ...profileDraft } : loadLocalProfile();
+  const saved = await saveAndSyncProfile(
+    {
+      ...baseProfile,
+      username: norm,
+      displayName: (baseProfile.displayName || '').trim() || norm
+    },
+    items,
+    outfits,
+    photoMap,
+    lang,
+    { loginEmail: linkedEmail }
+  );
+  trackFeature('account_register');
+  return { profile: saved, email: linkedEmail };
+}
+
+export async function addCredentialsToExistingAccount({
+  email,
+  password,
+  confirmPassword,
+  lang = 'TR'
+}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!isValidAuthEmail(cleanEmail)) {
+    throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+  }
+  const pwErr = validateAuthPassword(password, confirmPassword, lang);
+  if (pwErr) throw new Error(pwErr);
+
+  const linked = await linkEmailPasswordToCurrentAccount(cleanEmail, password, lang);
+  const localProfile = loadLocalProfile();
+  const cleanUser = normalizeUsername(localProfile.username);
+  if (cleanUser && isValidUsername(cleanUser)) {
+    const nowMs = safeNowMs();
+    const uRes = await execFs('PATCH', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, linked.idToken, {
+      fields: {
+        uid: strVal(linked.uid),
+        username: strVal(cleanUser),
+        updatedAtMs: intVal(nowMs),
+        loginEmail: strVal(linked.email)
+      }
+    });
+    if (!uRes.ok) {
+      throw new Error(formatFsError(uRes.status, uRes.data, localizedText(lang, 'Kullanıcı adı eşleştirilemedi', 'Could not update username record')));
+    }
+  }
+  trackFeature('account_link_email');
+  return linked;
+}
+
+export async function signInCrossPlatformAccount({ identifier, password, lang = 'TR' }) {
+  if (!String(password || '')) {
+    throw new Error(translateFirebaseAuthError('MISSING_PASSWORD', lang));
+  }
+  const email = await resolveEmailFromIdentifier(identifier, lang);
+  const auth = await signInWithEmailPassword(email, password, lang);
+  const profile = await hydrateLocalProfileFromCloud(auth.uid, auth.idToken);
+  trackFeature('account_sign_in');
+  return { uid: auth.uid, email: auth.email, profile };
+}
+
+export async function requestCrossPlatformPasswordReset({ identifier, lang = 'TR' }) {
+  const email = await resolveEmailFromIdentifier(identifier, lang);
+  await sendPasswordResetEmail(email, lang);
+  trackFeature('account_password_reset');
+  return { email };
+}
+
+export async function signOutCrossPlatformAccount() {
+  try {
+    localStorage.removeItem(PROFILE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  invalidateProfileHeaderCache();
+  await signOutAndResetAuthSession();
+  trackFeature('account_sign_out');
 }

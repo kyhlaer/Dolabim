@@ -742,13 +742,13 @@ fun WinterTopGarlandOverlay(modifier: Modifier = Modifier) {
         val w = size.width
         if (w <= 0f) return@Canvas
         val t = twinkleNanos * 1e-9f
-        val bulbCount = 11
+        val bulbCount = maxOf(11, (w / 38.dp.toPx()).roundToInt())
         val sag = 7.dp.toPx()
         val topY = 3.dp.toPx()
 
         wirePath.reset()
         wirePath.moveTo(0f, topY)
-        val segs = 5
+        val segs = maxOf(5, (w / 78.dp.toPx()).roundToInt())
         val segW = w / segs
         for (s in 0 until segs) {
             val x0 = s * segW

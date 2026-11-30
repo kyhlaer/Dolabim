@@ -662,47 +662,47 @@ fun WhatsNewDialog(
         if (isTr) {
             listOf(
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Explore,
-                    title = "112 Kombinlik Yenilenen İlham Kataloğu",
-                    description = "6 modern tarz, tüm mevsim seçenekleri ve ten uyumu rozetiyle Erkek & Kadın kombin ilhamı tamamen yenilendi."
+                    icon = Icons.Outlined.Security,
+                    title = "Tüm Cihazlardan Hesap Girişi & Şifre Sıfırlama",
+                    description = "Kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap; mevcut hesabına şifre ekle veya şifreni kolayca sıfırla."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.AutoAwesome,
-                    title = "Moduna Göre Kombin",
-                    description = "Kombinler sekmesinin en üstünde açılıp kapanabilen mod seçiciyle ruh haline uygun kombini tek dokunuşta üret ve parçalarını değiştir."
+                    icon = Icons.Outlined.NewReleases,
+                    title = "Profil Açılma & Bildirim İyileştirmeleri",
+                    description = "Profil ziyaretlerinde açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri seni doğrudan ilgili içeriğe götürür."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.AcUnit,
-                    title = "Kış & Yılbaşı Teması",
-                    description = "Alt menüde fizikli kar birikimi, sekme geçişinde dökülen kar efekti, şapkalı başlıklar ve tatlı mini yılbaşı süsleri (Ayarlar’dan aç/kapat)."
+                    title = "Masaüstü & Mobil Kış Işık Uyumu",
+                    description = "Üst yılbaşı ışıkları geniş ekranlarda uygulama sütununa tam hizalandı; tüm ekranda kar yağışı ve alt menüdeki kar birikimi pürüzsüz çalışıyor."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.FaceRetouchingNatural,
-                    title = "Güçlendirilen Yüz & Ten Analizi",
-                    description = "Yüksek çözünürlüklü fotoğraflarda daha hızlı ve doğru ten alt tonu algılama ile sana en çok yakışan renk paletini keşfet."
+                    icon = Icons.Outlined.Explore,
+                    title = "112 Kombinlik İlham & Moduna Göre Kombin",
+                    description = "6 modern tarz, tüm mevsim seçenekleri, ten uyumu rozetleri ve Kombinler sekmesinin en üstünde açılıp kapanabilen Moduna Göre Kombin."
                 )
             )
         } else {
             listOf(
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Explore,
-                    title = "Refreshed 112-Look Inspiration Catalog",
-                    description = "Curated Men & Women outfits across 6 modern styles, all seasons, and live skin-tone match badges."
+                    icon = Icons.Outlined.Security,
+                    title = "Cross-Device Sign-In & Password Reset",
+                    description = "Sign in to the same account from PC, Web, and Android using username or email and password, add a password to an existing account, or reset it anytime."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.AutoAwesome,
-                    title = "Outfit by Mood",
-                    description = "Collapsible mood selector at the top of Outfits with one-tap outfit generation and full piece swapping."
+                    icon = Icons.Outlined.NewReleases,
+                    title = "Profile Resilience & Notification Routing",
+                    description = "Improved profile loading resilience and direct notification routing to the exact post, comment, or conversation."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.AcUnit,
-                    title = "Winter & New Year Theme",
-                    description = "Physics snow accumulation on the bottom dock, tab-switch snow shake, festive title hats, and mini holiday ornaments (toggleable in Settings)."
+                    title = "Desktop & Mobile Winter Lights Alignment",
+                    description = "Top holiday lights align cleanly to the app column on desktop screens while full-screen snowfall and dock snow remain smooth across devices."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.FaceRetouchingNatural,
-                    title = "Enhanced Face & Skin Tone Analysis",
-                    description = "Faster, more accurate undertone detection on high-resolution photos to discover your best color palette."
+                    icon = Icons.Outlined.Explore,
+                    title = "112-Look Catalog & Outfit by Mood",
+                    description = "6 modern styles, all seasons, live skin-tone match badges, and the collapsible Outfit by Mood builder at the top of Outfits."
                 )
             )
         }

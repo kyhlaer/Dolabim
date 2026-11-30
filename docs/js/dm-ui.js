@@ -598,16 +598,23 @@ export function openDmChatModal(ctx) {
             ${avatarCircleHtml(partner.avatarBase64, pTitle, 36)}
             ${presence?.effectiveOnline && !isBlockedByMe && !hasBlockedMe ? '<span class="dm-online-dot"></span>' : ''}
           </div>
-          <div style="min-width:0;">
+          <div id="dmPartnerInfoBtn" style="min-width:0; flex:1; cursor:pointer;">
             <strong style="font-size:14.5px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(pTitle)}</strong>
             ${subLabel ? `<span style="font-size:11.5px; color:${liveHighlight ? 'var(--accent)' : 'var(--ink-muted)'}; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(subLabel)}</span>` : ''}
           </div>
         `;
+        const openPartnerProfile = () => {
+          const targetUid = partner?.uid || partnerUid;
+          if (!targetUid) return;
+          origClose();
+          onOpenPublicProfile?.(targetUid, false);
+        };
         bindLongPressElement(
           partnerWrap.querySelector('#dmPartnerAvBtn'),
           () => openAvatarZoomModal({ avatarSrc: partner.avatarBase64, displayName: partner.displayName, username: partner.username, lang }),
-          () => { origClose(); onOpenPublicProfile?.(partner.uid, false); }
+          openPartnerProfile
         );
+        partnerWrap.querySelector('#dmPartnerInfoBtn')?.addEventListener('click', openPartnerProfile);
       };
 
       const renderMessages = (scrollBottom = false) => {

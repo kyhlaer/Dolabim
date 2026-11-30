@@ -39,6 +39,7 @@ import {
   loadPostVideoBlobUrl,
   markAllNotificationsRead,
   markNotificationRead,
+  resolveNotificationRoute,
   SOCIAL_POST_KINDS,
   togglePostLike
 } from './social-feed.js';
@@ -74,6 +75,14 @@ let feedRequest = 0;
 let feedLoadedOnce = false;
 let feedActiveFilter = 'ALL';
 const feedLikesCache = new Map();
+
+export function resetSocialFeedCaches() {
+  feedPostsCache = [];
+  feedLoadError = '';
+  feedRequest += 1;
+  feedLoadedOnce = false;
+  feedLikesCache.clear();
+}
 
 function fmtSocialRel(ms) {
   if (!ms) return '';
@@ -215,7 +224,7 @@ export function openActivityHeartModal({
                   else if (n.type === 'dm_message') msg = `${actor} mesaj gönderdi: ${n.previewText || ''}`;
                   return `
                     <div class="card" data-notif-idx="${escHtml(n.notifId)}" style="padding:10px; display:flex; align-items:center; gap:10px; cursor:pointer; ${!n.read ? 'border-color:var(--accent); background:var(--secondary);' : ''}">
-                      ${avatarCircleHtml(n.fromAvatar, actor, 36)}
+                      <span data-notif-actor-uid="${escHtml(n.fromUid)}" style="display:inline-flex; flex-shrink:0; cursor:pointer;" title="${localizedText(lang, 'Profili Gör', 'View Profile')}">${avatarCircleHtml(n.fromAvatar, actor, 36)}</span>
                       <div style="flex:1; min-width:0;">
                         <div style="font-size:12.5px; line-height:1.4;">${escHtml(msg)}</div>
                         <div class="muted-note" style="font-size:11px;">${fmtSocialRel(n.createdAtMs)}</div>
@@ -291,16 +300,30 @@ export function openActivityHeartModal({
               showToast(sanitizeErrorMessage(err));
             }
           }));
+          mount.querySelectorAll('[data-notif-actor-uid]').forEach((av) => av.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const uid = av.dataset.notifActorUid;
+            if (!uid) return;
+            const card = av.closest('[data-notif-idx]');
+            const notif = card ? notifs.find((x) => x.notifId === card.dataset.notifIdx) : null;
+            if (notif) markNotificationRead(notif).catch(() => {});
+            close();
+            onOpenPublicProfile?.(uid, false);
+          }));
           mount.querySelectorAll('[data-notif-idx]').forEach((card) => card.addEventListener('click', () => {
             const notif = notifs.find((x) => x.notifId === card.dataset.notifIdx);
             if (!notif) return;
             markNotificationRead(notif).catch(() => {});
             close();
-            if ((notif.type === 'dm_message' || notif.type === 'dm_request' || notif.type === 'dm_post_reply') && onOpenDmUid) {
-              onOpenDmUid(notif.fromUid);
-            } else if (notif.postId && onOpenPost) {
-              onOpenPost(notif.postId, notif.postOwnerUid || '');
-            } else {
+            const route = resolveNotificationRoute(notif);
+            if (route.kind === 'dm') {
+              if (onOpenDmUid) onOpenDmUid(route.uid);
+              else onOpenPublicProfile?.(route.uid, false);
+            } else if (route.kind === 'post' && onOpenPost) {
+              onOpenPost(route.postId, route.postOwnerUid);
+            } else if (route.kind === 'profile') {
+              onOpenPublicProfile?.(route.uid, false);
+            } else if (notif.fromUid) {
               onOpenPublicProfile?.(notif.fromUid, false);
             }
           }));
@@ -847,7 +870,7 @@ export function openPostCommentsModal({
 // ==========================================
 // 5) POST CARD HTML & HANDLERS + SINGLE POST DEEP LINK
 // ==========================================
-function openPostLikersModal(openModal, postId, lang, trigger) {
+function openPostLikersModal(openModal, postId, lang, trigger, onOpenPublicProfile) {
   const title = localizedText(lang, 'Beğenenler', 'Likes');
   const closeLabel = localizedText(lang, 'Kapat', 'Close');
   openModal({
@@ -878,7 +901,7 @@ function openPostLikersModal(openModal, postId, lang, trigger) {
         }
         list.innerHTML = people.map((person) => {
           const name = person.displayName || person.username || localizedText(lang, 'Kullanıcı', 'User');
-          return `<div class="post-liker-row">
+          return `<div class="post-liker-row" data-liker-uid="${escHtml(person.uid)}" style="cursor:pointer;">
             ${avatarCircleHtml(person.avatarBase64, name, 36)}
             <div class="post-liker-name">
               <strong>${escHtml(name)}</strong>
@@ -886,6 +909,14 @@ function openPostLikersModal(openModal, postId, lang, trigger) {
             </div>
           </div>`;
         }).join('');
+        list.querySelectorAll('[data-liker-uid]').forEach((row) => {
+          row.addEventListener('click', () => {
+            const uid = row.dataset.likerUid;
+            if (!uid) return;
+            close();
+            onOpenPublicProfile?.(uid, false);
+          });
+        });
       } catch {
         if (modal.isConnected) list.textContent = localizedText(lang, 'Beğenenler yüklenemedi.', 'Could not load likes.');
       }
@@ -1078,7 +1109,7 @@ function wirePostCardListeners(container, posts, ctx) {
   container.querySelectorAll('[data-post-like]').forEach((btn) => {
     const post = posts.find((p) => p.postId === btn.dataset.postLike);
     if (!post) return;
-    const showLikers = () => openPostLikersModal(openModal, post.postId, lang, btn);
+    const showLikers = () => openPostLikersModal(openModal, post.postId, lang, btn, onOpenPublicProfile);
     bindLongPressElement(btn, showLikers);
     btn.addEventListener('keydown', (event) => {
       if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;

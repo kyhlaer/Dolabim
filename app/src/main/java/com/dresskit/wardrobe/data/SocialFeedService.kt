@@ -9,6 +9,7 @@ import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.PostLiker
+import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.SocialNotificationData
 import com.dresskit.wardrobe.model.SocialPostData
 import kotlinx.coroutines.CancellationException
@@ -600,7 +601,9 @@ object SocialFeedService {
                 uids.filterNot { it in blocked }.chunked(8).flatMap { batch ->
                     batch.map { uid ->
                         async {
-                            val profile = SocialProfileService.fetchPublicProfileHeader(token, uid)
+                            val profile = runCatching {
+                                SocialProfileService.fetchPublicProfileHeaderCached(token, uid)
+                            }.getOrNull()
                             PostLiker(uid, profile?.username.orEmpty(), profile?.displayName.orEmpty(), profile?.avatarBase64.orEmpty())
                         }
                     }.awaitAll()
@@ -838,6 +841,47 @@ object SocialFeedService {
         }
     }
 
+    sealed class NotificationAction {
+        data class OpenProfile(val uid: String) : NotificationAction()
+        data class OpenPost(val postId: String, val ownerUid: String, val actorUid: String) : NotificationAction()
+        data class OpenDm(val partnerUid: String) : NotificationAction()
+        data object None : NotificationAction()
+    }
+
+    fun resolveNotificationAction(notif: SocialNotificationData): NotificationAction {
+        val fromUid = notif.fromUid.trim()
+        val type = notif.type.trim()
+        if (type == "dm_message" || type == "dm_request" || type == "dm_post_reply") {
+            if (fromUid.isNotEmpty()) return NotificationAction.OpenDm(fromUid)
+        }
+        if ((type == "post_like" || type == "post_comment" || notif.postId.isNotBlank()) && notif.postId.isNotBlank()) {
+            return NotificationAction.OpenPost(
+                postId = notif.postId.trim(),
+                ownerUid = notif.postOwnerUid.ifBlank { notif.targetUid }.trim(),
+                actorUid = fromUid
+            )
+        }
+        if (fromUid.isNotEmpty()) {
+            return NotificationAction.OpenProfile(fromUid)
+        }
+        return NotificationAction.None
+    }
+
+    fun hydrateNotificationsWithProfiles(
+        notifications: List<SocialNotificationData>,
+        profilesByUid: Map<String, PublicProfileHeader>
+    ): List<SocialNotificationData> {
+        if (notifications.isEmpty() || profilesByUid.isEmpty()) return notifications
+        return notifications.map { n ->
+            val live = profilesByUid[n.fromUid] ?: return@map n
+            n.copy(
+                fromUsername = live.username.ifBlank { n.fromUsername },
+                fromDisplayName = live.displayName.ifBlank { live.username.ifBlank { n.fromDisplayName } },
+                fromAvatar = live.avatarBase64.ifBlank { n.fromAvatar }
+            )
+        }
+    }
+
     suspend fun fetchMyNotifications(context: Context): Result<List<SocialNotificationData>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -845,7 +889,25 @@ object SocialFeedService {
                     ?: throw IllegalStateException("Bağlantı kurulamadı")
                 val (myUid, token) = creds
                 val docs = listCollectionPath(token, "notifications/${enc(myUid)}/items", strict = true)
-                docs.mapNotNull(::parseNotificationDoc).sortedByDescending { it.createdAtMs }
+                val parsed = docs.mapNotNull(::parseNotificationDoc).sortedByDescending { it.createdAtMs }
+                val uniqueUids = parsed.map { it.fromUid }.filter { it.isNotBlank() }.distinct().take(40)
+                if (uniqueUids.isEmpty()) return@runCatching parsed
+                val liveByUid = LinkedHashMap<String, PublicProfileHeader>()
+                coroutineScope {
+                    uniqueUids.chunked(6).forEach { batch ->
+                        val fetched = batch.map { uid ->
+                            async {
+                                uid to runCatching {
+                                    SocialProfileService.fetchPublicProfileHeaderCached(token, uid)
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                        fetched.forEach { (uid, header) ->
+                            if (header != null) liveByUid[uid] = header
+                        }
+                    }
+                }
+                hydrateNotificationsWithProfiles(parsed, liveByUid)
             }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { err ->
@@ -861,10 +923,10 @@ object SocialFeedService {
             val creds = AnalyticsService.getOrCreateAuthCredentials(context) ?: return@withContext
             val (myUid, token) = creds
             if (notif.targetUid != myUid) return@withContext
-            val fields = buildNotifFields(notif.copy(read = true))
+            val fields = JSONObject().put("read", boolVal(true))
             execFs(
                 "PATCH",
-                "$FS_BASE/notifications/${enc(myUid)}/items/${enc(notif.notifId)}",
+                "$FS_BASE/notifications/${enc(myUid)}/items/${enc(notif.notifId)}?updateMask.fieldPaths=read",
                 token,
                 JSONObject().put("fields", fields).toString()
             )
@@ -915,20 +977,6 @@ object SocialFeedService {
         .put("attachedProductUrl", strVal(attachedProductUrl))
         .put("createdAtMs", intVal(createdAtMs))
         .put("editedAtMs", intVal(editedAtMs))
-
-    private fun buildNotifFields(n: SocialNotificationData): JSONObject = JSONObject()
-        .put("notifId", strVal(n.notifId))
-        .put("targetUid", strVal(n.targetUid))
-        .put("type", strVal(n.type))
-        .put("fromUid", strVal(n.fromUid))
-        .put("fromUsername", strVal(n.fromUsername))
-        .put("fromDisplayName", strVal(n.fromDisplayName))
-        .put("fromAvatar", strVal(n.fromAvatar))
-        .put("postId", strVal(n.postId))
-        .put("postOwnerUid", strVal(n.postOwnerUid))
-        .put("previewText", strVal(n.previewText))
-        .put("read", boolVal(n.read))
-        .put("createdAtMs", intVal(n.createdAtMs))
 
     private fun parsePostDoc(doc: JSONObject, isPrivatePost: Boolean): SocialPostData? {
         val f = doc.optJSONObject("fields") ?: return null

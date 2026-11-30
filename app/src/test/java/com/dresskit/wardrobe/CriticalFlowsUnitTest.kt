@@ -2,11 +2,15 @@ package com.dresskit.wardrobe
 
 import com.dresskit.wardrobe.data.BackupManager
 import com.dresskit.wardrobe.data.PersonalColorAnalyzer
+import com.dresskit.wardrobe.data.SocialFeedService
 import com.dresskit.wardrobe.data.SocialNotificationService
+import com.dresskit.wardrobe.data.SocialProfileService
 import com.dresskit.wardrobe.data.WardrobeRepository
 import com.dresskit.wardrobe.data.requireSocialRead
 import com.dresskit.wardrobe.data.socialQueryRows
 import com.dresskit.wardrobe.model.AppLanguage
+import com.dresskit.wardrobe.model.FollowRelation
+import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.SocialNotificationData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -169,5 +173,159 @@ class CriticalFlowsUnitTest {
         } catch (expected: IllegalStateException) {
             assertTrue(expected.message.orEmpty().contains("503"))
         }
+    }
+
+    @Test
+    fun notificationAction_routesByImmutableFromUidEvenAfterUsernameChange() {
+        val base = SocialNotificationData(
+            notifId = "n_change_1",
+            targetUid = "my_uid_1",
+            type = "follow_request",
+            fromUid = "uid_sender_immutable_42",
+            fromUsername = "old_deleted_handle",
+            fromDisplayName = "Old Name",
+            fromAvatar = "",
+            postId = "",
+            postOwnerUid = "",
+            previewText = "seni takip etmek istedi",
+            read = false,
+            createdAtMs = 1_764_000_050_000L
+        )
+
+        listOf("follow_request", "follow_accepted", "new_follower").forEach { kind ->
+            val act = SocialFeedService.resolveNotificationAction(base.copy(type = kind))
+            assertEquals(SocialFeedService.NotificationAction.OpenProfile("uid_sender_immutable_42"), act)
+        }
+
+        listOf("dm_message", "dm_request", "dm_post_reply").forEach { kind ->
+            val act = SocialFeedService.resolveNotificationAction(base.copy(type = kind))
+            assertEquals(SocialFeedService.NotificationAction.OpenDm("uid_sender_immutable_42"), act)
+        }
+
+        val likeAct = SocialFeedService.resolveNotificationAction(
+            base.copy(type = "post_like", postId = "p_abc1234567", postOwnerUid = "my_uid_1")
+        )
+        assertEquals(
+            SocialFeedService.NotificationAction.OpenPost("p_abc1234567", "my_uid_1", "uid_sender_immutable_42"),
+            likeAct
+        )
+
+        val commentAct = SocialFeedService.resolveNotificationAction(
+            base.copy(type = "post_comment", postId = "p_xyz9876543", postOwnerUid = "")
+        )
+        assertEquals(
+            SocialFeedService.NotificationAction.OpenPost("p_xyz9876543", "my_uid_1", "uid_sender_immutable_42"),
+            commentAct
+        )
+    }
+
+    @Test
+    fun notificationHydration_refreshesStaleUsernameDisplayNameAndAvatarFromLiveProfiles() {
+        val stale = SocialNotificationData(
+            notifId = "n_1",
+            targetUid = "me",
+            type = "new_follower",
+            fromUid = "uid_actor_1",
+            fromUsername = "eski_ad",
+            fromDisplayName = "Eski Ad",
+            fromAvatar = "data:image/jpeg;base64,OLD",
+            postId = "",
+            postOwnerUid = "",
+            previewText = "seni takip etmeye başladı",
+            read = false,
+            createdAtMs = 1_764_000_060_000L
+        )
+        val unmapped = stale.copy(notifId = "n_2", fromUid = "uid_missing_99", fromUsername = "legacy_user")
+        val liveProfile = PublicProfileHeader(
+            uid = "uid_actor_1",
+            username = "yeni_ad",
+            usernameLower = "yeni_ad",
+            displayName = "Yeni İsim",
+            bio = "Minimalist",
+            avatarBase64 = "data:image/jpeg;base64,NEW",
+            styleTags = listOf("Minimalist"),
+            isPrivate = false,
+            updatedAtMs = 1_764_000_070_000L
+        )
+
+        val hydrated = SocialFeedService.hydrateNotificationsWithProfiles(
+            notifications = listOf(stale, unmapped),
+            profilesByUid = mapOf("uid_actor_1" to liveProfile)
+        )
+        assertEquals(2, hydrated.size)
+        assertEquals("uid_actor_1", hydrated[0].fromUid)
+        assertEquals("yeni_ad", hydrated[0].fromUsername)
+        assertEquals("Yeni İsim", hydrated[0].fromDisplayName)
+        assertEquals("data:image/jpeg;base64,NEW", hydrated[0].fromAvatar)
+
+        // Missing live profile preserves original notification values without crashing
+        assertEquals("uid_missing_99", hydrated[1].fromUid)
+        assertEquals("legacy_user", hydrated[1].fromUsername)
+    }
+
+    @Test
+    fun profileBundleResilience_opensCleanlyWhenSubcollectionsOrSideQueriesFail() {
+        val publicHeader = PublicProfileHeader(
+            uid = "uid_target_1",
+            username = "zeynep_style",
+            usernameLower = "zeynep_style",
+            displayName = "Zeynep",
+            bio = "",
+            avatarBase64 = "",
+            styleTags = emptyList(),
+            isPrivate = false,
+            updatedAtMs = 1_764_000_080_000L
+        )
+
+        // Case 1: content/main missing, showcase PERMISSION_DENIED, blocks & follows fail -> header still opens!
+        val degradedPublic = SocialProfileService.assembleProfileBundleResilient(
+            myUid = "uid_viewer",
+            header = publicHeader,
+            blockedResult = Result.failure(IllegalStateException("403")),
+            followersResult = Result.failure(IllegalStateException("429")),
+            followingResult = Result.failure(IllegalStateException("503")),
+            contentResult = Result.failure(IllegalStateException("404")),
+            showcaseResult = Result.failure(IllegalStateException("PERMISSION_DENIED"))
+        )
+        assertEquals("uid_target_1", degradedPublic.header.uid)
+        assertEquals("zeynep_style", degradedPublic.header.username)
+        assertTrue(degradedPublic.canViewContent)
+        assertNull(degradedPublic.content)
+        assertTrue(degradedPublic.showcaseItems.isEmpty())
+        assertEquals(0, degradedPublic.followersCount)
+        assertFalse(degradedPublic.isBlockedByMe)
+        assertFalse(degradedPublic.hasBlockedMe)
+
+        // Case 2: private profile with PERMISSION_DENIED on subcollections -> lock state, header intact
+        val privateHeader = publicHeader.copy(uid = "uid_priv_2", isPrivate = true)
+        val lockedPrivate = SocialProfileService.assembleProfileBundleResilient(
+            myUid = "uid_viewer",
+            header = privateHeader,
+            blockedResult = Result.success(emptySet<String>() to emptySet()),
+            followersResult = Result.success(
+                listOf(FollowRelation("uid_viewer_uid_priv_2", "uid_viewer", "uid_priv_2", "pending", 1L, 1L))
+            ),
+            followingResult = Result.success(emptyList()),
+            contentResult = Result.failure(IllegalStateException("PERMISSION_DENIED")),
+            showcaseResult = Result.failure(IllegalStateException("PERMISSION_DENIED"))
+        )
+        assertFalse(lockedPrivate.canViewContent)
+        assertEquals("pending", lockedPrivate.followStatus)
+        assertNull(lockedPrivate.content)
+        assertTrue(lockedPrivate.showcaseItems.isEmpty())
+
+        // Case 3: blocked user -> blocked flag set, counts hidden, header intact
+        val blockedBundle = SocialProfileService.assembleProfileBundleResilient(
+            myUid = "uid_viewer",
+            header = publicHeader,
+            blockedResult = Result.success(setOf("uid_target_1") to emptySet()),
+            followersResult = Result.failure(IllegalStateException("skipped")),
+            followingResult = Result.failure(IllegalStateException("skipped")),
+            contentResult = Result.failure(IllegalStateException("skipped")),
+            showcaseResult = Result.failure(IllegalStateException("skipped"))
+        )
+        assertTrue(blockedBundle.isBlockedByMe)
+        assertFalse(blockedBundle.canViewContent)
+        assertEquals(0, blockedBundle.followersCount)
     }
 }
