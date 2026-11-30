@@ -110,17 +110,17 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Trendyol ve popüler mağaza linklerinden çok daha hızlı ve güvenilir fiyat, ürün adı, marka ve kategori/renk çekimi.",
-        "Paylaşılan kısa ürün linkleri (ty.gl, app.hb.biz) ve paylaşım metni içindeki bağlantılar otomatik ayıklanıp çözülür.",
-        "Bot korumalı mağazalarda bile akıllı kısmi doldurma ile ürün linki, adı, markası ve tahmini rengi kaybolmadan forma eklenir.",
-        "Ürün linkinden otomatik güvenli ürün fotoğrafı alma desteği ve geliştirilmiş istek listesi fiyat takibi."
+        "6 haneli e-posta doğrulama kodu güvenliği: yeni hesap oluşturma, mevcut hesaba e-posta/şifre ekleme ve her girişte tek kullanımlık kod koruması.",
+        "Canlı 60 saniyelik yeniden gönderim sayacı, kalan deneme uyarısı ve Gmail'e geçip dönünce doğrulama ekranını koruyan akış.",
+        "İstek Listesi kartındaki Mağazada Aç ve Fiyat Kontrol butonları dar mobil ekranlarda tek satırda tam okunacak şekilde yenilendi.",
+        "Hesabına E-posta & Şifre Ekle penceresindeki Kaydet butonu kırpılma olmadan temiz görünür."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Faster and more reliable price, title, brand, and category/color extraction from Trendyol and major storefront links.",
-        "Automatic extraction and resolution for shared short links (ty.gl, app.hb.biz) and links embedded in share messages.",
-        "Smart partial auto-fill on bot-protected stores so product link, title, brand, and color hints are preserved even when price is hidden.",
-        "Automatic safe product image fetching from links alongside improved wishlist price tracking."
+        "6-digit email verification code security: one-time code protection for new sign-ups, adding email/password, and every sign-in.",
+        "Live 60-second resend countdown, remaining attempts hint, and background protection when switching to your mail app.",
+        "Refined Open Store and Check Price buttons on Wishlist cards so full labels stay crisp on narrow mobile screens.",
+        "Cleaner Save button layout in the Add Email & Password dialog with zero text clipping."
     )
 
     /**

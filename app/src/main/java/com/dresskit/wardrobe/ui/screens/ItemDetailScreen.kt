@@ -77,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.PriceTrackerService
@@ -656,19 +657,23 @@ fun ItemDetailScreen(
                                     },
                                     shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                     border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                                         contentDescription = null,
                                         tint = primaryInk,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        if (isEn) "Open Store" else "Mağazada Aç",
+                                        text = if (isEn) "Open Store" else "Mağazada Aç",
                                         color = primaryInk,
-                                        maxLines = 1
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
 
@@ -676,19 +681,23 @@ fun ItemDetailScreen(
                                     onClick = onCheckWishlistPrice,
                                     shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                     border = BorderStroke(1.dp, DressKitStyle.accentColor()),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.NotificationsActive,
                                         contentDescription = null,
                                         tint = DressKitStyle.accentColor(),
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        if (isEn) "Check Price" else "Fiyat Kontrol",
+                                        text = if (isEn) "Check Price" else "Fiyat Kontrol",
                                         color = DressKitStyle.accentColor(),
-                                        maxLines = 1
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }

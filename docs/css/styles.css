@@ -4297,3 +4297,87 @@ body[data-theme="STREET"] .winter-orn-antler { stroke: #D2A97E; }
 .auth-inline-link:hover {
   text-decoration: underline;
 }
+
+/* Wishlist Detail Action Buttons (no clipping on 360-390px mobile) */
+.wishlist-action-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  width: 100%;
+}
+.wishlist-action-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 8px;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  justify-content: center;
+}
+.wishlist-action-btn svg {
+  flex-shrink: 0;
+}
+
+/* 6-Digit Email OTP Verification Step */
+.auth-verify-email-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.auth-otp-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 13px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--border);
+  background: var(--secondary);
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.36em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.auth-otp-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.auth-otp-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.5;
+  letter-spacing: 0.36em;
+}
+.auth-otp-attempts {
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ink-muted);
+}
+.auth-otp-attempts.low {
+  color: var(--danger-vivid, #DC2626);
+}
+.auth-btn-row-nowrap {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  width: 100%;
+}
+.auth-btn-row-nowrap > button {
+  min-width: 0;
+  white-space: nowrap;
+  padding-left: 8px;
+  padding-right: 8px;
+  font-size: 12.5px;
+  justify-content: center;
+}
+.auth-btn-row-nowrap > button svg {
+  flex-shrink: 0;
+}

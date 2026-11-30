@@ -24,6 +24,9 @@ import {
   getAuthAccountState,
   getStoredUid,
   isValidAuthEmail,
+  isValidOtpCode,
+  remainingOtpCooldownSec,
+  sanitizeOtpCode,
   trackFeature,
   validateAuthPassword
 } from './analytics.js';
@@ -31,12 +34,12 @@ import {
   DEFAULT_STATS_VISIBILITY,
   STYLE_VIBE_PRESETS,
   acceptFollowRequest,
-  addCredentialsToExistingAccount,
   blockUser,
   buildShareItemUrl,
   buildShareOutfitUrl,
   buildShareProfileUrl,
   checkUsernameAvailable,
+  clearActiveOtpChallenge,
   compressAvatarPair,
   compressGarmentPhotoForCloud,
   computeFilteredWardrobeSummary,
@@ -48,24 +51,31 @@ import {
   fetchSharedItem,
   fetchSharedOutfit,
   followUser,
+  getActiveOtpChallenge,
+  getActiveOtpCodeInput,
   importRemoteGarmentLocally,
   isValidUsername,
   loadLocalProfile,
   normalizeUsername,
   parseDeepLink,
-  registerAccountWithCredentials,
   requestCrossPlatformPasswordReset,
+  resendOtpForChallenge,
   saveAndSyncProfile,
   searchProfiles,
+  setActiveOtpChallenge,
+  setActiveOtpCodeInput,
   shareGarment,
   shareOutfit,
-  signInCrossPlatformAccount,
   signOutCrossPlatformAccount,
+  startAddCredentialsWithOtp,
+  startRegisterWithOtp,
+  startSignInWithOtp,
   toggleLike,
   unblockUser,
   unfollowOrCancel,
   updateSharedItemOwner,
-  updateSharedOutfitOwner
+  updateSharedOutfitOwner,
+  verifyAndCompleteOtpChallenge
 } from './social.js';
 
 export function avatarCircleHtml(avatarSrc, label = 'D', size = 36) {
@@ -193,10 +203,322 @@ function bindAuthPasswordToggles(root) {
   });
 }
 
+export function openOtpVerificationModal({
+  challenge,
+  openModal,
+  showToast,
+  lang = 'TR',
+  items = [],
+  outfits = [],
+  photoMap = new Map(),
+  onVerified,
+  onCancel
+}) {
+  let activeChallenge = challenge ? { ...challenge } : getActiveOtpChallenge();
+  if (!activeChallenge) return;
+  let busyVerify = false;
+  let busyResend = false;
+  let cooldownTimer = null;
+  let visibleListener = null;
+  let disposed = false;
+  let resolved = false;
+
+  const clearTimer = () => {
+    if (cooldownTimer) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+    }
+  };
+
+  const detachVisibleListener = () => {
+    if (visibleListener) {
+      document.removeEventListener('visibilitychange', visibleListener);
+      visibleListener = null;
+    }
+  };
+
+  openModal({
+    title: localizedText(lang, '6 Haneli Doğrulama Kodu', '6-Digit Verification Code'),
+    preventBackdropClose: true,
+    onClose: () => {
+      disposed = true;
+      clearTimer();
+      detachVisibleListener();
+      if (!resolved) {
+        resolved = true;
+        clearActiveOtpChallenge();
+        onCancel?.();
+      }
+    },
+    bodyHtml: `
+      <div class="card" style="display:flex; flex-direction:column; gap:11px;" id="otpBodyCard">
+        <div class="auth-verify-email-card">
+          <span style="color:var(--accent); display:inline-flex; flex-shrink:0;">${svgIcon('markEmailRead', 22)}</span>
+          <div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:2px;">
+            <span class="muted-note" style="font-size:11px;">${localizedText(lang, 'Doğrulama Adresi', 'Verification Email')}</span>
+            <strong id="otpTargetEmail" style="font-size:13.5px; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(activeChallenge.email)}</strong>
+          </div>
+        </div>
+        <p style="margin:0; font-size:12.5px; line-height:1.5; color:var(--ink);">
+          ${esc(localizedText(
+            lang,
+            `${activeChallenge.email} adresine 6 haneli doğrulama kodu gönderildi. Gelen kutunu (ve spam klasörünü) kontrol edip kodu aşağıya gir.`,
+            `A 6-digit verification code was sent to ${activeChallenge.email}. Check your inbox (and spam folder) and enter the code below.`
+          ))}
+        </p>
+        <input
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          autocomplete="one-time-code"
+          maxlength="6"
+          id="otpCodeInput"
+          class="auth-otp-input"
+          placeholder="000000"
+          value="${esc(getActiveOtpCodeInput())}"
+          aria-label="${esc(localizedText(lang, '6 haneli doğrulama kodu', '6-digit verification code'))}"
+        />
+        <div id="otpAttemptsHint" class="auth-otp-attempts hidden"></div>
+        <div id="otpInfoBox" class="auth-status-banner success hidden"></div>
+        <div id="otpErrBox" class="auth-status-banner error hidden"></div>
+      </div>
+    `,
+    footerHtml: `
+      <div style="display:flex; flex-direction:column; gap:8px; width:100%;">
+        <button type="button" class="btn-primary btn-sm" id="otpVerifyBtn" style="width:100%; justify-content:center; white-space:nowrap;" disabled>
+          ${svgIcon('checkCircle', 15)} <span>${localizedText(lang, 'Kodu Doğrula', 'Verify Code')}</span>
+        </button>
+        <button type="button" class="btn-accent-outline btn-sm" id="otpResendBtn" style="width:100%; margin:0; justify-content:center; white-space:nowrap;">
+          ${svgIcon('refresh', 15)} <span>${localizedText(lang, 'Tekrar Kod Gönder', 'Resend Code')}</span>
+        </button>
+        <button type="button" class="btn-secondary btn-sm" id="otpCancelBtn" style="width:100%; justify-content:center; white-space:nowrap;">
+          ${localizedText(lang, 'Vazgeç', 'Cancel')}
+        </button>
+      </div>
+    `,
+    onMount: (close, modalEl) => {
+      const codeInput = modalEl.querySelector('#otpCodeInput');
+      const attemptsHint = modalEl.querySelector('#otpAttemptsHint');
+      const infoBox = modalEl.querySelector('#otpInfoBox');
+      const errBox = modalEl.querySelector('#otpErrBox');
+      const verifyBtn = modalEl.querySelector('#otpVerifyBtn');
+      const resendBtn = modalEl.querySelector('#otpResendBtn');
+      const cancelBtn = modalEl.querySelector('#otpCancelBtn');
+
+      const syncBannerState = () => {
+        if (attemptsHint) {
+          if (activeChallenge.attemptsLeft !== null && activeChallenge.attemptsLeft !== undefined) {
+            attemptsHint.textContent = localizedText(
+              lang,
+              `Kalan deneme hakkı: ${activeChallenge.attemptsLeft}`,
+              `Attempts remaining: ${activeChallenge.attemptsLeft}`
+            );
+            attemptsHint.classList.remove('hidden');
+            attemptsHint.classList.toggle('low', Number(activeChallenge.attemptsLeft) <= 2);
+          } else {
+            attemptsHint.classList.add('hidden');
+          }
+        }
+        if (infoBox) {
+          if (activeChallenge.lastInfo) {
+            infoBox.textContent = activeChallenge.lastInfo;
+            infoBox.classList.remove('hidden');
+          } else {
+            infoBox.classList.add('hidden');
+          }
+        }
+        if (errBox) {
+          if (activeChallenge.lastError) {
+            errBox.textContent = activeChallenge.lastError;
+            errBox.classList.remove('hidden');
+          } else {
+            errBox.classList.add('hidden');
+          }
+        }
+      };
+
+      const syncButtons = () => {
+        const clean = sanitizeOtpCode(codeInput?.value || '');
+        const rem = remainingOtpCooldownSec(activeChallenge.cooldownUntilMs);
+        if (verifyBtn) {
+          verifyBtn.disabled = busyVerify || busyResend || clean.length !== 6;
+          verifyBtn.innerHTML = busyVerify
+            ? `<span class="spinner"></span> <span>${localizedText(lang, 'Doğrulanıyor...', 'Verifying...')}</span>`
+            : `${svgIcon('checkCircle', 15)} <span>${localizedText(lang, 'Kodu Doğrula', 'Verify Code')}</span>`;
+        }
+        if (resendBtn) {
+          resendBtn.disabled = busyVerify || busyResend || rem > 0;
+          if (busyResend) {
+            resendBtn.innerHTML = `<span class="spinner"></span> <span>${localizedText(lang, 'Gönderiliyor...', 'Sending...')}</span>`;
+          } else {
+            const label = rem > 0
+              ? localizedText(lang, `Tekrar Kod Gönder (${rem}sn)`, `Resend Code (${rem}s)`)
+              : localizedText(lang, 'Tekrar Kod Gönder', 'Resend Code');
+            resendBtn.innerHTML = `${svgIcon('refresh', 15)} <span>${label}</span>`;
+          }
+        }
+        if (cancelBtn) {
+          cancelBtn.disabled = busyVerify || busyResend;
+        }
+      };
+
+      const startCountdownTicker = () => {
+        clearTimer();
+        syncButtons();
+        if (remainingOtpCooldownSec(activeChallenge.cooldownUntilMs) <= 0) return;
+        cooldownTimer = setInterval(() => {
+          if (disposed || !modalEl.isConnected) {
+            clearTimer();
+            return;
+          }
+          syncButtons();
+          if (remainingOtpCooldownSec(activeChallenge.cooldownUntilMs) <= 0) {
+            clearTimer();
+          }
+        }, 1000);
+      };
+
+      visibleListener = () => {
+        if (disposed || document.hidden) return;
+        // Returning from Gmail: NEVER reset modal, challenge, or code; just sync live countdown!
+        syncButtons();
+        startCountdownTicker();
+      };
+      document.addEventListener('visibilitychange', visibleListener);
+
+      const submitOtp = async () => {
+        if (disposed || busyVerify || busyResend) return;
+        const clean = sanitizeOtpCode(codeInput?.value || '');
+        if (!isValidOtpCode(clean)) {
+          activeChallenge.lastError = localizedText(
+            lang,
+            'Lütfen 6 haneli doğrulama kodunu eksiksiz gir.',
+            'Please enter the full 6-digit verification code.'
+          );
+          activeChallenge.lastInfo = '';
+          syncBannerState();
+          return;
+        }
+        busyVerify = true;
+        activeChallenge.lastError = '';
+        activeChallenge.lastInfo = '';
+        syncBannerState();
+        syncButtons();
+        try {
+          const outcome = await verifyAndCompleteOtpChallenge({
+            challenge: activeChallenge,
+            code: clean,
+            items,
+            outfits,
+            photoMap,
+            lang
+          });
+          if (disposed) return;
+          if (outcome.status === 'completed') {
+            resolved = true;
+            clearTimer();
+            detachVisibleListener();
+            const welcome = outcome.profile?.username ? `@${outcome.profile.username}` : outcome.email;
+            const toastMsg = outcome.purpose === 'login'
+              ? localizedText(lang, `Giriş doğrulandı! Hoş geldin ${welcome}`, `Sign-in verified! Welcome ${welcome}`)
+              : (outcome.purpose === 'link'
+                ? localizedText(lang, 'E-postan doğrulandı ve hesabına bağlandı!', 'Your email is verified and linked to your account!')
+                : localizedText(lang, `E-postan doğrulandı! @${outcome.profile?.username || ''} hesabın hazır.`, `Email verified! @${outcome.profile?.username || ''} account is ready.`));
+            showToast?.(toastMsg);
+            close();
+            onVerified?.(outcome.profile, outcome.email);
+            return;
+          }
+          if (outcome.attemptsLeft !== null && outcome.attemptsLeft !== undefined) {
+            activeChallenge.attemptsLeft = outcome.attemptsLeft;
+          }
+          activeChallenge.lastError = outcome.message || localizedText(lang, 'Doğrulama kodu hatalı.', 'Invalid verification code.');
+          activeChallenge.lastInfo = '';
+          setActiveOtpChallenge(activeChallenge);
+        } finally {
+          if (!disposed) {
+            busyVerify = false;
+            syncBannerState();
+            syncButtons();
+          }
+        }
+      };
+
+      codeInput?.addEventListener('input', () => {
+        const clean = sanitizeOtpCode(codeInput.value);
+        if (codeInput.value !== clean) codeInput.value = clean;
+        setActiveOtpCodeInput(clean);
+        if (activeChallenge.lastError) {
+          activeChallenge.lastError = '';
+          syncBannerState();
+        }
+        syncButtons();
+      });
+
+      codeInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && sanitizeOtpCode(codeInput.value).length === 6) {
+          e.preventDefault();
+          submitOtp();
+        }
+      });
+
+      verifyBtn?.addEventListener('click', submitOtp);
+
+      resendBtn?.addEventListener('click', async () => {
+        if (disposed || busyVerify || busyResend || remainingOtpCooldownSec(activeChallenge.cooldownUntilMs) > 0) return;
+        busyResend = true;
+        activeChallenge.lastError = '';
+        activeChallenge.lastInfo = '';
+        syncBannerState();
+        syncButtons();
+        try {
+          const res = await resendOtpForChallenge(activeChallenge, lang);
+          if (disposed) return;
+          if (res.status === 'sent') {
+            activeChallenge = { ...res.challenge };
+            if (codeInput) codeInput.value = '';
+          } else if (res.status === 'cooldown') {
+            activeChallenge = { ...res.challenge, lastError: res.message, lastInfo: '' };
+          } else {
+            activeChallenge.lastError = res.message;
+            activeChallenge.lastInfo = '';
+          }
+          setActiveOtpChallenge(activeChallenge);
+        } finally {
+          if (!disposed) {
+            busyResend = false;
+            syncBannerState();
+            startCountdownTicker();
+          }
+        }
+      });
+
+      cancelBtn?.addEventListener('click', () => {
+        if (busyVerify || busyResend) return;
+        clearActiveOtpChallenge();
+        resolved = true;
+        clearTimer();
+        detachVisibleListener();
+        close();
+        onCancel?.();
+      });
+
+      syncBannerState();
+      startCountdownTicker();
+      setTimeout(() => {
+        if (!disposed && codeInput?.isConnected) codeInput.focus();
+      }, 90);
+    }
+  });
+}
+
 export function openAddCredentialsModal({
   openModal,
   showToast,
   lang = 'TR',
+  items = [],
+  outfits = [],
+  photoMap = new Map(),
   onSuccess
 }) {
   let busy = false;
@@ -209,8 +531,8 @@ export function openAddCredentialsModal({
         <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
           ${localizedText(
             lang,
-            'Mevcut profilini, gönderilerini, takipçilerini ve mesajlarını hiç kaybetmeden hesabına e-posta ve şifre ekle. Böylece PC, Web ve Android\'den aynı hesabına giriş yapabilirsin.',
-            'Add an email and password without losing your existing profile, posts, followers, or messages so you can sign in from PC, Web, and Android.'
+            'Mevcut profilini, gönderilerini, takipçilerini ve mesajlarını kaybetmeden hesabına e-posta ve şifre ekle. E-postana gönderilecek 6 haneli kodla doğrulayınca kayıt tamamlanır.',
+            'Add an email and password without losing your profile, posts, followers, or messages. Enter the 6-digit code sent to your email to finish.'
           )}
         </p>
         <div>
@@ -229,9 +551,9 @@ export function openAddCredentialsModal({
       </div>
     `,
     footerHtml: `
-      <div class="btn-row" style="width:100%;">
-        <button type="button" class="btn-secondary btn-sm" id="acCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
-        <button type="button" class="btn-primary btn-sm" id="acSaveBtn">${svgIcon('key', 15)} ${localizedText(lang, 'Kaydet & Koru', 'Save & Protect')}</button>
+      <div class="auth-btn-row-nowrap">
+        <button type="button" class="btn-secondary btn-sm" id="acCancelBtn" style="flex:1 1 0;">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+        <button type="button" class="btn-primary btn-sm" id="acSaveBtn" style="flex:1.2 1 0;">${svgIcon('key', 15)} <span>${localizedText(lang, 'Kaydet', 'Save')}</span></button>
       </div>
     `,
     onMount: (close, modalEl) => {
@@ -264,17 +586,26 @@ export function openAddCredentialsModal({
         }
         busy = true;
         saveBtn.disabled = true;
-        saveBtn.textContent = localizedText(lang, 'Kaydediliyor...', 'Saving...');
+        saveBtn.textContent = localizedText(lang, 'Kod gönderiliyor...', 'Sending code...');
         try {
-          const linked = await addCredentialsToExistingAccount({ email, password: pw, confirmPassword: pw2, lang });
-          showToast(localizedText(lang, 'E-posta ve şifre hesabına eklendi!', 'Email & password linked to your account!'));
+          const challenge = await startAddCredentialsWithOtp({ email, password: pw, confirmPassword: pw2, lang });
+          busy = false;
           close();
-          onSuccess?.(linked);
+          openOtpVerificationModal({
+            challenge,
+            openModal,
+            showToast,
+            lang,
+            items,
+            outfits,
+            photoMap,
+            onVerified: (savedProfile) => onSuccess?.(savedProfile)
+          });
         } catch (err) {
-          showErr(err?.message || localizedText(lang, 'E-posta ve şifre eklenemedi.', 'Could not link email & password.'));
+          showErr(err?.message || localizedText(lang, 'Doğrulama kodu gönderilemedi.', 'Could not send verification code.'));
           busy = false;
           saveBtn.disabled = false;
-          saveBtn.innerHTML = `${svgIcon('key', 15)} ${localizedText(lang, 'Kaydet & Koru', 'Save & Protect')}`;
+          saveBtn.innerHTML = `${svgIcon('key', 15)} <span>${localizedText(lang, 'Kaydet', 'Save')}</span>`;
         }
       });
     }
@@ -302,6 +633,7 @@ export function openUsernameRequiredModal({
   let mode = alreadyLinked ? 'register' : (initialMode === 'login' || initialMode === 'reset' ? initialMode : 'register');
   let busy = false;
   let resolved = false;
+  let transitioningToOtp = false;
   let draftUsername = normalizeUsername(prefillUsername || profile.username || '');
   let draftEmail = '';
   let draftIdentifier = '';
@@ -316,7 +648,7 @@ export function openUsernameRequiredModal({
           ? localizedText(lang, 'Kullanıcı Adı Belirle', 'Choose Username')
           : localizedText(lang, 'Hesap Oluştur / Giriş Yap', 'Create Account / Sign In'))),
     onClose: () => {
-      if (!resolved) {
+      if (!resolved && !transitioningToOtp) {
         resolved = true;
         onCancel?.();
       }
@@ -327,6 +659,31 @@ export function openUsernameRequiredModal({
       const mountEl = modalEl.querySelector('#urAuthMount');
       const footerEl = modalEl.querySelector('#urAuthFooter');
       const titleEl = modalEl.querySelector('.modal-title');
+
+      const handoffToOtpModal = (challenge) => {
+        transitioningToOtp = true;
+        close();
+        openOtpVerificationModal({
+          challenge,
+          openModal,
+          showToast,
+          lang,
+          items,
+          outfits,
+          photoMap,
+          onVerified: (savedProfile) => {
+            resolved = true;
+            onSuccess?.(savedProfile);
+            onAccountChanged?.(savedProfile);
+          },
+          onCancel: () => {
+            if (!resolved) {
+              resolved = true;
+              onCancel?.();
+            }
+          }
+        });
+      };
 
       const syncTitle = () => {
         if (!titleEl) return;
@@ -353,13 +710,13 @@ export function openUsernameRequiredModal({
               <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
                 ${esc(reasonText || (alreadyLinked
                   ? localizedText(lang, 'Sosyal özellikleri kullanmak için benzersiz bir @kullanici_adi belirle.', 'Choose a unique @username to use social features.')
-                  : localizedText(lang, 'Kullanıcı adın, e-postan ve şifrenle hesabını oluştur; PC, Web ve Android\'den aynı hesabına giriş yap.', 'Create your account with username, email & password to sign in across PC, Web, and Android.')))}
+                  : localizedText(lang, 'Kullanıcı adın, e-postan ve şifrenle hesabını oluştur; e-postana gelecek 6 haneli kodla doğrulayıp tüm cihazlardan giriş yap.', 'Create your account with username, email & password, verify with the 6-digit email code, and sign in across all devices.')))}
               </p>
               <div>
                 <label class="auth-field-label" for="urUsernameInput">${localizedText(lang, 'Kullanıcı Adı (@)', 'Username (@)')}</label>
                 <div style="display:flex; gap:6px;">
                   <input type="text" class="input-field" id="urUsernameInput" value="${esc(draftUsername)}" placeholder="${localizedText(lang, 'kullanici_adi', 'username')}" maxlength="24" autocapitalize="off" spellcheck="false" style="flex:1;" />
-                  <button type="button" class="btn-secondary btn-sm" id="urCheckUserBtn">${localizedText(lang, 'Kontrol Et', 'Check')}</button>
+                  <button type="button" class="btn-secondary btn-sm" id="urCheckUserBtn" style="white-space:nowrap;">${localizedText(lang, 'Kontrol Et', 'Check')}</button>
                 </div>
                 <div class="muted-note" id="urUserHint" style="font-size:11px; margin-top:4px;">${localizedText(lang, '3-24 karakter: küçük harf, rakam, _ veya .', '3-24 characters: lowercase letters, numbers, _ or .')}</div>
               </div>
@@ -390,9 +747,9 @@ export function openUsernameRequiredModal({
             </div>
           `;
           footerEl.innerHTML = `
-            <div class="btn-row" style="width:100%;">
-              <button type="button" class="btn-secondary btn-sm" id="urCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
-              <button type="button" class="btn-primary btn-sm" id="urSaveBtn">${localizedText(lang, 'Oluştur ve Devam Et', 'Create & Continue')}</button>
+            <div class="auth-btn-row-nowrap">
+              <button type="button" class="btn-secondary btn-sm" id="urCancelBtn" style="flex:0.9 1 0;">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+              <button type="button" class="btn-primary btn-sm" id="urSaveBtn" style="flex:1.3 1 0;">${alreadyLinked ? localizedText(lang, 'Kaydet', 'Save') : localizedText(lang, 'Hesap Oluştur', 'Create Account')}</button>
             </div>
           `;
           bindAuthPasswordToggles(mountEl);
@@ -485,9 +842,11 @@ export function openUsernameRequiredModal({
             }
             busy = true;
             saveBtn.disabled = true;
-            saveBtn.textContent = localizedText(lang, 'Kaydediliyor...', 'Saving...');
+            saveBtn.textContent = alreadyLinked
+              ? localizedText(lang, 'Kaydediliyor...', 'Saving...')
+              : localizedText(lang, 'Kod gönderiliyor...', 'Sending code...');
             try {
-              const { profile: saved } = await registerAccountWithCredentials({
+              const res = await startRegisterWithOtp({
                 profileDraft: profile,
                 username: uname,
                 email: emailVal,
@@ -498,16 +857,21 @@ export function openUsernameRequiredModal({
                 photoMap,
                 lang
               });
-              resolved = true;
-              showToast(localizedText(lang, `@${saved.username} hesabın hazır!`, `@${saved.username} account ready!`));
-              close();
-              onSuccess?.(saved);
-              onAccountChanged?.(saved);
+              busy = false;
+              if (res.status === 'completed') {
+                resolved = true;
+                showToast(localizedText(lang, `@${res.profile.username} hesabın hazır!`, `@${res.profile.username} account ready!`));
+                close();
+                onSuccess?.(res.profile);
+                onAccountChanged?.(res.profile);
+              } else {
+                handoffToOtpModal(res.challenge);
+              }
             } catch (err) {
               showErr(err?.message || localizedText(lang, 'Hesap oluşturulamadı.', 'Could not create account.'));
               busy = false;
               saveBtn.disabled = false;
-              saveBtn.textContent = localizedText(lang, 'Oluştur ve Devam Et', 'Create & Continue');
+              saveBtn.textContent = alreadyLinked ? localizedText(lang, 'Kaydet', 'Save') : localizedText(lang, 'Hesap Oluştur', 'Create Account');
             }
           });
         } else if (mode === 'login') {
@@ -517,8 +881,8 @@ export function openUsernameRequiredModal({
               <p class="muted-note" style="margin:0; font-size:12.5px; line-height:1.45; color:var(--ink);">
                 ${localizedText(
                   lang,
-                  'Kullanıcı adın (veya e-posta adresin) ve şifrenle PC, Web veya Android\'deki mevcut hesabına giriş yap. Bu cihazdaki dolap kıyafetlerin silinmez.',
-                  'Sign in to your existing account with your username (or email) and password. Local garments on this device remain untouched.'
+                  'Kullanıcı adın (veya e-posta adresin) ve şifrenle giriş yap; ardından e-postana gelen 6 haneli kodla oturumunu onayla. Bu cihazdaki dolap kıyafetlerin silinmez.',
+                  'Sign in with your username (or email) and password, then confirm with the 6-digit code sent to your email. Local garments remain untouched.'
                 )}
               </p>
               <div>
@@ -537,9 +901,9 @@ export function openUsernameRequiredModal({
             </div>
           `;
           footerEl.innerHTML = `
-            <div class="btn-row" style="width:100%;">
-              <button type="button" class="btn-secondary btn-sm" id="urCancelBtn">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
-              <button type="button" class="btn-primary btn-sm" id="urLoginSubmitBtn">${svgIcon('login', 15)} ${localizedText(lang, 'Giriş Yap', 'Sign In')}</button>
+            <div class="auth-btn-row-nowrap">
+              <button type="button" class="btn-secondary btn-sm" id="urCancelBtn" style="flex:0.95 1 0;">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+              <button type="button" class="btn-primary btn-sm" id="urLoginSubmitBtn" style="flex:1.25 1 0;">${svgIcon('login', 15)} <span>${localizedText(lang, 'Giriş Yap', 'Sign In')}</span></button>
             </div>
           `;
           bindAuthPasswordToggles(mountEl);
@@ -591,16 +955,12 @@ export function openUsernameRequiredModal({
             busy = true;
             if (submitBtn) {
               submitBtn.disabled = true;
-              submitBtn.textContent = localizedText(lang, 'Giriş yapılıyor...', 'Signing in...');
+              submitBtn.textContent = localizedText(lang, 'Doğrulanıyor...', 'Checking...');
             }
             try {
-              const res = await signInCrossPlatformAccount({ identifier: idVal, password: pwVal, lang });
-              resolved = true;
-              const welcomeLabel = res.profile?.username ? `@${res.profile.username}` : res.email;
-              showToast(localizedText(lang, `Hoş geldin ${welcomeLabel}!`, `Welcome back ${welcomeLabel}!`));
-              close();
-              onSuccess?.(res.profile);
-              onAccountChanged?.(res.profile);
+              const challenge = await startSignInWithOtp({ identifier: idVal, password: pwVal, lang });
+              busy = false;
+              handoffToOtpModal(challenge);
             } catch (err) {
               if (errBox) {
                 errBox.textContent = err?.message || localizedText(lang, 'Giriş yapılamadı.', 'Sign in failed.');
@@ -609,7 +969,7 @@ export function openUsernameRequiredModal({
               busy = false;
               if (submitBtn) {
                 submitBtn.disabled = false;
-                submitBtn.innerHTML = `${svgIcon('login', 15)} ${localizedText(lang, 'Giriş Yap', 'Sign In')}`;
+                submitBtn.innerHTML = `${svgIcon('login', 15)} <span>${localizedText(lang, 'Giriş Yap', 'Sign In')}</span>`;
               }
             }
           };
@@ -642,9 +1002,9 @@ export function openUsernameRequiredModal({
             </div>
           `;
           footerEl.innerHTML = `
-            <div class="btn-row" style="width:100%;">
-              <button type="button" class="btn-secondary btn-sm" id="urBackLoginBtn">${localizedText(lang, 'Girişe Dön', 'Back to Sign In')}</button>
-              <button type="button" class="btn-primary btn-sm" id="urSendResetBtn">${svgIcon('mail', 15)} ${localizedText(lang, 'Bağlantı Gönder', 'Send Reset Link')}</button>
+            <div class="auth-btn-row-nowrap">
+              <button type="button" class="btn-secondary btn-sm" id="urBackLoginBtn" style="flex:0.95 1 0;">${localizedText(lang, 'Girişe Dön', 'Back')}</button>
+              <button type="button" class="btn-primary btn-sm" id="urSendResetBtn" style="flex:1.35 1 0;">${svgIcon('mail', 15)} <span>${localizedText(lang, 'Bağlantı Gönder', 'Send Link')}</span></button>
             </div>
           `;
           const idInp = mountEl.querySelector('#urResetIdInput');
@@ -684,7 +1044,7 @@ export function openUsernameRequiredModal({
               }
               busy = false;
               sendBtn.disabled = false;
-              sendBtn.innerHTML = `${svgIcon('mail', 15)} ${localizedText(lang, 'Bağlantı Gönder', 'Send Reset Link')}`;
+              sendBtn.innerHTML = `${svgIcon('mail', 15)} <span>${localizedText(lang, 'Bağlantı Gönder', 'Send Link')}</span>`;
             }
           });
         }
@@ -721,15 +1081,15 @@ export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR',
             <span style="color:var(--accent); display:inline-flex;">${svgIcon('verified', 16)}</span>
             ${localizedText(lang, 'Hesap & Oturum', 'Account & Session')}
           </strong>
-          <span class="chip-pill compact selected">${localizedText(lang, 'Korumalı', 'Protected')}</span>
+          <span class="chip-pill compact selected">${localizedText(lang, 'Doğrulandı', 'Verified')}</span>
         </div>
         <div style="display:flex; flex-direction:column; gap:2px;">
           ${hasUser ? `<span style="font-size:13px; font-weight:700; color:var(--accent);">@${esc(profile.username)}</span>` : ''}
           <span class="muted-note" style="font-size:12px;">${esc(authState.email)}</span>
-          <span class="muted-note" style="font-size:11px;">${localizedText(lang, 'PC, Web ve Android\'den kullanıcı adı veya e-posta ile giriş yapabilirsin.', 'Sign in from PC, Web, and Android using your username or email.')}</span>
+          <span class="muted-note" style="font-size:11px;">${localizedText(lang, 'PC, Web ve Android\'den kullanıcı adı veya e-posta + 6 haneli doğrulama koduyla güvenle giriş yapabilirsin.', 'Sign in securely across PC, Web, and Android with your username or email + 6-digit verification code.')}</span>
         </div>
-        <button type="button" class="btn-danger-outline btn-sm" id="${esc(idPrefix)}SignOutBtn" style="width:100%;">
-          ${svgIcon('logout', 15)} ${localizedText(lang, 'Çıkış Yap / Hesap Değiştir', 'Sign Out / Switch Account')}
+        <button type="button" class="btn-danger-outline btn-sm" id="${esc(idPrefix)}SignOutBtn" style="width:100%; white-space:nowrap;">
+          ${svgIcon('logout', 15)} <span>${localizedText(lang, 'Çıkış Yap / Hesap Değiştir', 'Sign Out / Switch Account')}</span>
         </button>
       </div>
     `;
@@ -748,11 +1108,11 @@ export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR',
             `Protect @${profile.username} without losing posts, followers, or DMs and sign in across PC, Web, and Android.`
           )}
         </p>
-        <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}AddCredsBtn" style="width:100%;">
-          ${svgIcon('key', 15)} ${localizedText(lang, 'Hesabına E-posta & Şifre Ekle', 'Add Email & Password')}
+        <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}AddCredsBtn" style="width:100%; white-space:nowrap;">
+          ${svgIcon('key', 15)} <span>${localizedText(lang, 'Hesabına E-posta & Şifre Ekle', 'Add Email & Password')}</span>
         </button>
-        <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn" style="width:100%;">
-          ${svgIcon('login', 15)} ${localizedText(lang, 'Başka Hesaba Giriş Yap', 'Sign In to Another Account')}
+        <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn" style="width:100%; white-space:nowrap;">
+          ${svgIcon('login', 15)} <span>${localizedText(lang, 'Başka Hesaba Giriş Yap', 'Sign In to Another Account')}</span>
         </button>
       </div>
     `;
@@ -770,9 +1130,9 @@ export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR',
           'Create an account with username & password, or sign in to your account from another device.'
         )}
       </p>
-      <div class="btn-row">
-        <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}CreateAccBtn">${svgIcon('personAdd', 15)} ${localizedText(lang, 'Hesap Oluştur', 'Create Account')}</button>
-        <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn">${svgIcon('login', 15)} ${localizedText(lang, 'Giriş Yap', 'Sign In')}</button>
+      <div class="auth-btn-row-nowrap">
+        <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}CreateAccBtn" style="flex:1 1 0;">${svgIcon('personAdd', 15)} <span>${localizedText(lang, 'Hesap Oluştur', 'Create Account')}</span></button>
+        <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn" style="flex:1 1 0;">${svgIcon('login', 15)} <span>${localizedText(lang, 'Giriş Yap', 'Sign In')}</span></button>
       </div>
     </div>
   `;
@@ -790,11 +1150,15 @@ export function bindAccountSecurityCardEvents({
   onAccountChanged
 }) {
   if (!root) return;
+
   root.querySelector(`#${idPrefix}AddCredsBtn`)?.addEventListener('click', () => {
     openAddCredentialsModal({
       openModal,
       showToast,
       lang,
+      items: appState.items || [],
+      outfits: appState.outfits || [],
+      photoMap,
       onSuccess: () => {
         onRefresh?.();
         onAccountChanged?.();

@@ -18,19 +18,28 @@ import {
   safeImgSrc
 } from './security.js';
 import {
+  DEFAULT_OTP_COOLDOWN_SEC,
+  commitVerifiedAuthSession,
   ensureFirebaseAuth,
   getAuthAccountState,
   getStoredUid,
   isValidAuthEmail,
+  isValidOtpCode,
   linkEmailPasswordToCurrentAccount,
   parseLoginIdentifier,
+  refreshFirebaseIdTokenDirect,
+  remainingOtpCooldownSec,
+  sanitizeOtpCode,
+  sendOtpCode,
   sendPasswordResetEmail,
-  signInWithEmailPassword,
+  signInWithEmailPasswordUncommitted,
   signOutAndResetAuthSession,
   trackFeature,
   translateFirebaseAuthError,
+  translateOtpError,
   updateTelemetryProfile,
-  validateAuthPassword
+  validateAuthPassword,
+  verifyOtpCode
 } from './analytics.js';
 import {
   migrateMyPostsForPrivacy,
@@ -1800,7 +1809,56 @@ export async function hydrateLocalProfileFromCloud(uid, idToken) {
   return nextProfile;
 }
 
-export async function registerAccountWithCredentials({
+// In-memory active OTP challenge so switching to Gmail and returning NEVER resets the modal
+// and tokens/passwords are NEVER persisted to localStorage before OTP verification succeeds.
+let activeOtpChallenge = null;
+let activeOtpCodeInput = '';
+
+export function getActiveOtpChallenge() {
+  return activeOtpChallenge;
+}
+
+export function setActiveOtpChallenge(challenge) {
+  activeOtpChallenge = challenge ? { ...challenge } : null;
+  if (!challenge) {
+    activeOtpCodeInput = '';
+  }
+}
+
+export function getActiveOtpCodeInput() {
+  return activeOtpCodeInput;
+}
+
+export function setActiveOtpCodeInput(raw) {
+  activeOtpCodeInput = sanitizeOtpCode(raw);
+}
+
+export function clearActiveOtpChallenge() {
+  activeOtpChallenge = null;
+  activeOtpCodeInput = '';
+}
+
+async function patchUsernameLoginEmailWeb({ uid, cleanUser, idToken, loginEmail, lang = 'TR' }) {
+  const nowMs = safeNowMs();
+  const uRes = await execFs('PATCH', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, idToken, {
+    fields: {
+      uid: strVal(uid),
+      username: strVal(cleanUser),
+      updatedAtMs: intVal(nowMs),
+      loginEmail: strVal(loginEmail)
+    }
+  });
+  if (!uRes.ok) {
+    throw new Error(formatFsError(uRes.status, uRes.data, localizedText(lang, 'Kullanıcı adı eşleştirilemedi', 'Could not update username record')));
+  }
+}
+
+/**
+ * Step 1 of Signup (`purpose: "signup"`):
+ * Validates username/email/password and checks username availability WITHOUT creating/linking
+ * the account yet, then sends the 6-digit OTP code.
+ */
+export async function startRegisterWithOtp({
   profileDraft = null,
   username,
   email = '',
@@ -1820,15 +1878,18 @@ export async function registerAccountWithCredentials({
     ));
   }
   const authState = getAuthAccountState();
-  let linkedEmail = authState.email;
+  const baseProfile = profileDraft ? { ...loadLocalProfile(), ...profileDraft } : loadLocalProfile();
+  const cleanDisplay = (baseProfile.displayName || '').trim() || norm;
+  const cleanEmail = String(email || '').trim().toLowerCase();
+
   if (!authState.isEmailLinked) {
-    const cleanEmail = String(email || '').trim().toLowerCase();
     if (!isValidAuthEmail(cleanEmail)) {
       throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
     }
     const pwErr = validateAuthPassword(password, confirmPassword, lang);
     if (pwErr) throw new Error(pwErr);
   }
+
   const available = await checkUsernameAvailable(norm);
   if (!available) {
     throw new Error(localizedText(
@@ -1837,28 +1898,51 @@ export async function registerAccountWithCredentials({
       `Username @${norm} is already taken.`
     ));
   }
-  if (!authState.isEmailLinked) {
-    const linked = await linkEmailPasswordToCurrentAccount(email, password, lang);
-    linkedEmail = linked.email;
+
+  if (authState.isEmailLinked) {
+    const saved = await saveAndSyncProfile(
+      { ...baseProfile, username: norm, displayName: cleanDisplay },
+      items,
+      outfits,
+      photoMap,
+      lang,
+      { loginEmail: authState.email }
+    );
+    trackFeature('account_register');
+    return { status: 'completed', profile: saved, email: authState.email };
   }
-  const baseProfile = profileDraft ? { ...loadLocalProfile(), ...profileDraft } : loadLocalProfile();
-  const saved = await saveAndSyncProfile(
-    {
-      ...baseProfile,
-      username: norm,
-      displayName: (baseProfile.displayName || '').trim() || norm
-    },
-    items,
-    outfits,
-    photoMap,
-    lang,
-    { loginEmail: linkedEmail }
-  );
-  trackFeature('account_register');
-  return { profile: saved, email: linkedEmail };
+
+  const sendResp = await sendOtpCode({ email: cleanEmail, purpose: 'signup', lang });
+  if (!sendResp.ok || !sendResp.challengeId) {
+    throw new Error(translateOtpError(sendResp.error, { retryAfterSec: sendResp.retryAfterSec, lang }));
+  }
+  const now = Date.now();
+  const challenge = {
+    purpose: 'signup',
+    email: cleanEmail,
+    challengeId: sendResp.challengeId,
+    expiresAtMs: now + sendResp.expiresInSec * 1000,
+    cooldownUntilMs: now + sendResp.cooldownSec * 1000,
+    attemptsLeft: null,
+    lastError: '',
+    lastInfo: '',
+    username: norm,
+    displayName: cleanDisplay,
+    profileDraft: baseProfile,
+    pendingPassword: String(password || ''),
+    pendingLogin: null,
+    otpVerified: false
+  };
+  setActiveOtpChallenge(challenge);
+  setActiveOtpCodeInput('');
+  return { status: 'otp_required', challenge };
 }
 
-export async function addCredentialsToExistingAccount({
+/**
+ * Step 1 of Link (`purpose: "link"`):
+ * Validates email/password WITHOUT calling Firebase `accounts:update` yet, then sends the 6-digit OTP code.
+ */
+export async function startAddCredentialsWithOtp({
   email,
   password,
   confirmPassword,
@@ -1871,36 +1955,251 @@ export async function addCredentialsToExistingAccount({
   const pwErr = validateAuthPassword(password, confirmPassword, lang);
   if (pwErr) throw new Error(pwErr);
 
-  const linked = await linkEmailPasswordToCurrentAccount(cleanEmail, password, lang);
+  const sendResp = await sendOtpCode({ email: cleanEmail, purpose: 'link', lang });
+  if (!sendResp.ok || !sendResp.challengeId) {
+    throw new Error(translateOtpError(sendResp.error, { retryAfterSec: sendResp.retryAfterSec, lang }));
+  }
   const localProfile = loadLocalProfile();
   const cleanUser = normalizeUsername(localProfile.username);
-  if (cleanUser && isValidUsername(cleanUser)) {
-    const nowMs = safeNowMs();
-    const uRes = await execFs('PATCH', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, linked.idToken, {
-      fields: {
-        uid: strVal(linked.uid),
-        username: strVal(cleanUser),
-        updatedAtMs: intVal(nowMs),
-        loginEmail: strVal(linked.email)
-      }
-    });
-    if (!uRes.ok) {
-      throw new Error(formatFsError(uRes.status, uRes.data, localizedText(lang, 'Kullanıcı adı eşleştirilemedi', 'Could not update username record')));
-    }
-  }
-  trackFeature('account_link_email');
-  return linked;
+  const now = Date.now();
+  const challenge = {
+    purpose: 'link',
+    email: cleanEmail,
+    challengeId: sendResp.challengeId,
+    expiresAtMs: now + sendResp.expiresInSec * 1000,
+    cooldownUntilMs: now + sendResp.cooldownSec * 1000,
+    attemptsLeft: null,
+    lastError: '',
+    lastInfo: '',
+    username: cleanUser,
+    displayName: localProfile.displayName || '',
+    profileDraft: null,
+    pendingPassword: String(password || ''),
+    pendingLogin: null,
+    otpVerified: false
+  };
+  setActiveOtpChallenge(challenge);
+  setActiveOtpCodeInput('');
+  return challenge;
 }
 
-export async function signInCrossPlatformAccount({ identifier, password, lang = 'TR' }) {
+/**
+ * Step 1 of Sign-In (`purpose: "login"`):
+ * Verifies password via `accounts:signInWithPassword` first (never sends OTP on wrong password).
+ * NEVER activates or saves the session; keeps returned tokens strictly in memory (`otpVerified = false`)
+ * and automatically sends the 6-digit OTP code.
+ */
+export async function startSignInWithOtp({ identifier, password, lang = 'TR' }) {
   if (!String(password || '')) {
     throw new Error(translateFirebaseAuthError('MISSING_PASSWORD', lang));
   }
   const email = await resolveEmailFromIdentifier(identifier, lang);
-  const auth = await signInWithEmailPassword(email, password, lang);
-  const profile = await hydrateLocalProfileFromCloud(auth.uid, auth.idToken);
-  trackFeature('account_sign_in');
-  return { uid: auth.uid, email: auth.email, profile };
+  const auth = await signInWithEmailPasswordUncommitted(email, password, lang);
+  const sendResp = await sendOtpCode({ email: auth.email, purpose: 'login', lang });
+  if (!sendResp.ok || !sendResp.challengeId) {
+    throw new Error(translateOtpError(sendResp.error, { retryAfterSec: sendResp.retryAfterSec, lang }));
+  }
+  const now = Date.now();
+  const challenge = {
+    purpose: 'login',
+    email: auth.email,
+    challengeId: sendResp.challengeId,
+    expiresAtMs: now + sendResp.expiresInSec * 1000,
+    cooldownUntilMs: now + sendResp.cooldownSec * 1000,
+    attemptsLeft: null,
+    lastError: '',
+    lastInfo: '',
+    username: '',
+    displayName: '',
+    profileDraft: null,
+    pendingPassword: '',
+    pendingLogin: {
+      uid: auth.uid,
+      email: auth.email,
+      idToken: auth.idToken,
+      refreshToken: auth.refreshToken || '',
+      expiresInSec: auth.expiresInSec || 3600,
+      expiresAtMs: auth.expiresAtMs || (now + 3500_000)
+    },
+    otpVerified: false
+  };
+  setActiveOtpChallenge(challenge);
+  setActiveOtpCodeInput('');
+  return challenge;
+}
+
+export async function resendOtpForChallenge(challenge, lang = 'TR') {
+  const now = Date.now();
+  const localRem = remainingOtpCooldownSec(challenge?.cooldownUntilMs, now);
+  if (localRem > 0) {
+    return {
+      status: 'cooldown',
+      challenge,
+      message: translateOtpError('cooldown', { retryAfterSec: localRem, lang })
+    };
+  }
+  const resp = await sendOtpCode({ email: challenge.email, purpose: challenge.purpose, lang });
+  const after = Date.now();
+  if (resp.ok && resp.challengeId) {
+    const updated = {
+      ...challenge,
+      challengeId: resp.challengeId,
+      expiresAtMs: after + resp.expiresInSec * 1000,
+      cooldownUntilMs: after + resp.cooldownSec * 1000,
+      attemptsLeft: null,
+      lastError: '',
+      lastInfo: localizedText(
+        lang,
+        'Yeni 6 haneli doğrulama kodu e-postana gönderildi.',
+        'A new 6-digit verification code has been sent to your email.'
+      )
+    };
+    setActiveOtpChallenge(updated);
+    setActiveOtpCodeInput('');
+    return { status: 'sent', challenge: updated };
+  }
+  if (resp.error === 'cooldown' || (resp.retryAfterSec && resp.retryAfterSec > 0)) {
+    const syncedSec = Math.max(1, Math.min(600, resp.retryAfterSec || DEFAULT_OTP_COOLDOWN_SEC));
+    const updated = {
+      ...challenge,
+      cooldownUntilMs: after + syncedSec * 1000,
+      lastInfo: ''
+    };
+    setActiveOtpChallenge(updated);
+    return {
+      status: 'cooldown',
+      challenge: updated,
+      message: translateOtpError(resp.error || 'cooldown', { retryAfterSec: syncedSec, lang })
+    };
+  }
+  return {
+    status: 'failed',
+    message: translateOtpError(resp.error, { retryAfterSec: resp.retryAfterSec, lang })
+  };
+}
+
+export async function verifyAndCompleteOtpChallenge({
+  challenge,
+  code,
+  items = [],
+  outfits = [],
+  photoMap = new Map(),
+  lang = 'TR'
+}) {
+  const cleanCode = sanitizeOtpCode(code);
+  if (!isValidOtpCode(cleanCode)) {
+    return {
+      status: 'failed',
+      message: localizedText(lang, 'Lütfen 6 haneli doğrulama kodunu eksiksiz gir.', 'Please enter the full 6-digit verification code.'),
+      errorCode: 'invalid_code',
+      attemptsLeft: challenge?.attemptsLeft ?? null
+    };
+  }
+
+  const verifyResp = await verifyOtpCode({
+    challengeId: challenge.challengeId,
+    email: challenge.email,
+    purpose: challenge.purpose,
+    code: cleanCode
+  });
+
+  if (!verifyResp.ok || !verifyResp.verified) {
+    return {
+      status: 'failed',
+      message: translateOtpError(verifyResp.error, { attemptsLeft: verifyResp.attemptsLeft, lang }),
+      errorCode: verifyResp.error,
+      attemptsLeft: verifyResp.attemptsLeft
+    };
+  }
+
+  try {
+    if (challenge.purpose === 'signup') {
+      const linked = await linkEmailPasswordToCurrentAccount(
+        challenge.email,
+        challenge.pendingPassword,
+        lang,
+        true
+      );
+      const base = challenge.profileDraft || loadLocalProfile();
+      const normUser = normalizeUsername(challenge.username || base.username);
+      const cleanDisplay = (challenge.displayName || '').trim() || (base.displayName || '').trim() || normUser;
+      const saved = await saveAndSyncProfile(
+        { ...base, username: normUser, displayName: cleanDisplay },
+        items,
+        outfits,
+        photoMap,
+        lang,
+        { loginEmail: linked.email }
+      );
+      trackFeature('account_register');
+      trackFeature('account_otp_verified', 'signup');
+      clearActiveOtpChallenge();
+      return { status: 'completed', purpose: 'signup', profile: saved, email: linked.email };
+    }
+
+    if (challenge.purpose === 'link') {
+      const linked = await linkEmailPasswordToCurrentAccount(
+        challenge.email,
+        challenge.pendingPassword,
+        lang,
+        true
+      );
+      const localProfile = loadLocalProfile();
+      const cleanUser = normalizeUsername(challenge.username || localProfile.username);
+      if (cleanUser && isValidUsername(cleanUser)) {
+        await patchUsernameLoginEmailWeb({
+          uid: linked.uid,
+          cleanUser,
+          idToken: linked.idToken,
+          loginEmail: linked.email,
+          lang
+        });
+      }
+      trackFeature('account_link_email');
+      trackFeature('account_otp_verified', 'link');
+      clearActiveOtpChallenge();
+      return { status: 'completed', purpose: 'link', profile: localProfile, email: linked.email };
+    }
+
+    // purpose === 'login'
+    const pendingLogin = challenge.pendingLogin;
+    if (!pendingLogin || !pendingLogin.uid || !pendingLogin.idToken) {
+      throw new Error(translateFirebaseAuthError('TOKEN_EXPIRED', lang));
+    }
+    let session = pendingLogin;
+    if (session.refreshToken && session.expiresAtMs > 0 && Date.now() >= session.expiresAtMs) {
+      const refreshed = await refreshFirebaseIdTokenDirect(session.refreshToken, session.uid);
+      if (refreshed) {
+        session = {
+          ...session,
+          idToken: refreshed.idToken,
+          refreshToken: refreshed.refreshToken,
+          expiresInSec: refreshed.expiresInSec
+        };
+      }
+    }
+    commitVerifiedAuthSession({
+      uid: session.uid,
+      idToken: session.idToken,
+      refreshToken: session.refreshToken,
+      expiresInSec: session.expiresInSec,
+      email: session.email,
+      emailVerified: true,
+      resetProfileCache: true
+    });
+    const hydrated = await hydrateLocalProfileFromCloud(session.uid, session.idToken);
+    trackFeature('account_sign_in');
+    trackFeature('account_otp_verified', 'login');
+    clearActiveOtpChallenge();
+    return { status: 'completed', purpose: 'login', profile: hydrated, email: session.email };
+  } catch (err) {
+    return {
+      status: 'failed',
+      message: err?.message || translateFirebaseAuthError('UNKNOWN', lang),
+      errorCode: 'finalize_failed',
+      attemptsLeft: null
+    };
+  }
 }
 
 export async function requestCrossPlatformPasswordReset({ identifier, lang = 'TR' }) {
@@ -1911,6 +2210,7 @@ export async function requestCrossPlatformPasswordReset({ identifier, lang = 'TR
 }
 
 export async function signOutCrossPlatformAccount() {
+  clearActiveOtpChallenge();
   try {
     localStorage.removeItem(PROFILE_STORAGE_KEY);
   } catch {

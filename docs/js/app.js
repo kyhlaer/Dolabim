@@ -439,6 +439,7 @@ function openModal({
   headerRightHtml = '',
   centerTitle = false,
   hideCloseX = false,
+  preventBackdropClose = false,
   panelClass = '',
   bodyHtml,
   footerHtml = '',
@@ -478,7 +479,7 @@ function openModal({
     onClose?.();
   };
   const close = registerModalBackHandler(closeDom, replaceHistory);
-  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  backdrop.addEventListener('click', (e) => { if (!preventBackdropClose && e.target === backdrop) close(); });
   backdrop.querySelector('.modal-close-x')?.addEventListener('click', () => close());
   const grip = backdrop.querySelector('.sheet-grip');
   if (grip) {
@@ -2386,11 +2387,11 @@ function openItemDetailModal(itemId) {
             </div>
             ${hasUrl ? `
               <div class="muted-note" style="font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(cur.productUrl)}</div>
-              <div class="btn-row" style="gap:8px; flex-wrap:nowrap;">
-                <button type="button" class="btn-secondary btn-sm" id="idOpenStore" style="flex:1; min-width:0; justify-content:center;">${svgIcon('openInNew', 15)} ${localizedText(lang, 'Mağazada Aç', 'Open Store')}</button>
-                <button type="button" class="btn-accent-outline btn-sm" id="idCheckPriceBtn" style="flex:1; min-width:0; margin:0; justify-content:center;" ${isCheckingSinglePrice ? 'disabled' : ''}>
+              <div class="wishlist-action-row">
+                <button type="button" class="btn-secondary btn-sm wishlist-action-btn" id="idOpenStore">${svgIcon('openInNew', 15)} <span>${localizedText(lang, 'Mağazada Aç', 'Open Store')}</span></button>
+                <button type="button" class="btn-accent-outline btn-sm wishlist-action-btn" id="idCheckPriceBtn" ${isCheckingSinglePrice ? 'disabled' : ''}>
                   ${isCheckingSinglePrice ? '<span class="spinner"></span>' : svgIcon('notificationsActive', 15)}
-                  ${isCheckingSinglePrice ? localizedText(lang, 'Kontrol...', 'Checking...') : localizedText(lang, 'Fiyat Kontrol', 'Check Price')}
+                  <span>${isCheckingSinglePrice ? localizedText(lang, 'Kontrol...', 'Checking...') : localizedText(lang, 'Fiyat Kontrol', 'Check Price')}</span>
                 </button>
               </div>
             ` : ''}

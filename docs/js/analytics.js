@@ -1,6 +1,6 @@
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FIREBASE_API_KEY = 'AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ';
-const APP_VERSION = '1.43.286';
+const APP_VERSION = '1.43.287';
 const STORAGE_KEY = 'dolabim_telemetry_v1';
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
@@ -163,6 +163,7 @@ export function translateFirebaseAuthError(rawCodeOrMessage, lang = 'TR') {
         ? 'Şifre çok zayıf. En az 6 karakterli daha güçlü bir şifre belirle.'
         : 'Password is too weak. Please use at least 6 characters.';
     case 'TOO_MANY_ATTEMPTS_TRY_LATER':
+    case 'RESET_PASSWORD_EXCEED_LIMIT':
       return isTr
         ? 'Çok fazla deneme yapıldı. Lütfen birkaç dakika sonra tekrar dene.'
         : 'Too many attempts. Please wait a few minutes and try again.';
@@ -185,6 +186,11 @@ export function translateFirebaseAuthError(rawCodeOrMessage, lang = 'TR') {
       return isTr
         ? 'Oturumun yenilenmesi gerekiyor. Lütfen tekrar dene.'
         : 'Your session needs to be refreshed. Please try again.';
+    case 'INVALID_OOB_CODE':
+    case 'EXPIRED_OOB_CODE':
+      return isTr
+        ? 'Doğrulama bağlantısı geçersiz veya süresi dolmuş. Yeni bağlantı gönder.'
+        : 'The verification link is invalid or has expired. Please request a new one.';
     case 'OPERATION_NOT_ALLOWED':
       return isTr
         ? 'E-posta/şifre girişi sunucuda etkinleştirilmemiş.'
@@ -193,6 +199,188 @@ export function translateFirebaseAuthError(rawCodeOrMessage, lang = 'TR') {
       return isTr
         ? 'Hesap işlemi tamamlanamadı. İnternet bağlantını kontrol edip tekrar dene.'
         : 'Account action could not be completed. Please check your connection and try again.';
+  }
+}
+
+export const DEFAULT_OTP_COOLDOWN_SEC = 60;
+export const DEFAULT_OTP_EXPIRES_SEC = 600;
+const OTP_API_BASE = 'https://dolabim-otp.dolabim-api.workers.dev';
+const OTP_CODE_REGEX = /^\d{6}$/;
+
+export function sanitizeOtpCode(raw) {
+  return String(raw || '').replace(/\D+/g, '').slice(0, 6);
+}
+
+export function isValidOtpCode(raw) {
+  return OTP_CODE_REGEX.test(String(raw || '').trim());
+}
+
+export function remainingOtpCooldownSec(cooldownUntilMs, nowMs = Date.now()) {
+  const until = Number(cooldownUntilMs) || 0;
+  if (until <= 0) return 0;
+  const rem = until - nowMs;
+  if (rem <= 0) return 0;
+  return Math.max(1, Math.min(600, Math.ceil(rem / 1000)));
+}
+
+export function translateOtpError(errorCode, { retryAfterSec = null, attemptsLeft = null, lang = 'TR' } = {}) {
+  const isTr = lang === 'TR';
+  const norm = String(errorCode || '').trim().toLowerCase();
+  const safeRetry = Number.isFinite(Number(retryAfterSec)) && Number(retryAfterSec) > 0
+    ? Math.trunc(Number(retryAfterSec))
+    : null;
+  const safeAttempts = attemptsLeft !== null && attemptsLeft !== undefined && Number.isFinite(Number(attemptsLeft)) && Number(attemptsLeft) >= 0
+    ? Math.trunc(Number(attemptsLeft))
+    : null;
+
+  switch (norm) {
+    case 'cooldown':
+      if (safeRetry !== null) {
+        return isTr
+          ? `Yeni doğrulama kodu istemek için ${safeRetry} saniye bekle.`
+          : `Please wait ${safeRetry} seconds before requesting a new code.`;
+      }
+      return isTr
+        ? 'Yeni doğrulama kodu istemeden önce biraz bekle.'
+        : 'Please wait a moment before requesting a new code.';
+    case 'rate_limited':
+      if (safeRetry !== null) {
+        return isTr
+          ? `Çok fazla kod isteği gönderildi. ${safeRetry} saniye sonra tekrar dene.`
+          : `Too many code requests. Please try again in ${safeRetry} seconds.`;
+      }
+      return isTr
+        ? 'Çok fazla kod isteği gönderildi. Lütfen birkaç dakika sonra tekrar dene.'
+        : 'Too many code requests. Please wait a few minutes and try again.';
+    case 'invalid_email':
+      return isTr
+        ? 'Geçersiz e-posta adresi. Lütfen doğru bir e-posta gir.'
+        : 'Invalid email address. Please enter a valid email.';
+    case 'mail_send_failed':
+      return isTr
+        ? 'Doğrulama kodu e-postası gönderilemedi. Lütfen biraz sonra tekrar dene.'
+        : 'Could not send the verification code email. Please try again shortly.';
+    case 'invalid_code':
+      if (safeAttempts !== null) {
+        return isTr
+          ? `Doğrulama kodu hatalı. Kalan deneme hakkı: ${safeAttempts}`
+          : `Invalid verification code. Attempts left: ${safeAttempts}`;
+      }
+      return isTr
+        ? 'Doğrulama kodu hatalı. Kodu kontrol edip tekrar dene.'
+        : 'Invalid verification code. Please check the code and try again.';
+    case 'expired_or_invalid':
+      return isTr
+        ? 'Doğrulama kodunun süresi dolmuş veya geçersiz. Yeni kod gönderip tekrar dene.'
+        : 'This verification code has expired or is invalid. Please request a new code.';
+    case 'too_many_attempts':
+      return isTr
+        ? 'Çok fazla hatalı deneme yapıldı. Lütfen yeni doğrulama kodu gönder.'
+        : 'Too many incorrect attempts. Please request a new verification code.';
+    default:
+      return isTr
+        ? 'Doğrulama servisine bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene.'
+        : 'Could not reach the verification service. Please check your connection and try again.';
+  }
+}
+
+export function parseOtpSendResponse(data) {
+  if (!data || typeof data !== 'object') {
+    return { ok: false, challengeId: '', expiresInSec: DEFAULT_OTP_EXPIRES_SEC, cooldownSec: DEFAULT_OTP_COOLDOWN_SEC, error: 'network_error', retryAfterSec: null };
+  }
+  const ok = data.ok === true;
+  const challengeId = String(data.challengeId || '').trim();
+  const expiresInSec = Math.max(30, Math.min(3600, Math.trunc(Number(data.expiresInSec) || DEFAULT_OTP_EXPIRES_SEC)));
+  const cooldownSec = Math.max(1, Math.min(600, Math.trunc(Number(data.cooldownSec) || DEFAULT_OTP_COOLDOWN_SEC)));
+  const error = String(data.error || '').trim();
+  const retryRaw = Number(data.retryAfterSec);
+  const retryAfterSec = Number.isFinite(retryRaw) && retryRaw > 0 ? Math.trunc(retryRaw) : null;
+  if (ok && !challengeId) {
+    return { ok: false, challengeId: '', expiresInSec, cooldownSec, error: 'invalid_response', retryAfterSec: null };
+  }
+  return {
+    ok,
+    challengeId,
+    expiresInSec,
+    cooldownSec,
+    error: ok ? '' : (error || 'unknown_error'),
+    retryAfterSec
+  };
+}
+
+export function parseOtpVerifyResponse(data) {
+  if (!data || typeof data !== 'object') {
+    return { ok: false, verified: false, error: 'network_error', attemptsLeft: null };
+  }
+  const verified = data.ok === true && data.verified === true;
+  const error = String(data.error || '').trim();
+  const attemptsRaw = data.attemptsLeft !== undefined && data.attemptsLeft !== null ? Number(data.attemptsLeft) : NaN;
+  const attemptsLeft = Number.isFinite(attemptsRaw) && attemptsRaw >= 0 ? Math.trunc(attemptsRaw) : null;
+  return {
+    ok: verified,
+    verified,
+    error: verified ? '' : (error || 'invalid_code'),
+    attemptsLeft
+  };
+}
+
+export async function sendOtpCode({ email, purpose, lang = 'TR' }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPurpose = ['signup', 'link', 'login'].includes(purpose) ? purpose : 'login';
+  if (!isValidAuthEmail(cleanEmail)) {
+    return { ok: false, challengeId: '', expiresInSec: DEFAULT_OTP_EXPIRES_SEC, cooldownSec: DEFAULT_OTP_COOLDOWN_SEC, error: 'invalid_email', retryAfterSec: null };
+  }
+  try {
+    const res = await fetch(`${OTP_API_BASE}/otp/send`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: cleanEmail,
+        purpose: cleanPurpose,
+        lang: lang === 'EN' ? 'en' : 'tr'
+      })
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseOtpSendResponse(data);
+  } catch {
+    return { ok: false, challengeId: '', expiresInSec: DEFAULT_OTP_EXPIRES_SEC, cooldownSec: DEFAULT_OTP_COOLDOWN_SEC, error: 'network_error', retryAfterSec: null };
+  }
+}
+
+export async function verifyOtpCode({ challengeId, email, purpose, code }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPurpose = ['signup', 'link', 'login'].includes(purpose) ? purpose : 'login';
+  const cleanCode = sanitizeOtpCode(code);
+  if (!challengeId || !isValidAuthEmail(cleanEmail) || !isValidOtpCode(cleanCode)) {
+    return { ok: false, verified: false, error: 'invalid_code', attemptsLeft: null };
+  }
+  try {
+    const res = await fetch(`${OTP_API_BASE}/otp/verify`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: String(challengeId),
+        email: cleanEmail,
+        purpose: cleanPurpose,
+        code: cleanCode
+      })
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseOtpVerifyResponse(data);
+  } catch {
+    return { ok: false, verified: false, error: 'network_error', attemptsLeft: null };
   }
 }
 
@@ -205,8 +393,15 @@ export function getAuthAccountState() {
   return {
     uid,
     email,
-    isEmailLinked: Boolean(email)
+    isEmailLinked: Boolean(email),
+    emailVerified: Boolean(email && st.emailVerified !== false)
   };
+}
+
+export function setAuthEmailVerified(verified) {
+  const st = readLocalStore();
+  st.emailVerified = Boolean(verified);
+  writeLocalStore(st);
 }
 
 export async function ensureFirebaseAuth(forceRefresh = false) {
@@ -230,7 +425,61 @@ async function postIdentityToolkit(endpoint, payload) {
   return { ok: res.ok, status: res.status, data, errCode };
 }
 
-export async function linkEmailPasswordToCurrentAccount(email, password, lang = 'TR') {
+export async function refreshFirebaseIdTokenDirect(refreshToken, expectedUid = '') {
+  if (!refreshToken) return null;
+  try {
+    const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(FIREBASE_API_KEY)}`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`
+    });
+    if (!res.ok) return null;
+    const d = await res.json();
+    const uid = String(d?.user_id || '').trim();
+    const idToken = String(d?.id_token || '').trim();
+    const nextRefresh = String(d?.refresh_token || '').trim() || String(refreshToken);
+    const expiresInSec = Math.max(120, Number(d?.expires_in || 3600) || 3600);
+    if (!idToken || !UID_REGEX.test(uid)) return null;
+    if (expectedUid && uid !== expectedUid) return null;
+    return { uid, idToken, refreshToken: nextRefresh, expiresInSec };
+  } catch {
+    return null;
+  }
+}
+
+export function commitVerifiedAuthSession({ uid, idToken, refreshToken = '', expiresInSec = 3600, email = '', emailVerified = true, resetProfileCache = false }) {
+  if (!UID_REGEX.test(uid || '') || !idToken) return;
+  const st = readLocalStore();
+  const prevUid = st.uid || '';
+  const now = clampInt(Date.now(), MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000);
+  const expSec = Math.max(60, (Number(expiresInSec) || 3600) - 90);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const nextRefresh = refreshToken || st.refreshToken || '';
+  if (prevUid !== uid || resetProfileCache) {
+    sessionId = `${uid}_${now}`;
+  }
+  const nextStore = {
+    ...st,
+    uid,
+    idToken,
+    refreshToken: nextRefresh,
+    expiresAtMs: Date.now() + expSec * 1000,
+    authEmail: cleanEmail,
+    emailVerified: Boolean(cleanEmail && emailVerified)
+  };
+  if (prevUid !== uid || resetProfileCache) {
+    nextStore.profileUsername = '';
+    nextStore.profileDisplayName = '';
+    nextStore.profileAvatar = '';
+  }
+  writeLocalStore(nextStore);
+  if (prevUid !== uid || resetProfileCache) {
+    try { window.dispatchEvent(new Event('dolabim-auth-account-changed')); } catch {}
+  }
+}
+
+export async function linkEmailPasswordToCurrentAccount(email, password, lang = 'TR', emailVerified = true) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!isValidAuthEmail(cleanEmail)) {
     throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
@@ -267,7 +516,8 @@ export async function linkEmailPasswordToCurrentAccount(email, password, lang = 
   const nextToken = d.idToken || auth.idToken;
   const st = readLocalStore();
   const nextRefresh = d.refreshToken || st.refreshToken || '';
-  const expSec = Math.max(60, Number(d.expiresIn || 3600) - 90);
+  const expiresInSec = Math.max(120, Number(d.expiresIn || 3600) || 3600);
+  const expSec = Math.max(60, expiresInSec - 90);
   const linkedEmail = String(d.email || cleanEmail).trim().toLowerCase();
   writeLocalStore({
     ...st,
@@ -275,12 +525,13 @@ export async function linkEmailPasswordToCurrentAccount(email, password, lang = 
     idToken: nextToken,
     refreshToken: nextRefresh,
     expiresAtMs: Date.now() + expSec * 1000,
-    authEmail: linkedEmail
+    authEmail: linkedEmail,
+    emailVerified: Boolean(emailVerified)
   });
-  return { uid: nextUid, idToken: nextToken, email: linkedEmail };
+  return { uid: nextUid, idToken: nextToken, refreshToken: nextRefresh, expiresInSec, email: linkedEmail };
 }
 
-export async function signInWithEmailPassword(email, password, lang = 'TR') {
+export async function signInWithEmailPasswordUncommitted(email, password, lang = 'TR') {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!isValidAuthEmail(cleanEmail)) {
     throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
@@ -300,24 +551,16 @@ export async function signInWithEmailPassword(email, password, lang = 'TR') {
   if (!UID_REGEX.test(d.localId || '') || !d.idToken) {
     throw new Error(translateFirebaseAuthError('UNKNOWN', lang));
   }
-  const st = readLocalStore();
-  const now = clampInt(Date.now(), MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000);
-  const expSec = Math.max(60, Number(d.expiresIn || 3600) - 90);
+  const expiresInSec = Math.max(120, Number(d.expiresIn || 3600) || 3600);
   const signedEmail = String(d.email || cleanEmail).trim().toLowerCase();
-  sessionId = `${d.localId}_${now}`;
-  writeLocalStore({
-    ...st,
+  return {
     uid: d.localId,
     idToken: d.idToken,
     refreshToken: d.refreshToken || '',
-    expiresAtMs: Date.now() + expSec * 1000,
-    authEmail: signedEmail,
-    profileUsername: '',
-    profileDisplayName: '',
-    profileAvatar: ''
-  });
-  try { window.dispatchEvent(new Event('dolabim-auth-account-changed')); } catch {}
-  return { uid: d.localId, idToken: d.idToken, email: signedEmail };
+    expiresInSec,
+    expiresAtMs: Date.now() + Math.max(60, expiresInSec - 90) * 1000,
+    email: signedEmail
+  };
 }
 
 export async function sendPasswordResetEmail(email, lang = 'TR') {
@@ -342,6 +585,7 @@ export async function signOutAndResetAuthSession() {
   delete st.refreshToken;
   delete st.expiresAtMs;
   delete st.authEmail;
+  delete st.emailVerified;
   delete st.profileUsername;
   delete st.profileDisplayName;
   delete st.profileAvatar;

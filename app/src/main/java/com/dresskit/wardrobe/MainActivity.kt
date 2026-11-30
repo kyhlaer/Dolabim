@@ -126,6 +126,7 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.dresskit.wardrobe.data.AccountAuthService
 import com.dresskit.wardrobe.data.AiStudioService
 import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AppFeatureKey
@@ -2058,6 +2059,28 @@ private fun SocialAndShareModals(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    AccountAuthService.activeOtpChallenge?.let { activeChallenge ->
+        com.dresskit.wardrobe.ui.screens.OtpVerificationDialog(
+            challenge = activeChallenge,
+            allItems = items,
+            allOutfits = outfits,
+            onCompleted = { result ->
+                val callback = AccountAuthService.consumeActiveOtpSuccessCallback()
+                AccountAuthService.clearActiveOtpChallenge()
+                onProfileUpdated(result.profile)
+                social.pendingRequestsCount = 0
+                social.unreadNotificationsCount = 0
+                social.unreadDmCount = 0
+                SocialProfileService.invalidateProfileHeaderCache()
+                social.accountSessionNonce++
+                callback?.invoke(result.profile)
+            },
+            onCancel = {
+                AccountAuthService.clearActiveOtpChallenge()
+            }
+        )
+    }
+
     social.sharingItemTarget?.let { targetItem ->
         ShareGarmentDialog(
             item = targetItem,
@@ -3547,11 +3570,28 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.286",
+        version = "v1.43.287",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.286",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Trendyol ve popüler mağaza linklerinden çok daha hızlı ve güvenilir fiyat, ürün adı, marka ve kategori/renk çekimi.",
+            "Paylaşılan kısa ürün linkleri (ty.gl, app.hb.biz) ve paylaşım metni içindeki bağlantılar otomatik ayıklanıp çözülür.",
+            "Bot korumalı mağazalarda bile akıllı kısmi doldurma ile ürün linki, adı, markası ve tahmini rengi kaybolmadan forma eklenir.",
+            "Ürün linkinden otomatik güvenli ürün fotoğrafı alma desteği ve geliştirilmiş istek listesi fiyat takibi."
+        ),
+        bulletsEn = listOf(
+            "Faster and more reliable price, title, brand, and category/color extraction from Trendyol and major storefront links.",
+            "Automatic extraction and resolution for shared short links (ty.gl, app.hb.biz) and links embedded in share messages.",
+            "Smart partial auto-fill on bot-protected stores so product link, title, brand, and color hints are preserved even when price is hidden.",
+            "Automatic safe product image fetching from links alongside improved wishlist price tracking."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.285",

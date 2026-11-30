@@ -31,7 +31,7 @@ object AnalyticsService {
 
     private const val FIREBASE_PROJECT_ID = "dolabim-stats"
     private const val FIREBASE_API_KEY = "AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ"
-    private const val APP_VERSION = "1.43.286"
+    private const val APP_VERSION = "1.43.287"
     private const val PREFS_NAME = "dolabim_telemetry"
     private const val KEY_ENABLED = "analytics_enabled"
     private const val KEY_UID = "auth_uid"
@@ -39,6 +39,7 @@ object AnalyticsService {
     private const val KEY_REFRESH_TOKEN = "auth_refresh_token"
     private const val KEY_EXPIRES_AT = "auth_expires_ms"
     private const val KEY_AUTH_EMAIL = "auth_email"
+    private const val KEY_EMAIL_VERIFIED = "auth_email_verified"
     private const val KEY_FIRST_SEEN = "first_seen_ms"
     private const val KEY_LAST_SENT_SEEN = "last_sent_seen_ms"
     private const val KEY_SESSION_COUNT = "session_count"
@@ -159,6 +160,22 @@ object AnalyticsService {
 
     fun isEmailLinked(context: Context): Boolean = getAuthEmail(context).isNotBlank()
 
+    fun isEmailVerified(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return isEmailLinked(context) && prefs.getBoolean(KEY_EMAIL_VERIFIED, false)
+    }
+
+    fun setEmailVerified(context: Context, verified: Boolean) {
+        val app = context.applicationContext
+        appContext = app
+        synchronized(networkLock) {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_EMAIL_VERIFIED, verified)
+                .apply()
+        }
+    }
+
     fun getOrCreateAuthCredentials(context: Context): Pair<String, String>? {
         val app = context.applicationContext
         appContext = app
@@ -181,7 +198,8 @@ object AnalyticsService {
         idToken: String,
         refreshToken: String,
         expiresInSec: Long,
-        email: String
+        email: String,
+        emailVerified: Boolean = false
     ) {
         val app = context.applicationContext
         appContext = app
@@ -198,6 +216,7 @@ object AnalyticsService {
                 .putString(KEY_REFRESH_TOKEN, nextRefresh)
                 .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + (expiresInSec - 90L).coerceAtLeast(60L) * 1000L)
                 .putString(KEY_AUTH_EMAIL, cleanEmail)
+                .putBoolean(KEY_EMAIL_VERIFIED, cleanEmail.isNotBlank() && emailVerified)
             if (prevUid != uid) {
                 editor.putString(KEY_PROF_USER, "")
                 editor.putString(KEY_PROF_DISPLAY, "")
@@ -229,6 +248,7 @@ object AnalyticsService {
                 .remove(KEY_REFRESH_TOKEN)
                 .remove(KEY_EXPIRES_AT)
                 .remove(KEY_AUTH_EMAIL)
+                .remove(KEY_EMAIL_VERIFIED)
                 .remove(KEY_PROF_USER)
                 .remove(KEY_PROF_DISPLAY)
                 .remove(KEY_PROF_AVATAR)
