@@ -2,10 +2,14 @@ package com.dresskit.wardrobe
 
 import com.dresskit.wardrobe.data.AccountAuthService
 import com.dresskit.wardrobe.data.LoginIdentifier
+import com.dresskit.wardrobe.data.OAuthAuthService
+import com.dresskit.wardrobe.data.OAuthCallbackParseResult
+import com.dresskit.wardrobe.data.OAuthProvider
 import com.dresskit.wardrobe.data.OtpPurpose
 import com.dresskit.wardrobe.data.OtpSendResponse
 import com.dresskit.wardrobe.data.PendingLoginSession
 import com.dresskit.wardrobe.data.SignInOtpGateOutcome
+import com.dresskit.wardrobe.data.SocialProfileService
 import com.dresskit.wardrobe.model.AppLanguage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -343,5 +347,272 @@ class AccountAuthUnitTest {
         assertFalse(challenge.otpVerified)
         assertNotNull(challenge.pendingLogin)
         assertEquals("uid_real_9", challenge.pendingLogin!!.uid)
+    }
+
+    // ==================== Profile Message Button & OAuth Unit Tests ====================
+
+    @Test
+    fun shouldShowProfileMessageButton_hidesOnOwnProfileAndBlockedUsers() {
+        // Own profile by UID -> NEVER visible
+        assertFalse(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "uid_me",
+                targetUid = "uid_me"
+            )
+        )
+        // Own profile by username match -> NEVER visible
+        assertFalse(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "",
+                targetUid = "uid_other",
+                viewerUsername = "@Kerem_Style",
+                targetUsername = "kerem_style"
+            )
+        )
+        // Blocked in either direction -> NEVER visible
+        assertFalse(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "uid_me",
+                targetUid = "uid_friend",
+                isBlockedByMe = true
+            )
+        )
+        assertFalse(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "uid_me",
+                targetUid = "uid_friend",
+                hasBlockedMe = true
+            )
+        )
+        // Empty target UID -> NEVER visible
+        assertFalse(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "uid_me",
+                targetUid = ""
+            )
+        )
+        // Another valid unblocked user -> visible
+        assertTrue(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "uid_me",
+                targetUid = "uid_friend",
+                viewerUsername = "my_user",
+                targetUsername = "friend_user"
+            )
+        )
+        // Guest viewer (blank viewerUid) looking at another user -> visible (will route to auth prompt on tap)
+        assertTrue(
+            SocialProfileService.shouldShowProfileMessageButton(
+                viewerUid = "",
+                targetUid = "uid_friend"
+            )
+        )
+    }
+
+    @Test
+    fun mapOAuthError_translatesAllOAuthErrorCodesInTrAndEn() {
+        assertTrue(OAuthAuthService.mapOAuthError("auth/popup-closed-by-user", AppLanguage.TR).contains("kapatıldı"))
+        assertTrue(OAuthAuthService.mapOAuthError("popup-closed-by-user", AppLanguage.EN).contains("closed"))
+
+        assertTrue(OAuthAuthService.mapOAuthError("auth/account-exists-with-different-credential", AppLanguage.TR).contains("başka bir giriş yöntemiyle"))
+        assertTrue(OAuthAuthService.mapOAuthError("account-exists-with-different-credential", AppLanguage.EN).contains("different sign-in method"))
+
+        assertTrue(OAuthAuthService.mapOAuthError("auth/operation-not-allowed", AppLanguage.TR).contains("etkinleştirilmemiş"))
+        assertTrue(OAuthAuthService.mapOAuthError("operation-not-allowed", AppLanguage.EN).contains("not enabled"))
+
+        assertTrue(OAuthAuthService.mapOAuthError("auth/unauthorized-domain", AppLanguage.TR).contains("yetkilendirilmemiş"))
+        assertTrue(OAuthAuthService.mapOAuthError("unauthorized-domain", AppLanguage.EN).contains("not authorized"))
+
+        assertTrue(OAuthAuthService.mapOAuthError("auth/popup-blocked", AppLanguage.TR).contains("engelledi"))
+        assertTrue(OAuthAuthService.mapOAuthError("INVALID_CERT_HASH", AppLanguage.TR).contains("invalid-cert-hash"))
+        assertTrue(OAuthAuthService.mapOAuthError("oauth-email-required", AppLanguage.EN).contains("email"))
+        assertTrue(OAuthAuthService.mapOAuthError("auth/operation-not-supported-in-this-environment", AppLanguage.TR).contains("operation-not-supported-in-this-environment"))
+        assertTrue(OAuthAuthService.mapOAuthError("auth/bad-request", AppLanguage.EN).contains("bad-request"))
+        assertTrue(OAuthAuthService.mapOAuthError("oauth-state-mismatch", AppLanguage.TR).contains("oauth-state-mismatch"))
+        assertTrue(OAuthAuthService.mapOAuthError("missing-callback-link", AppLanguage.EN).contains("missing-callback-link"))
+    }
+
+    @Test
+    fun facebookDirectOAuthUrl_andCallbackParsing_enforceStateAndNoSecret() {
+        val fbDirectUrl = OAuthAuthService.buildFacebookOAuthUrl(state = "state_abc_99")
+        assertTrue(fbDirectUrl.startsWith("https://www.facebook.com/v20.0/dialog/oauth?"))
+        assertTrue(fbDirectUrl.contains("client_id=1080127765035635"))
+        assertTrue(fbDirectUrl.contains("redirect_uri=fb1080127765035635%3A%2F%2Fauthorize"))
+        assertTrue(fbDirectUrl.contains("response_type=token"))
+        assertTrue(fbDirectUrl.contains("state=state_abc_99"))
+        assertFalse(fbDirectUrl.contains("secret", ignoreCase = true))
+
+        // Valid fragment access_token + matching state succeeds
+        val ok = OAuthAuthService.parseFacebookOAuthCallback(
+            expectedState = "state_abc_99",
+            callbackUriString = "fb1080127765035635://authorize#access_token=EAAG_TEST_MEM_ONLY&expires_in=5184000&state=state_abc_99"
+        )
+        assertEquals(OAuthCallbackParseResult.SuccessAccessToken("EAAG_TEST_MEM_ONLY"), ok)
+
+        // State mismatch rejected (CSRF protection)
+        val badState = OAuthAuthService.parseFacebookOAuthCallback(
+            expectedState = "state_abc_99",
+            callbackUriString = "fb1080127765035635://authorize#access_token=EAAG_TEST&state=wrong_state"
+        )
+        assertEquals(OAuthCallbackParseResult.Error("oauth-state-mismatch"), badState)
+
+        // User cancel / access_denied maps cleanly to Error -> popup-closed-by-user
+        val denied = OAuthAuthService.parseFacebookOAuthCallback(
+            expectedState = "state_abc_99",
+            callbackUriString = "fb1080127765035635://authorize/?error=access_denied&error_reason=user_denied&state=state_abc_99"
+        )
+        assertTrue(denied is OAuthCallbackParseResult.Error)
+        assertEquals("popup-closed-by-user", OAuthAuthService.normalizeOAuthErrorCode((denied as OAuthCallbackParseResult.Error).errorCode))
+
+        // Percent-encoded genericidp callback link decodes cleanly
+        val encodedLink = "https%3A%2F%2Fdolabim-stats.firebaseapp.com%2F__%2Fauth%2Fhandler%3Fcode%3Dok_123"
+        val decodedCb = OAuthAuthService.parseGenericIdpCallback(
+            expectedEventId = "evt_enc",
+            incomingEventId = "evt_enc",
+            link = encodedLink,
+            firebaseErrorJson = null
+        )
+        assertEquals(
+            OAuthCallbackParseResult.Success("https://dolabim-stats.firebaseapp.com/__/auth/handler?code=ok_123"),
+            decodedCb
+        )
+    }
+
+    @Test
+    fun buildOAuthUsernameBase_producesFirestoreValidSlugs() {
+        assertEquals("kerem_style", OAuthAuthService.buildOAuthUsernameBase("@Kerem_Style", "Ali Veli", "ali@example.com"))
+        assertEquals("caglar_ozdemir", OAuthAuthService.buildOAuthUsernameBase("", "Çağlar Özdemir", "caglar@example.com"))
+        assertEquals("modastil", OAuthAuthService.buildOAuthUsernameBase("", "", "ModaStil@gmail.com"))
+        assertEquals("dolabim_user", OAuthAuthService.buildOAuthUsernameBase("", "!!", ""))
+        assertTrue(SocialProfileService.isValidUsername(OAuthAuthService.buildOAuthUsernameBase("", "Şule Çelik", "sule@test.com")))
+    }
+
+    @Test
+    fun buildFirebaseHandlerUrl_andGenericIdpCallbackParsing_enforceSecurity() {
+        val googleUrl = OAuthAuthService.buildFirebaseHandlerUrl(
+            apiKey = "TEST_PUBLIC_KEY",
+            packageName = "com.dresskit.wardrobe",
+            sha1CertHex = "6E:68:E6:18:A6:C0:1A:1D:A1:A3:4D:C9:DD:F0:06:8D:B0:79:B3:CF",
+            provider = OAuthProvider.GOOGLE,
+            eventId = "evt_1234",
+            sessionId = "sess_5678"
+        )
+        assertTrue(googleUrl.startsWith("https://dolabim-stats.firebaseapp.com/__/auth/handler?"))
+        assertTrue(googleUrl.contains("providerId=google.com"))
+        assertTrue(googleUrl.contains("apn=com.dresskit.wardrobe"))
+        assertTrue(googleUrl.contains("sha1Cert=6e68e618a6c01a1da1a34dc9ddf0068db079b3cf"))
+        assertFalse(googleUrl.contains("secret", ignoreCase = true))
+
+        val fbUrl = OAuthAuthService.buildFirebaseHandlerUrl(
+            apiKey = "TEST_PUBLIC_KEY",
+            packageName = "com.dresskit.wardrobe",
+            sha1CertHex = "",
+            provider = OAuthProvider.FACEBOOK,
+            eventId = "evt_fb",
+            sessionId = "sess_fb"
+        )
+        assertTrue(fbUrl.contains("providerId=facebook.com"))
+        assertFalse(fbUrl.contains("secret", ignoreCase = true))
+
+        // Event ID mismatch must be ignored (CSRF defense)
+        val ignored = OAuthAuthService.parseGenericIdpCallback(
+            expectedEventId = "evt_expected",
+            incomingEventId = "evt_other",
+            link = "https://dolabim-stats.firebaseapp.com/__/auth/handler?code=abc",
+            firebaseErrorJson = null
+        )
+        assertEquals(OAuthCallbackParseResult.Ignored, ignored)
+
+        // Untrusted host in callback link must be rejected
+        val badHost = OAuthAuthService.parseGenericIdpCallback(
+            expectedEventId = "evt_expected",
+            incomingEventId = "evt_expected",
+            link = "https://evil.example.com/__/auth/handler?code=abc",
+            firebaseErrorJson = null
+        )
+        assertEquals(OAuthCallbackParseResult.Error("unauthorized-domain"), badHost)
+
+        // Firebase error JSON maps to Error
+        val errCb = OAuthAuthService.parseGenericIdpCallback(
+            expectedEventId = "evt_expected",
+            incomingEventId = "evt_expected",
+            link = null,
+            firebaseErrorJson = """{"code":"auth/popup-closed-by-user","message":"Cancelled"}"""
+        )
+        assertEquals(OAuthCallbackParseResult.Error("auth/popup-closed-by-user"), errCb)
+
+        // Valid callback link succeeds
+        val okCb = OAuthAuthService.parseGenericIdpCallback(
+            expectedEventId = "evt_expected",
+            incomingEventId = "evt_expected",
+            link = "https://dolabim-stats.firebaseapp.com/__/auth/handler?code=ok_code&state=ok_state",
+            firebaseErrorJson = null
+        )
+        assertTrue(okCb is OAuthCallbackParseResult.Success)
+    }
+
+    @Test
+    fun parseSignInWithIdpResponse_handlesNeedConfirmationAndUncommittedOAuthOtpGate() = runBlocking {
+        // 1) Existing email with different credential -> needConfirmation=true must fail cleanly without overwriting
+        val conflictRes = OAuthAuthService.parseSignInWithIdpResponse(
+            httpStatus = 200,
+            responseBody = """{"needConfirmation":true,"email":"user@example.com","verifiedProvider":["password"]}""",
+            provider = OAuthProvider.FACEBOOK,
+            lang = AppLanguage.TR
+        )
+        assertTrue(conflictRes.isFailure)
+        assertTrue(conflictRes.exceptionOrNull()!!.message!!.contains("başka bir giriş yöntemiyle"))
+
+        // 2) Missing email -> fails with oauth-email-required
+        val noEmailRes = OAuthAuthService.parseSignInWithIdpResponse(
+            httpStatus = 200,
+            responseBody = """{"localId":"uid_fb_1","idToken":"tok_1","refreshToken":"ref_1","expiresIn":"3600"}""",
+            provider = OAuthProvider.FACEBOOK,
+            lang = AppLanguage.EN
+        )
+        assertTrue(noEmailRes.isFailure)
+        assertTrue(noEmailRes.exceptionOrNull()!!.message!!.contains("email"))
+
+        // 3) Valid Google OAuth sign-in returns uncommitted PendingLoginSession and MUST pass 6-digit OTP gate
+        val okRes = OAuthAuthService.parseSignInWithIdpResponse(
+            httpStatus = 200,
+            responseBody = """{"localId":"uid_g_42","email":"TestUser@Gmail.com","displayName":"Test User","idToken":"tok_mem_g","refreshToken":"ref_mem_g","expiresIn":"3600","isNewUser":true}""",
+            provider = OAuthProvider.GOOGLE,
+            preferredUsername = "test_user",
+            lang = AppLanguage.TR
+        )
+        assertTrue(okRes.isSuccess)
+        val pendingSession = okRes.getOrThrow()
+        assertEquals("uid_g_42", pendingSession.uid)
+        assertEquals("testuser@gmail.com", pendingSession.email)
+        assertEquals("google", pendingSession.oauthProvider)
+        assertTrue(pendingSession.isNewOAuthUser)
+
+        // OAuth session MUST NOT activate when OTP is not verified
+        var persisted = 0
+        val blocked = AccountAuthService.evaluateOtpLoginCompletion(pendingSession, otpVerified = false) { persisted++ }
+        assertFalse(blocked)
+        assertEquals(0, persisted)
+
+        // OAuth OTP gate triggers /otp/send with email and holds unverified challenge
+        var sentEmail = ""
+        val gateOutcome = AccountAuthService.executeSignInOtpGate(
+            lang = AppLanguage.TR,
+            signInProvider = { Result.success(pendingSession) },
+            otpSendProvider = { targetEmail, _, _ ->
+                sentEmail = targetEmail
+                OtpSendResponse(ok = true, challengeId = "chg_oauth_99", expiresInSec = 600, cooldownSec = 60)
+            }
+        )
+        assertEquals("testuser@gmail.com", sentEmail)
+        assertTrue(gateOutcome is SignInOtpGateOutcome.OtpRequired)
+        val challenge = (gateOutcome as SignInOtpGateOutcome.OtpRequired).challenge
+        assertFalse(challenge.otpVerified)
+        assertEquals("google", challenge.pendingLogin!!.oauthProvider)
+
+        // Only after OTP verification succeeds may session persist
+        val allowed = AccountAuthService.evaluateOtpLoginCompletion(pendingSession, otpVerified = true) { persisted++ }
+        assertTrue(allowed)
+        assertEquals(1, persisted)
     }
 }

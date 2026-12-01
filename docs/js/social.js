@@ -45,6 +45,11 @@ import {
   migrateMyPostsForPrivacy,
   sendNotificationBestEffort
 } from './social-feed.js';
+import {
+  buildOAuthUsernameBase,
+  signInWithOAuthProviderUncommitted,
+  translateOAuthError
+} from './oauth-auth.js';
 
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -120,6 +125,25 @@ export function isValidUsername(raw) {
   const norm = normalizeUsername(raw);
   if (!USERNAME_REGEX.test(norm)) return false;
   if (norm.includes('..')) return false;
+  return true;
+}
+
+export function shouldShowProfileMessageButton({
+  viewerUid = '',
+  targetUid = '',
+  isBlockedByMe = false,
+  hasBlockedMe = false,
+  viewerUsername = '',
+  targetUsername = ''
+} = {}) {
+  const cleanTarget = String(targetUid || '').trim();
+  const cleanViewer = String(viewerUid || '').trim();
+  if (!cleanTarget) return false;
+  if (cleanViewer && cleanViewer === cleanTarget) return false;
+  const normViewerUser = normalizeUsername(viewerUsername);
+  const normTargetUser = normalizeUsername(targetUsername);
+  if (normViewerUser && normViewerUser === normTargetUser) return false;
+  if (isBlockedByMe || hasBlockedMe) return false;
   return true;
 }
 
@@ -2019,13 +2043,114 @@ export async function startSignInWithOtp({ identifier, password, lang = 'TR' }) 
       idToken: auth.idToken,
       refreshToken: auth.refreshToken || '',
       expiresInSec: auth.expiresInSec || 3600,
-      expiresAtMs: auth.expiresAtMs || (now + 3500_000)
+      expiresAtMs: auth.expiresAtMs || (now + 3500_000),
+      oauthProvider: '',
+      oauthDisplayName: '',
+      oauthPreferredUsername: '',
+      isNewOAuthUser: false
     },
     otpVerified: false
   };
   setActiveOtpChallenge(challenge);
   setActiveOtpCodeInput('');
   return challenge;
+}
+
+export async function startOAuthOtpFromSession({
+  session,
+  preferredUsername = '',
+  profileDraft = null,
+  lang = 'TR'
+}) {
+  if (!session || !UID_REGEX.test(session.uid || '') || !session.idToken) {
+    throw new Error(translateOAuthError('unknown', lang));
+  }
+  const cleanEmail = String(session.email || '').trim().toLowerCase();
+  if (!isValidAuthEmail(cleanEmail)) {
+    throw new Error(translateOAuthError('oauth-email-required', lang));
+  }
+  // Mandatory 6-digit OTP gate: session tokens remain strictly in memory until /otp/verify succeeds.
+  const sendResp = await sendOtpCode({ email: cleanEmail, purpose: 'login', lang });
+  if (!sendResp.ok || !sendResp.challengeId) {
+    throw new Error(translateOtpError(sendResp.error, { retryAfterSec: sendResp.retryAfterSec, lang }));
+  }
+  const now = Date.now();
+  const challenge = {
+    purpose: 'login',
+    email: cleanEmail,
+    challengeId: sendResp.challengeId,
+    expiresAtMs: now + sendResp.expiresInSec * 1000,
+    cooldownUntilMs: now + sendResp.cooldownSec * 1000,
+    attemptsLeft: null,
+    lastError: '',
+    lastInfo: '',
+    username: normalizeUsername(preferredUsername || ''),
+    displayName: String(session.displayName || '').trim().slice(0, 50),
+    profileDraft: profileDraft || null,
+    pendingPassword: '',
+    pendingLogin: {
+      uid: session.uid,
+      email: cleanEmail,
+      idToken: session.idToken,
+      refreshToken: session.refreshToken || '',
+      expiresInSec: session.expiresInSec || 3600,
+      expiresAtMs: session.expiresAtMs || (now + 3500_000),
+      oauthProvider: session.provider === 'facebook' ? 'facebook' : 'google',
+      oauthDisplayName: String(session.displayName || '').trim().slice(0, 50),
+      oauthPreferredUsername: normalizeUsername(preferredUsername || ''),
+      isNewOAuthUser: Boolean(session.isNewUser)
+    },
+    otpVerified: false
+  };
+  setActiveOtpChallenge(challenge);
+  setActiveOtpCodeInput('');
+  return challenge;
+}
+
+export async function startOAuthSignInWithOtp({
+  provider = 'google',
+  preferredUsername = '',
+  profileDraft = null,
+  lang = 'TR',
+  oauthRunner = null
+}) {
+  const cleanProvider = provider === 'facebook' ? 'facebook' : 'google';
+  const runner = typeof oauthRunner === 'function' ? oauthRunner : signInWithOAuthProviderUncommitted;
+  const session = await runner(cleanProvider, { lang, preferredUsername });
+  if (session?.redirected) {
+    return { status: 'redirected' };
+  }
+  const challenge = await startOAuthOtpFromSession({
+    session: { ...session, provider: cleanProvider },
+    preferredUsername,
+    profileDraft,
+    lang
+  });
+  return { status: 'otp_required', challenge };
+}
+
+async function claimUniqueOAuthUsernameWeb({ uid, idToken, preferredUsername = '', displayName = '', email = '' }) {
+  const base = buildOAuthUsernameBase(preferredUsername, displayName, email);
+  const candidates = [base];
+  for (let i = 2; i <= 6; i++) {
+    const suffix = `_${i}`;
+    candidates.push(`${base.slice(0, Math.max(3, 24 - suffix.length))}${suffix}`);
+  }
+  for (let i = 0; i < 4; i++) {
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    const suffix = `_${rand}`;
+    candidates.push(`${base.slice(0, Math.max(3, 24 - suffix.length))}${suffix}`);
+  }
+  for (const cand of candidates) {
+    const norm = normalizeUsername(cand);
+    if (!isValidUsername(norm)) continue;
+    const check = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, idToken).catch(() => null);
+    if (check && (check.status === 404 || (check.ok && fsStr(check.data?.fields, 'uid') === uid))) {
+      return norm;
+    }
+  }
+  const fallbackSuffix = `_${String(Date.now()).slice(-6)}`;
+  return normalizeUsername(`${base.slice(0, Math.max(3, 24 - fallbackSuffix.length))}${fallbackSuffix}`);
 }
 
 export async function resendOtpForChallenge(challenge, lang = 'TR') {
@@ -2187,11 +2312,55 @@ export async function verifyAndCompleteOtpChallenge({
       emailVerified: true,
       resetProfileCache: true
     });
-    const hydrated = await hydrateLocalProfileFromCloud(session.uid, session.idToken);
-    trackFeature('account_sign_in');
+    let finalProfile = await hydrateLocalProfileFromCloud(session.uid, session.idToken);
+    if (session.oauthProvider && !isValidUsername(finalProfile?.username || '')) {
+      const uniqueUsername = await claimUniqueOAuthUsernameWeb({
+        uid: session.uid,
+        idToken: session.idToken,
+        preferredUsername: session.oauthPreferredUsername || challenge.username || '',
+        displayName: session.oauthDisplayName || challenge.displayName || '',
+        email: session.email
+      });
+      const baseDraft = challenge.profileDraft ? { ...finalProfile, ...challenge.profileDraft } : finalProfile;
+      const cleanDisplay = (baseDraft?.displayName || '').trim() ||
+        (session.oauthDisplayName || '').trim() ||
+        uniqueUsername;
+      finalProfile = await saveAndSyncProfile(
+        {
+          ...baseDraft,
+          username: uniqueUsername,
+          displayName: cleanDisplay
+        },
+        items,
+        outfits,
+        photoMap,
+        lang,
+        { loginEmail: session.email }
+      );
+    } else if (session.oauthProvider && isValidUsername(finalProfile?.username || '')) {
+      const existingNorm = normalizeUsername(finalProfile.username);
+      const existingUserDoc = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(existingNorm)}`, session.idToken).catch(() => null);
+      if (existingUserDoc?.ok && fsStr(existingUserDoc.data?.fields, 'uid') === session.uid) {
+        const curLoginEmail = fsStr(existingUserDoc.data?.fields, 'loginEmail').trim().toLowerCase();
+        if (!isValidAuthEmail(curLoginEmail) && isValidAuthEmail(session.email)) {
+          await patchUsernameLoginEmailWeb({
+            uid: session.uid,
+            cleanUser: existingNorm,
+            idToken: session.idToken,
+            loginEmail: session.email,
+            lang
+          }).catch(() => {});
+        }
+      }
+    }
+    if (session.oauthProvider) {
+      trackFeature('account_oauth_sign_in', session.oauthProvider);
+    } else {
+      trackFeature('account_sign_in');
+    }
     trackFeature('account_otp_verified', 'login');
     clearActiveOtpChallenge();
-    return { status: 'completed', purpose: 'login', profile: hydrated, email: session.email };
+    return { status: 'completed', purpose: 'login', profile: finalProfile, email: session.email };
   } catch (err) {
     return {
       status: 'failed',

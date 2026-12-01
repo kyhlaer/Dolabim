@@ -248,12 +248,31 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLinkFlow = MutableStateFlow<String?>(null)
     private val pendingOpenActivityHeartFlow = MutableStateFlow(false)
     private val pendingOpenDmUidFlow = MutableStateFlow<String?>(null)
+    private var pendingOAuthResumeCheck: Runnable? = null
+
+    private fun cancelPendingOAuthResumeCheck() {
+        pendingOAuthResumeCheck?.let { window.decorView.removeCallbacks(it) }
+        pendingOAuthResumeCheck = null
+    }
 
     override fun onStart() {
         super.onStart()
         AnalyticsService.onAppForeground(applicationContext)
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             runCatching { DirectMessageService.setMyOnlinePresence(applicationContext, true) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        cancelPendingOAuthResumeCheck()
+        if (com.dresskit.wardrobe.data.OAuthAuthService.hasPendingOAuthFlow()) {
+            val check = Runnable {
+                pendingOAuthResumeCheck = null
+                com.dresskit.wardrobe.data.OAuthAuthService.notifyActivityResumedWithoutCallback()
+            }
+            pendingOAuthResumeCheck = check
+            window.decorView.postDelayed(check, 1000L)
         }
     }
 
@@ -265,9 +284,19 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        cancelPendingOAuthResumeCheck()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (com.dresskit.wardrobe.data.OAuthAuthService.isOAuthCallbackIntent(intent)) {
+            cancelPendingOAuthResumeCheck()
+            com.dresskit.wardrobe.data.OAuthAuthService.handleIncomingCallbackIntent(applicationContext, intent)
+            return
+        }
         intent.dataString?.let { pendingDeepLinkFlow.value = it }
         if (intent.getBooleanExtra(SocialNotificationService.EXTRA_OPEN_ACTIVITY_HEART, false)) {
             pendingOpenActivityHeartFlow.value = true
@@ -281,7 +310,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.decorView.filterTouchesWhenObscured = true
-        intent?.dataString?.let { pendingDeepLinkFlow.value = it }
+        if (com.dresskit.wardrobe.data.OAuthAuthService.isOAuthCallbackIntent(intent)) {
+            com.dresskit.wardrobe.data.OAuthAuthService.handleIncomingCallbackIntent(applicationContext, intent)
+        } else {
+            intent?.dataString?.let { pendingDeepLinkFlow.value = it }
+        }
         if (intent?.getBooleanExtra(SocialNotificationService.EXTRA_OPEN_ACTIVITY_HEART, false) == true) {
             pendingOpenActivityHeartFlow.value = true
         }
@@ -2158,6 +2191,10 @@ private fun SocialAndShareModals(
             onSelectUser = { nextId, nextIsUser ->
                 social.activeOtherProfile = nextId to nextIsUser
             },
+            onOpenDmChat = { partnerUid ->
+                social.activeOtherProfile = null
+                onChangeActiveDmPartnerUid(partnerUid)
+            },
             onDismiss = { social.activeOtherProfile = null }
         )
     }
@@ -3570,11 +3607,28 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.287",
+        version = "v1.43.288",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.287",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "6 haneli e-posta doğrulama kodu güvenliği: yeni hesap oluşturma, mevcut hesaba e-posta/şifre ekleme ve her girişte tek kullanımlık kod koruması.",
+            "Canlı 60 saniyelik yeniden gönderim sayacı, kalan deneme uyarısı ve Gmail'e geçip dönünce doğrulama ekranını koruyan akış.",
+            "İstek Listesi kartındaki Mağazada Aç ve Fiyat Kontrol butonları dar mobil ekranlarda tek satırda tam okunacak şekilde yenilendi.",
+            "Hesabına E-posta & Şifre Ekle penceresindeki Kaydet butonu kırpılma olmadan temiz görünür."
+        ),
+        bulletsEn = listOf(
+            "6-digit email verification code security: one-time code protection for new sign-ups, adding email/password, and every sign-in.",
+            "Live 60-second resend countdown, remaining attempts hint, and background protection when switching to your mail app.",
+            "Refined Open Store and Check Price buttons on Wishlist cards so full labels stay crisp on narrow mobile screens.",
+            "Cleaner Save button layout in the Add Email & Password dialog with zero text clipping."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.286",

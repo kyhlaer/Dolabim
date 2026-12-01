@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.Close
@@ -2524,6 +2525,7 @@ fun OtherProfileDialog(
     allOutfits: List<Outfit> = emptyList(),
     onProfileUpdated: (LocalProfileConfig) -> Unit = {},
     onSelectUser: (String, Boolean) -> Unit,
+    onOpenDmChat: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2544,8 +2546,9 @@ fun OtherProfileDialog(
     var followListModal by remember { mutableStateOf<Pair<String, List<PublicProfileHeader>>?>(null) }
     var zoomAvatarTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
+    var pendingDmTargetUid by remember { mutableStateOf<String?>(null) }
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
-    val myUid = remember { AnalyticsService.getCurrentUid(context) }
+    val myUid = remember(currentProfile, bundle) { AnalyticsService.getCurrentUid(context) }
 
     suspend fun reload() {
         loading = true
@@ -2620,8 +2623,21 @@ fun OtherProfileDialog(
             onSaved = { saved ->
                 currentProfile = saved
                 onProfileUpdated(saved)
+                val targetDm = pendingDmTargetUid
+                pendingDmTargetUid = null
+                if (!targetDm.isNullOrBlank()) {
+                    val activeUid = AnalyticsService.getCurrentUid(context)
+                    if (activeUid != targetDm) {
+                        onOpenDmChat(targetDm)
+                    } else {
+                        scope.launch { reload() }
+                    }
+                }
             },
-            onDismiss = { usernameGateReason = null }
+            onDismiss = {
+                usernameGateReason = null
+                pendingDmTargetUid = null
+            }
         )
     }
 
@@ -2881,7 +2897,19 @@ fun OtherProfileDialog(
                                         }
                                     }
 
-                                    if (h.uid != myUid) {
+                                    val showMessageBtn = SocialProfileService.shouldShowProfileMessageButton(
+                                        viewerUid = myUid,
+                                        targetUid = h.uid,
+                                        isBlockedByMe = b.isBlockedByMe,
+                                        hasBlockedMe = b.hasBlockedMe,
+                                        viewerUsername = currentProfile.username,
+                                        targetUsername = h.username
+                                    )
+                                    val isMeProfile = (myUid.isNotBlank() && h.uid == myUid) ||
+                                        (SocialProfileService.normalizeUsername(currentProfile.username).isNotBlank() &&
+                                            SocialProfileService.normalizeUsername(currentProfile.username) == SocialProfileService.normalizeUsername(h.username))
+
+                                    if (!isMeProfile) {
                                         if (b.isBlockedByMe) {
                                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 OutlinedButton(
@@ -2932,60 +2960,109 @@ fun OtherProfileDialog(
                                             }
                                         } else if (!b.hasBlockedMe) {
                                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Button(
-                                                    onClick = {
-                                                        if (followBusy) return@Button
-                                                        if (b.followStatus == null && !SocialProfileService.isValidUsername(currentProfile.username)) {
-                                                            usernameGateReason = localizedText(lang, "Takip etmek veya istek göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before following users.")
-                                                            return@Button
-                                                        }
-                                                        scope.launch {
-                                                            followBusy = true
-                                                            val res = if (b.followStatus != null) {
-                                                                SocialProfileService.unfollowOrCancel(context, myUid, h.uid)
-                                                            } else {
-                                                                SocialProfileService.followUser(context, h)
-                                                            }
-                                                            res.onFailure { err ->
-                                                                if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
-                                                                    usernameGateReason = localizedText(lang, "Takip etmek veya istek göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before following users.")
-                                                                } else {
-                                                                    Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                            }
-                                                            followBusy = false
-                                                            reload()
-                                                        }
-                                                    },
-                                                    enabled = !followBusy,
-                                                    modifier = Modifier.fillMaxWidth().height(42.dp),
-                                                    shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
-                                                    border = if (b.followStatus != null) BorderStroke(1.dp, DressKitStyle.borderColor()) else null,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = if (b.followStatus == null) DressKitStyle.buttonBg() else DressKitStyle.cardSurface(),
-                                                        contentColor = if (b.followStatus == null) DressKitStyle.buttonFg() else primaryInk
-                                                    )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = if (b.followStatus == "accepted") Icons.Outlined.Check else Icons.Outlined.PersonAdd,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(
-                                                        text = when (b.followStatus) {
-                                                            "accepted" -> localizedText(lang, "Takip Ediliyor (Bırak)", "Following (Unfollow)")
-                                                            "pending" -> localizedText(lang, "İstek Gönderildi (İptal)", "Requested (Cancel)")
-                                                            else -> if (h.isPrivate) localizedText(lang, "Takip İsteği Gönder", "Request Follow") else localizedText(lang, "Takip Et", "Follow")
+                                                    Button(
+                                                        onClick = {
+                                                            if (followBusy) return@Button
+                                                            if (b.followStatus == null && !SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                                usernameGateReason = localizedText(lang, "Takip etmek veya istek göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before following users.")
+                                                                return@Button
+                                                            }
+                                                            scope.launch {
+                                                                followBusy = true
+                                                                val res = if (b.followStatus != null) {
+                                                                    SocialProfileService.unfollowOrCancel(context, myUid, h.uid)
+                                                                } else {
+                                                                    SocialProfileService.followUser(context, h)
+                                                                }
+                                                                res.onFailure { err ->
+                                                                    if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                                                                        usernameGateReason = localizedText(lang, "Takip etmek veya istek göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before following users.")
+                                                                    } else {
+                                                                        Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                                followBusy = false
+                                                                reload()
+                                                            }
                                                         },
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                        enabled = !followBusy,
+                                                        modifier = Modifier.weight(1f).height(42.dp),
+                                                        shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                                                        border = if (b.followStatus != null) BorderStroke(1.dp, DressKitStyle.borderColor()) else null,
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = if (b.followStatus == null) DressKitStyle.buttonBg() else DressKitStyle.cardSurface(),
+                                                            contentColor = if (b.followStatus == null) DressKitStyle.buttonFg() else primaryInk
+                                                        )
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (b.followStatus == "accepted") Icons.Outlined.Check else Icons.Outlined.PersonAdd,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Text(
+                                                            text = when (b.followStatus) {
+                                                                "accepted" -> localizedText(lang, "Takiptesin", "Following")
+                                                                "pending" -> localizedText(lang, "İstek Gönderildi", "Requested")
+                                                                else -> if (h.isPrivate) localizedText(lang, "Takip İsteği", "Request") else localizedText(lang, "Takip Et", "Follow")
+                                                            },
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (showMessageBtn) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                                    pendingDmTargetUid = h.uid
+                                                                    usernameGateReason = localizedText(
+                                                                        lang,
+                                                                        "Mesaj göndermek için önce kullanıcı adı oluşturmalısın.",
+                                                                        "Create a username before sending messages."
+                                                                    )
+                                                                    return@OutlinedButton
+                                                                }
+                                                                onOpenDmChat(h.uid)
+                                                            },
+                                                            modifier = Modifier.weight(1f).height(42.dp),
+                                                            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                                containerColor = DressKitStyle.accentSoft(),
+                                                                contentColor = DressKitStyle.accentColor()
+                                                            ),
+                                                            border = BorderStroke(1.dp, DressKitStyle.accentColor().copy(alpha = 0.45f)),
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.ChatBubbleOutline,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(15.dp),
+                                                                tint = DressKitStyle.accentColor()
+                                                            )
+                                                            Spacer(modifier = Modifier.width(5.dp))
+                                                            Text(
+                                                                text = localizedText(lang, "Mesaj Gönder", "Message"),
+                                                                color = DressKitStyle.accentColor(),
+                                                                fontSize = 12.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
                                                     OutlinedButton(
                                                         onClick = shareThisProfile,
@@ -3000,7 +3077,7 @@ fun OtherProfileDialog(
                                                     ) {
                                                         Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(15.dp), tint = primaryInk)
                                                         Spacer(modifier = Modifier.width(5.dp))
-                                                        Text(localizedText(lang, "Profili Paylaş", "Share Profile"), color = primaryInk, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text(localizedText(lang, "Profili Paylaş", "Share Profile"), color = primaryInk, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     }
                                                     OutlinedButton(
                                                         onClick = { showBlockConfirm = true },
@@ -3016,7 +3093,7 @@ fun OtherProfileDialog(
                                                     ) {
                                                         Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(15.dp), tint = dangerInk)
                                                         Spacer(modifier = Modifier.width(5.dp))
-                                                        Text(localizedText(lang, "Engelle", "Block"), color = dangerInk, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text(localizedText(lang, "Engelle", "Block"), color = dangerInk, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     }
                                                 }
                                             }

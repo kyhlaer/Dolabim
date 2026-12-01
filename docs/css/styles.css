@@ -3274,10 +3274,11 @@ input[type="range"] {
 }
 
 .profile-modal-panel .pp-actions-row-2 {
-  gap: 10px;
+  gap: 8px;
 }
 
 .profile-modal-panel #ppFollowActionBtn,
+.profile-modal-panel #ppMessageBtn,
 .profile-modal-panel #ppShareProfileBtn,
 .profile-modal-panel #ppBlockBtn,
 .profile-modal-panel #ppUnblockBtn,
@@ -3285,9 +3286,23 @@ input[type="range"] {
 .profile-modal-panel #phShareProfileBtn {
   min-height: 42px;
   height: 42px;
-  padding: 0 12px;
-  font-size: 13px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 12.5px;
   border-radius: var(--btn-radius);
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.profile-modal-panel #ppFollowActionBtn svg,
+.profile-modal-panel #ppMessageBtn svg,
+.profile-modal-panel #ppShareProfileBtn svg,
+.profile-modal-panel #ppBlockBtn svg {
+  flex-shrink: 0;
+}
+
+.profile-modal-panel #ppMessageBtn {
+  margin: 0;
 }
 
 .avatar-clickable-zoom {
@@ -4379,5 +4394,83 @@ body[data-theme="STREET"] .winter-orn-antler { stroke: #D2A97E; }
   justify-content: center;
 }
 .auth-btn-row-nowrap > button svg {
+  flex-shrink: 0;
+}
+
+.auth-oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  margin: 2px 0;
+}
+.auth-oauth-divider::before,
+.auth-oauth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.auth-oauth-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.auth-oauth-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--btn-radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.auth-oauth-btn:hover:not(:disabled) {
+  background: var(--secondary);
+  border-color: var(--accent);
+}
+.auth-oauth-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+.auth-oauth-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.auth-oauth-btn svg {
+  flex-shrink: 0;
+}
+.auth-oauth-btn.facebook {
+  background: #1877F2;
+  border-color: #1877F2;
+  color: #FFFFFF;
+}
+.auth-oauth-btn.facebook:hover:not(:disabled) {
+  background: #166FE5;
+  border-color: #166FE5;
+}
+.auth-oauth-btn.facebook .oauth-fb-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #FFFFFF;
   flex-shrink: 0;
 }

@@ -110,17 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "6 haneli e-posta doğrulama kodu güvenliği: yeni hesap oluşturma, mevcut hesaba e-posta/şifre ekleme ve her girişte tek kullanımlık kod koruması.",
-        "Canlı 60 saniyelik yeniden gönderim sayacı, kalan deneme uyarısı ve Gmail'e geçip dönünce doğrulama ekranını koruyan akış.",
-        "İstek Listesi kartındaki Mağazada Aç ve Fiyat Kontrol butonları dar mobil ekranlarda tek satırda tam okunacak şekilde yenilendi.",
-        "Hesabına E-posta & Şifre Ekle penceresindeki Kaydet butonu kırpılma olmadan temiz görünür."
+        "Google ve Facebook ile tek dokunuşla giriş: hesap oluşturma ve giriş ekranlarına Google ve Facebook seçenekleri eklendi; her giriş 6 haneli e-posta doğrulama koduyla korunur.",
+        "Profilde Mesaj Gönder butonu: başka kullanıcıların profilinde Takip Et butonunun yanındaki Mesaj Gönder tuşuyla tek dokunuşta sohbete geçebilirsin.",
+        "Android ve Web 1:1 görünüm ve oturum eşitliği: buton stilleri, tema renkleri ve net hata bildirimleri tüm platformlarda birebir eşitlendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "6-digit email verification code security: one-time code protection for new sign-ups, adding email/password, and every sign-in.",
-        "Live 60-second resend countdown, remaining attempts hint, and background protection when switching to your mail app.",
-        "Refined Open Store and Check Price buttons on Wishlist cards so full labels stay crisp on narrow mobile screens.",
-        "Cleaner Save button layout in the Add Email & Password dialog with zero text clipping."
+        "One-tap sign-in with Google & Facebook: added Google and Facebook options to sign-up and sign-in screens, backed by the mandatory 6-digit email verification code.",
+        "Direct Message button on profiles: jump straight into a chat from another user's profile with the new Message button next to Follow.",
+        "1:1 Android & Web visual and auth parity: matched button styling, theme colors, and clear error feedback across all platforms."
     )
 
     /**

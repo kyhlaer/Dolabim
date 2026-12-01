@@ -71,7 +71,11 @@ data class PendingLoginSession(
     val idToken: String,
     val refreshToken: String,
     val expiresInSec: Long,
-    val expiresAtMs: Long = System.currentTimeMillis() + (expiresInSec - 90L).coerceAtLeast(60L) * 1000L
+    val expiresAtMs: Long = System.currentTimeMillis() + (expiresInSec - 90L).coerceAtLeast(60L) * 1000L,
+    val oauthProvider: String = "",
+    val oauthDisplayName: String = "",
+    val oauthPreferredUsername: String = "",
+    val isNewOAuthUser: Boolean = false
 )
 
 data class PendingOtpChallenge(
@@ -1046,6 +1050,82 @@ object AccountAuthService {
         )
     }
 
+    /**
+     * Mandatory 6-digit OTP gate for Google & Facebook OAuth sign-ins:
+     * Holds the OAuth PendingLoginSession strictly in memory (`otpVerified = false`) and sends
+     * the 6-digit email verification code via `dolabim-otp`. Session is NEVER persisted if cancelled.
+     */
+    suspend fun startOAuthOtpChallenge(
+        pendingSession: PendingLoginSession,
+        profileDraft: LocalProfileConfig? = null,
+        lang: AppLanguage = AppLanguage.TR
+    ): Result<PendingOtpChallenge> = withContext(Dispatchers.IO) {
+        runCatching {
+            val outcome = executeSignInOtpGate(
+                lang = lang,
+                signInProvider = { Result.success(pendingSession) },
+                otpSendProvider = { targetEmail, purpose, language ->
+                    sendOtpCode(targetEmail, purpose, language)
+                }
+            )
+            when (outcome) {
+                is SignInOtpGateOutcome.OtpRequired -> outcome.challenge.copy(
+                    username = SocialProfileService.normalizeUsername(pendingSession.oauthPreferredUsername),
+                    displayName = pendingSession.oauthDisplayName,
+                    profileDraft = profileDraft
+                )
+                is SignInOtpGateOutcome.Failed -> throw IllegalStateException(outcome.message)
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    private fun claimUniqueOAuthUsername(
+        uid: String,
+        idToken: String,
+        preferredUsername: String,
+        displayName: String,
+        email: String
+    ): String {
+        val base = OAuthAuthService.buildOAuthUsernameBase(preferredUsername, displayName, email)
+        val candidates = ArrayList<String>(12)
+        candidates.add(base)
+        for (i in 2..6) {
+            val suffix = "_$i"
+            candidates.add(base.take((24 - suffix.length).coerceAtLeast(3)) + suffix)
+        }
+        val rng = java.security.SecureRandom()
+        for (i in 0 until 4) {
+            val rand = 1000 + rng.nextInt(9000)
+            val suffix = "_$rand"
+            candidates.add(base.take((24 - suffix.length).coerceAtLeast(3)) + suffix)
+        }
+        for (cand in candidates) {
+            val norm = SocialProfileService.normalizeUsername(cand)
+            if (!SocialProfileService.isValidUsername(norm)) continue
+            val (code, body) = getFirestoreDoc(
+                "$FS_BASE/usernames/${URLEncoder.encode(norm, "UTF-8")}",
+                idToken
+            )
+            if (code == 404) return norm
+            if (code in 200..299) {
+                val ownerUid = runCatching {
+                    JSONObject(body).optJSONObject("fields")?.optJSONObject("uid")?.optString("stringValue")?.trim().orEmpty()
+                }.getOrDefault("")
+                if (ownerUid == uid) return norm
+            }
+        }
+        val fallbackSuffix = "_${System.currentTimeMillis().toString().takeLast(6)}"
+        return SocialProfileService.normalizeUsername(
+            base.take((24 - fallbackSuffix.length).coerceAtLeast(3)) + fallbackSuffix
+        )
+    }
+
     suspend fun resendOtpForChallenge(
         challenge: PendingOtpChallenge,
         lang: AppLanguage = AppLanguage.TR
@@ -1232,17 +1312,64 @@ object AccountAuthService {
                         throw IllegalStateException(mapOtpError("invalid_code", lang = lang))
                     }
                     SocialProfileService.invalidateProfileHeaderCache()
-                    val hydrated = SocialProfileService.hydrateLocalProfileFromCloudSync(
+                    var finalProfile = SocialProfileService.hydrateLocalProfileFromCloudSync(
                         context,
                         effectiveSession.uid,
                         effectiveSession.idToken
                     )
-                    AnalyticsService.trackFeature("account_sign_in")
+                    if (effectiveSession.oauthProvider.isNotBlank()) {
+                        if (!SocialProfileService.isValidUsername(finalProfile.username)) {
+                            val uniqueUser = claimUniqueOAuthUsername(
+                                uid = effectiveSession.uid,
+                                idToken = effectiveSession.idToken,
+                                preferredUsername = effectiveSession.oauthPreferredUsername.ifBlank { challenge.username },
+                                displayName = effectiveSession.oauthDisplayName.ifBlank { challenge.displayName },
+                                email = effectiveSession.email
+                            )
+                            val baseDraft = challenge.profileDraft ?: finalProfile
+                            val cleanDisplay = baseDraft.displayName.trim()
+                                .ifBlank { effectiveSession.oauthDisplayName.trim() }
+                                .ifBlank { uniqueUser }
+                            finalProfile = SocialProfileService.saveAndSyncProfile(
+                                context = context,
+                                draft = baseDraft.copy(username = uniqueUser, displayName = cleanDisplay),
+                                items = items,
+                                outfits = outfits,
+                                explicitLoginEmail = effectiveSession.email
+                            ).getOrElse { throw it }
+                        } else {
+                            val existingNorm = SocialProfileService.normalizeUsername(finalProfile.username)
+                            val (uCode, uBody) = getFirestoreDoc(
+                                "$FS_BASE/usernames/${URLEncoder.encode(existingNorm, "UTF-8")}",
+                                effectiveSession.idToken
+                            )
+                            if (uCode in 200..299) {
+                                val ownerUid = runCatching {
+                                    JSONObject(uBody).optJSONObject("fields")?.optJSONObject("uid")?.optString("stringValue")?.trim().orEmpty()
+                                }.getOrDefault("")
+                                val curEmail = extractLoginEmailFromUsernameDocJson(uBody)
+                                if (ownerUid == effectiveSession.uid && curEmail.isBlank() && isValidEmail(effectiveSession.email)) {
+                                    runCatching {
+                                        patchUsernameLoginEmail(
+                                            uid = effectiveSession.uid,
+                                            cleanUser = existingNorm,
+                                            idToken = effectiveSession.idToken,
+                                            loginEmail = effectiveSession.email,
+                                            lang = lang
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        AnalyticsService.trackFeature("account_oauth_sign_in", effectiveSession.oauthProvider)
+                    } else {
+                        AnalyticsService.trackFeature("account_sign_in")
+                    }
                     AnalyticsService.trackFeature("account_otp_verified", "login")
                     OtpVerifyOutcome.Completed(
                         OtpCompletionResult(
                             purpose = OtpPurpose.LOGIN,
-                            profile = hydrated,
+                            profile = finalProfile,
                             email = effectiveSession.email
                         )
                     )

@@ -86,6 +86,25 @@ object SocialProfileService {
         return true
     }
 
+    fun shouldShowProfileMessageButton(
+        viewerUid: String,
+        targetUid: String,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false,
+        viewerUsername: String = "",
+        targetUsername: String = ""
+    ): Boolean {
+        val cleanTarget = targetUid.trim()
+        val cleanViewer = viewerUid.trim()
+        if (cleanTarget.isEmpty()) return false
+        if (cleanViewer.isNotEmpty() && cleanViewer == cleanTarget) return false
+        val normViewerUser = normalizeUsername(viewerUsername)
+        val normTargetUser = normalizeUsername(targetUsername)
+        if (normViewerUser.isNotEmpty() && normViewerUser == normTargetUser) return false
+        if (isBlockedByMe || hasBlockedMe) return false
+        return true
+    }
+
     fun parseDeepLink(uriString: String?): DeepLinkTarget? {
         if (uriString.isNullOrBlank()) return null
         val trimmed = uriString.trim()

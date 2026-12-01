@@ -1,6 +1,6 @@
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FIREBASE_API_KEY = 'AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ';
-const APP_VERSION = '1.43.287';
+const APP_VERSION = '1.43.288';
 const STORAGE_KEY = 'dolabim_telemetry_v1';
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
@@ -102,6 +102,10 @@ export function storedNotificationSession() {
 export function getStoredUid() {
   const st = readLocalStore();
   return UID_REGEX.test(st.uid || '') ? st.uid : '';
+}
+
+export function getFirebaseApiKey() {
+  return FIREBASE_API_KEY;
 }
 
 const AUTH_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;

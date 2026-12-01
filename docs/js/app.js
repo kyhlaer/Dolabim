@@ -151,13 +151,16 @@ import {
   normalizeUsername,
   parseDeepLink,
   saveAndSyncProfile,
+  startOAuthOtpFromSession,
   syncTelemetryIdentityFromLocalProfile
 } from './social.js';
+import { consumePendingWebOAuthRedirectResult } from './oauth-auth.js';
 import {
   avatarCircleHtml,
   bindAccountSecurityCardEvents,
   openDiscoverUsersModal,
   openHourlyWeatherModal,
+  openOtpVerificationModal,
   openProfileHubModal,
   openPublicProfileModal,
   openShareGarmentModal,
@@ -5577,6 +5580,7 @@ function openPublicProfile(targetUidOrUsername, isUsername = false) {
     commitState,
     syncPhotosAndPersonalProfile,
     renderCurrentTab,
+    onOpenDmChat: (partnerUid) => openDmChat(partnerUid),
     onProfileUpdated: () => renderCurrentTab(),
     onAccountChanged: handleSocialAccountChanged
   });
@@ -5707,6 +5711,34 @@ async function bootstrap() {
   startActivityPolling();
   initInboxNotifications();
   maybeRunBackgroundWishlistPriceCheck();
+  consumePendingWebOAuthRedirectResult(getLang()).then(async (res) => {
+    if (!res) return;
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    if (res.session) {
+      try {
+        const challenge = await startOAuthOtpFromSession({
+          session: res.session,
+          preferredUsername: res.preferredUsername || '',
+          lang: getLang()
+        });
+        openOtpVerificationModal({
+          challenge,
+          openModal,
+          showToast,
+          lang: getLang(),
+          items: appState.items || [],
+          outfits: appState.outfits || [],
+          photoMap,
+          onVerified: () => handleSocialAccountChanged()
+        });
+      } catch (err) {
+        showToast(err?.message || 'Doğrulama kodu gönderilemedi.');
+      }
+    }
+  }).catch(() => {});
 
   const deepLink = parseDeepLink(window.location.href);
   if (deepLink) {

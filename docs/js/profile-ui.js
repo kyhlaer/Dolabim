@@ -19,6 +19,7 @@ import {
   sanitizeHexColor
 } from './security.js';
 import { svgIcon } from './icons.js';
+import { preloadFirebaseAuthSdk } from './oauth-auth.js';
 import {
   ensureFirebaseAuth,
   getAuthAccountState,
@@ -66,8 +67,10 @@ import {
   setActiveOtpCodeInput,
   shareGarment,
   shareOutfit,
+  shouldShowProfileMessageButton,
   signOutCrossPlatformAccount,
   startAddCredentialsWithOtp,
+  startOAuthSignInWithOtp,
   startRegisterWithOtp,
   startSignInWithOtp,
   toggleLike,
@@ -201,6 +204,22 @@ function bindAuthPasswordToggles(root) {
       btn.innerHTML = svgIcon(reveal ? 'visibilityOff' : 'visibility', 18);
     });
   });
+}
+
+function authOAuthButtonsHtml(idPrefix, lang = 'TR') {
+  return `
+    <div class="auth-oauth-divider"><span>${localizedText(lang, 'veya', 'or')}</span></div>
+    <div class="auth-oauth-stack">
+      <button type="button" class="auth-oauth-btn google" id="${esc(idPrefix)}GoogleBtn" data-oauth-provider="google">
+        ${svgIcon('googleBrand', 18)}
+        <span>${localizedText(lang, 'Google ile Devam Et', 'Continue with Google')}</span>
+      </button>
+      <button type="button" class="auth-oauth-btn facebook" id="${esc(idPrefix)}FacebookBtn" data-oauth-provider="facebook">
+        <span class="oauth-fb-badge">${svgIcon('facebookBrand', 18)}</span>
+        <span>${localizedText(lang, 'Facebook ile Devam Et', 'Continue with Facebook')}</span>
+      </button>
+    </div>
+  `;
 }
 
 export function openOtpVerificationModal({
@@ -548,6 +567,7 @@ export function openAddCredentialsModal({
           ${authPasswordFieldHtml('acPwConfirmInput', localizedText(lang, 'Şifreni tekrar gir', 'Re-enter password'), 'new-password', lang)}
         </div>
         <div id="acStatusBox" class="auth-status-banner error hidden"></div>
+        ${authOAuthButtonsHtml('ac', lang)}
       </div>
     `,
     footerHtml: `
@@ -563,12 +583,52 @@ export function openAddCredentialsModal({
       const pw2El = modalEl.querySelector('#acPwConfirmInput');
       const statusBox = modalEl.querySelector('#acStatusBox');
       const saveBtn = modalEl.querySelector('#acSaveBtn');
+      const oauthBtns = [...modalEl.querySelectorAll('[data-oauth-provider]')];
       modalEl.querySelector('#acCancelBtn')?.addEventListener('click', () => { if (!busy) close(); });
       const showErr = (msg) => {
         if (!statusBox) return;
         statusBox.textContent = msg;
         statusBox.classList.remove('hidden');
       };
+      oauthBtns.forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (busy) return;
+          const provider = btn.dataset.oauthProvider === 'facebook' ? 'facebook' : 'google';
+          statusBox?.classList.add('hidden');
+          busy = true;
+          if (saveBtn) saveBtn.disabled = true;
+          oauthBtns.forEach((b) => { b.disabled = true; });
+          const origHtml = btn.innerHTML;
+          btn.innerHTML = `<span class="spinner"></span> <span>${localizedText(lang, 'Bağlanıyor...', 'Connecting...')}</span>`;
+          try {
+            const res = await startOAuthSignInWithOtp({
+              provider,
+              preferredUsername: profile.username || '',
+              profileDraft: profile,
+              lang
+            });
+            if (res.status === 'redirected') return;
+            busy = false;
+            close();
+            openOtpVerificationModal({
+              challenge: res.challenge,
+              openModal,
+              showToast,
+              lang,
+              items,
+              outfits,
+              photoMap,
+              onVerified: (savedProfile) => onSuccess?.(savedProfile)
+            });
+          } catch (err) {
+            showErr(err?.message || localizedText(lang, 'Sosyal hesapla giriş tamamlanamadı.', 'Social sign-in failed.'));
+            busy = false;
+            if (saveBtn) saveBtn.disabled = false;
+            oauthBtns.forEach((b) => { b.disabled = false; });
+            btn.innerHTML = origHtml;
+          }
+        });
+      });
       saveBtn?.addEventListener('click', async () => {
         if (busy) return;
         statusBox?.classList.add('hidden');
@@ -656,6 +716,7 @@ export function openUsernameRequiredModal({
     bodyHtml: `<div id="urAuthMount" style="display:flex; flex-direction:column; gap:10px;"></div>`,
     footerHtml: `<div id="urAuthFooter" style="width:100%;"></div>`,
     onMount: (close, modalEl) => {
+      preloadFirebaseAuthSdk();
       const mountEl = modalEl.querySelector('#urAuthMount');
       const footerEl = modalEl.querySelector('#urAuthFooter');
       const titleEl = modalEl.querySelector('.modal-title');
@@ -740,6 +801,7 @@ export function openUsernameRequiredModal({
               `}
               <div id="urErrorBox" class="auth-status-banner error hidden"></div>
               ${!alreadyLinked ? `
+                ${authOAuthButtonsHtml('urReg', lang)}
                 <button type="button" class="auth-inline-link" id="urSwitchToLoginLink">
                   ${localizedText(lang, 'Hesabın var mı? Giriş Yap', 'Already have an account? Sign In')}
                 </button>
@@ -761,12 +823,43 @@ export function openUsernameRequiredModal({
           const pw2Inp = mountEl.querySelector('#urPwConfirmInput');
           const errBox = mountEl.querySelector('#urErrorBox');
           const saveBtn = footerEl.querySelector('#urSaveBtn');
+          const regOauthBtns = [...mountEl.querySelectorAll('[data-oauth-provider]')];
 
           const showErr = (msg) => {
             if (!errBox) return;
             errBox.textContent = msg;
             errBox.classList.remove('hidden');
           };
+
+          regOauthBtns.forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (busy) return;
+              const provider = btn.dataset.oauthProvider === 'facebook' ? 'facebook' : 'google';
+              errBox?.classList.add('hidden');
+              busy = true;
+              if (saveBtn) saveBtn.disabled = true;
+              regOauthBtns.forEach((b) => { b.disabled = true; });
+              const origHtml = btn.innerHTML;
+              btn.innerHTML = `<span class="spinner"></span> <span>${localizedText(lang, 'Bağlanıyor...', 'Connecting...')}</span>`;
+              try {
+                const res = await startOAuthSignInWithOtp({
+                  provider,
+                  preferredUsername: normalizeUsername(inp?.value || draftUsername || ''),
+                  profileDraft: profile,
+                  lang
+                });
+                if (res.status === 'redirected') return;
+                busy = false;
+                handoffToOtpModal(res.challenge);
+              } catch (err) {
+                showErr(err?.message || localizedText(lang, 'Sosyal hesapla giriş tamamlanamadı.', 'Social sign-in failed.'));
+                busy = false;
+                if (saveBtn) saveBtn.disabled = false;
+                regOauthBtns.forEach((b) => { b.disabled = false; });
+                btn.innerHTML = origHtml;
+              }
+            });
+          });
 
           inp?.addEventListener('input', () => {
             inp.value = normalizeUsername(inp.value);
@@ -898,6 +991,7 @@ export function openUsernameRequiredModal({
                 <button type="button" class="auth-inline-link" id="urSwitchToRegLink">${localizedText(lang, 'Yeni Hesap Oluştur', 'Create New Account')}</button>
               </div>
               <div id="urLoginErrBox" class="auth-status-banner error hidden"></div>
+              ${authOAuthButtonsHtml('urLogin', lang)}
             </div>
           `;
           footerEl.innerHTML = `
@@ -912,6 +1006,40 @@ export function openUsernameRequiredModal({
           const pwInp = mountEl.querySelector('#urLoginPwInput');
           const errBox = mountEl.querySelector('#urLoginErrBox');
           const submitBtn = footerEl.querySelector('#urLoginSubmitBtn');
+          const loginOauthBtns = [...mountEl.querySelectorAll('[data-oauth-provider]')];
+
+          loginOauthBtns.forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (busy) return;
+              const provider = btn.dataset.oauthProvider === 'facebook' ? 'facebook' : 'google';
+              errBox?.classList.add('hidden');
+              busy = true;
+              if (submitBtn) submitBtn.disabled = true;
+              loginOauthBtns.forEach((b) => { b.disabled = true; });
+              const origHtml = btn.innerHTML;
+              btn.innerHTML = `<span class="spinner"></span> <span>${localizedText(lang, 'Bağlanıyor...', 'Connecting...')}</span>`;
+              try {
+                const res = await startOAuthSignInWithOtp({
+                  provider,
+                  preferredUsername: '',
+                  profileDraft: null,
+                  lang
+                });
+                if (res.status === 'redirected') return;
+                busy = false;
+                handoffToOtpModal(res.challenge);
+              } catch (err) {
+                if (errBox) {
+                  errBox.textContent = err?.message || localizedText(lang, 'Sosyal hesapla giriş tamamlanamadı.', 'Social sign-in failed.');
+                  errBox.classList.remove('hidden');
+                }
+                busy = false;
+                if (submitBtn) submitBtn.disabled = false;
+                loginOauthBtns.forEach((b) => { b.disabled = false; });
+                btn.innerHTML = origHtml;
+              }
+            });
+          });
 
           idInp?.addEventListener('input', () => { draftIdentifier = idInp.value; });
           mountEl.querySelector('#urForgotPwLink')?.addEventListener('click', () => {
@@ -1886,15 +2014,27 @@ export function openPublicProfileModal(ctx) {
             return;
           }
           const { header, canViewContent, followStatus, followersCount, followingCount, content, showcaseItems, myUid, isBlockedByMe, hasBlockedMe } = bundle;
-          const isMe = myUid && header.uid === myUid;
+          const myLocalProfile = loadLocalProfile();
+          const showMessageBtn = shouldShowProfileMessageButton({
+            viewerUid: myUid || '',
+            targetUid: header.uid || '',
+            isBlockedByMe,
+            hasBlockedMe,
+            viewerUsername: myLocalProfile.username || '',
+            targetUsername: header.username || ''
+          });
+          const isMe = Boolean(
+            (myUid && header.uid === myUid) ||
+            (normalizeUsername(myLocalProfile.username) && normalizeUsername(myLocalProfile.username) === normalizeUsername(header.username))
+          );
           const shareUrl = buildShareProfileUrl(header.username, header.uid);
           activeShareUrl = shareUrl;
 
           const followBtnLabel = followStatus === 'accepted'
-            ? localizedText(lang, 'Takip Ediliyor (Bırak)', 'Following (Unfollow)')
+            ? localizedText(lang, 'Takiptesin', 'Following')
             : (followStatus === 'pending'
-              ? localizedText(lang, 'İstek Gönderildi (İptal)', 'Requested (Cancel)')
-              : (header.isPrivate ? localizedText(lang, 'Takip İsteği Gönder', 'Request Follow') : localizedText(lang, 'Takip Et', 'Follow')));
+              ? localizedText(lang, 'İstek Gönderildi', 'Requested')
+              : (header.isPrivate ? localizedText(lang, 'Takip İsteği', 'Request') : localizedText(lang, 'Takip Et', 'Follow')));
 
           const actionButtonsHtml = !isMe ? (
             isBlockedByMe ? `
@@ -1904,10 +2044,13 @@ export function openPublicProfileModal(ctx) {
               </div>
             ` : (!hasBlockedMe ? `
               <div style="display:flex; flex-direction:column; gap:10px;">
-                <button type="button" class="${followStatus ? 'btn-secondary' : 'btn-primary'} btn-sm" id="ppFollowActionBtn" style="width:100%;">${svgIcon(followStatus === 'accepted' ? 'check' : 'personAdd', 15)} ${esc(followBtnLabel)}</button>
+                <div class="${showMessageBtn ? 'pp-actions-row-2' : ''}">
+                  <button type="button" class="${followStatus ? 'btn-secondary' : 'btn-primary'} btn-sm" id="ppFollowActionBtn" style="width:100%;">${svgIcon(followStatus === 'accepted' ? 'check' : 'personAdd', 15)} <span>${esc(followBtnLabel)}</span></button>
+                  ${showMessageBtn ? `<button type="button" class="btn-accent-outline btn-sm" id="ppMessageBtn">${svgIcon('chatBubble', 15)} <span>${localizedText(lang, 'Mesaj Gönder', 'Message')}</span></button>` : ''}
+                </div>
                 <div class="pp-actions-row-2">
-                  <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn">${svgIcon('share', 15)} ${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</button>
-                  <button type="button" class="btn-danger-outline btn-sm" id="ppBlockBtn">${svgIcon('block', 15)} ${localizedText(lang, 'Engelle', 'Block User')}</button>
+                  <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn">${svgIcon('share', 15)} <span>${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</span></button>
+                  <button type="button" class="btn-danger-outline btn-sm" id="ppBlockBtn">${svgIcon('block', 15)} <span>${localizedText(lang, 'Engelle', 'Block User')}</span></button>
                 </div>
               </div>
             ` : `
@@ -1988,6 +2131,20 @@ export function openPublicProfileModal(ctx) {
           mountEl.querySelector('#ppFollowingBtn')?.addEventListener('click', () => {
             if (!canViewContent || isBlockedByMe || hasBlockedMe) { showToast(localizedText(lang, 'Takip listesi şu anda kapalı', 'Following unavailable')); return; }
             openFollowListModal({ targetUid: header.uid, followers: false, openModal, onSelectUser: (t) => openPublicProfileModal({ ...ctx, targetUidOrUsername: t, isUsername: false }), lang, S });
+          });
+          mountEl.querySelector('#ppMessageBtn')?.addEventListener('click', async () => {
+            const ok = await requireUsernameOrPrompt(
+              ctx,
+              localizedText(lang, 'Mesaj göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before sending messages.')
+            );
+            if (!ok) return;
+            const latestUid = getStoredUid();
+            if (latestUid && latestUid === header.uid) {
+              await loadAndRender();
+              return;
+            }
+            close();
+            ctx.onOpenDmChat?.(header.uid);
           });
           mountEl.querySelector('#ppFollowActionBtn')?.addEventListener('click', async () => {
             if (!followStatus) {

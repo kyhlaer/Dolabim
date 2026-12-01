@@ -2,6 +2,7 @@ package com.dresskit.wardrobe.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +64,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -79,6 +86,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dresskit.wardrobe.data.AccountAuthService
 import com.dresskit.wardrobe.data.AnalyticsService
+import com.dresskit.wardrobe.data.OAuthAuthService
+import com.dresskit.wardrobe.data.OAuthProvider
 import com.dresskit.wardrobe.data.OtpCompletionResult
 import com.dresskit.wardrobe.data.OtpPurpose
 import com.dresskit.wardrobe.data.OtpResendOutcome
@@ -100,6 +109,207 @@ enum class AccountAuthMode {
     REGISTER,
     LOGIN,
     RESET
+}
+
+@Composable
+private fun GoogleBrandIcon(modifier: Modifier = Modifier.size(18.dp)) {
+    Canvas(modifier = modifier) {
+        val stroke = Stroke(width = size.minDimension * 0.21f, cap = StrokeCap.Butt)
+        val inset = stroke.width / 2f
+        val arcSize = Size(size.width - stroke.width, size.height - stroke.width)
+        val topLeft = Offset(inset, inset)
+        // Blue arc (right/bottom-right)
+        drawArc(
+            color = Color(0xFF4285F4),
+            startAngle = -15f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        // Green arc (bottom)
+        drawArc(
+            color = Color(0xFF34A853),
+            startAngle = 55f,
+            sweepAngle = 95f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        // Yellow arc (left)
+        drawArc(
+            color = Color(0xFFFBBC05),
+            startAngle = 150f,
+            sweepAngle = 65f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        // Red arc (top)
+        drawArc(
+            color = Color(0xFFEA4335),
+            startAngle = 215f,
+            sweepAngle = 100f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        // Horizontal blue bar
+        drawLine(
+            color = Color(0xFF4285F4),
+            start = Offset(size.width * 0.50f, size.height * 0.50f),
+            end = Offset(size.width - inset * 0.4f, size.height * 0.50f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Butt
+        )
+    }
+}
+
+@Composable
+private fun FacebookBrandBadge(modifier: Modifier = Modifier.size(20.dp)) {
+    Surface(
+        shape = CircleShape,
+        color = Color.White,
+        modifier = modifier
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = "f",
+                color = Color(0xFF1877F2),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun OAuthSignInButtonsBlock(
+    busy: Boolean,
+    busyProvider: OAuthProvider?,
+    onProviderClick: (OAuthProvider) -> Unit
+) {
+    val lang = LocalAppLanguage.current
+    val primaryInk = DressKitStyle.primaryInk()
+    val secondaryInk = DressKitStyle.secondaryInk()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), color = DressKitStyle.borderColor())
+        Text(
+            text = localizedText(lang, "veya", "or"),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = secondaryInk,
+            maxLines = 1,
+            softWrap = false
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f), color = DressKitStyle.borderColor())
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = { onProviderClick(OAuthProvider.GOOGLE) },
+            enabled = !busy && busyProvider == null,
+            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = DressKitStyle.cardSurface(),
+                contentColor = primaryInk
+            ),
+            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+        ) {
+            if (busyProvider == OAuthProvider.GOOGLE) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = primaryInk
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = localizedText(lang, "Bağlanıyor...", "Connecting..."),
+                    color = primaryInk,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            } else {
+                GoogleBrandIcon()
+                Spacer(modifier = Modifier.width(9.dp))
+                Text(
+                    text = localizedText(lang, "Google ile Devam Et", "Continue with Google"),
+                    color = primaryInk,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Button(
+            onClick = { onProviderClick(OAuthProvider.FACEBOOK) },
+            enabled = !busy && busyProvider == null,
+            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF1877F2),
+                contentColor = Color.White,
+                disabledContainerColor = Color(0xFF1877F2).copy(alpha = 0.55f),
+                disabledContentColor = Color.White.copy(alpha = 0.8f)
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+        ) {
+            if (busyProvider == OAuthProvider.FACEBOOK) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = localizedText(lang, "Bağlanıyor...", "Connecting..."),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            } else {
+                FacebookBrandBadge()
+                Spacer(modifier = Modifier.width(9.dp))
+                Text(
+                    text = localizedText(lang, "Facebook ile Devam Et", "Continue with Facebook"),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -576,9 +786,17 @@ fun AddEmailPasswordDialog(
     var confirmPassword by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val oauthBusyProvider = OAuthAuthService.oauthBusyProvider
+    val oauthErr = OAuthAuthService.oauthErrorMessage
+    val effectiveErr = errorMsg ?: oauthErr
+    val anyBusy = busy || oauthBusyProvider != null
+
+    DisposableEffect(Unit) {
+        onDispose { OAuthAuthService.clearOAuthError() }
+    }
 
     Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!anyBusy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Surface(
@@ -612,7 +830,7 @@ fun AddEmailPasswordDialog(
                             Text("@$username", style = MaterialTheme.typography.labelMedium, color = DressKitStyle.accentColor())
                         }
                     }
-                    IconButton(onClick = { if (!busy) onDismiss() }) {
+                    IconButton(onClick = { if (!anyBusy) onDismiss() }) {
                         Icon(Icons.Outlined.Close, contentDescription = null, tint = primaryInk)
                     }
                 }
@@ -630,7 +848,7 @@ fun AddEmailPasswordDialog(
                 Text(localizedText(lang, "E-posta Adresi", "Email Address"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                 OutlinedTextField(
                     value = email,
-                    onValueChange = { email = it.take(160); errorMsg = null },
+                    onValueChange = { email = it.take(160); errorMsg = null; OAuthAuthService.clearOAuthError() },
                     singleLine = true,
                     placeholder = { Text("ornek@eposta.com", color = secondaryInk) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -649,18 +867,18 @@ fun AddEmailPasswordDialog(
                 Text(localizedText(lang, "Şifre (en az 6 karakter)", "Password (min 6 characters)"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                 AuthPasswordField(
                     value = password,
-                    onValueChange = { password = it; errorMsg = null },
+                    onValueChange = { password = it; errorMsg = null; OAuthAuthService.clearOAuthError() },
                     placeholder = localizedText(lang, "En az 6 karakter", "At least 6 characters")
                 )
 
                 Text(localizedText(lang, "Şifre Tekrar", "Confirm Password"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                 AuthPasswordField(
                     value = confirmPassword,
-                    onValueChange = { confirmPassword = it; errorMsg = null },
+                    onValueChange = { confirmPassword = it; errorMsg = null; OAuthAuthService.clearOAuthError() },
                     placeholder = localizedText(lang, "Şifreni tekrar gir", "Re-enter password")
                 )
 
-                if (!errorMsg.isNullOrBlank()) {
+                if (!effectiveErr.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = DressKitStyle.dangerColor().copy(alpha = 0.11f),
@@ -668,7 +886,7 @@ fun AddEmailPasswordDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = errorMsg!!,
+                            text = effectiveErr,
                             style = MaterialTheme.typography.bodySmall,
                             color = DressKitStyle.dangerColor(),
                             modifier = Modifier.padding(10.dp)
@@ -676,14 +894,36 @@ fun AddEmailPasswordDialog(
                     }
                 }
 
+                OAuthSignInButtonsBlock(
+                    busy = busy,
+                    busyProvider = oauthBusyProvider,
+                    onProviderClick = { provider ->
+                        errorMsg = null
+                        OAuthAuthService.launchOAuthFlow(
+                            context = context,
+                            provider = provider,
+                            preferredUsername = username,
+                            profileDraft = SocialProfileService.loadLocalProfile(context),
+                            lang = lang,
+                            onOtpReady = { challenge ->
+                                AccountAuthService.openActiveOtpChallenge(challenge) {
+                                    onLinked()
+                                }
+                                onDismiss()
+                            },
+                            onError = { msg -> errorMsg = msg }
+                        )
+                    }
+                )
+
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { if (!busy) onDismiss() },
-                        enabled = !busy,
+                        onClick = { if (!anyBusy) onDismiss() },
+                        enabled = !anyBusy,
                         shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                         border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -699,7 +939,7 @@ fun AddEmailPasswordDialog(
                     }
                     Button(
                         onClick = {
-                            if (busy) return@Button
+                            if (anyBusy) return@Button
                             val cleanEmail = email.trim().lowercase()
                             if (!AccountAuthService.isValidEmail(cleanEmail)) {
                                 errorMsg = localizedText(lang, "Lütfen geçerli bir e-posta adresi gir.", "Please enter a valid email address.")
@@ -730,7 +970,7 @@ fun AddEmailPasswordDialog(
                                 }
                             }
                         },
-                        enabled = !busy,
+                        enabled = !anyBusy,
                         shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                         colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg()),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -793,6 +1033,14 @@ fun AccountAuthDialog(
 
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val oauthBusyProvider = OAuthAuthService.oauthBusyProvider
+    val oauthErr = OAuthAuthService.oauthErrorMessage
+    val effectiveErr = errorMsg ?: oauthErr
+    val anyBusy = busy || oauthBusyProvider != null
+
+    DisposableEffect(Unit) {
+        onDispose { OAuthAuthService.clearOAuthError() }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = primaryInk,
@@ -804,7 +1052,7 @@ fun AccountAuthDialog(
     )
 
     Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!anyBusy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Surface(
@@ -839,7 +1087,7 @@ fun AccountAuthDialog(
                         color = primaryInk,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { if (!busy) onDismiss() }) {
+                    IconButton(onClick = { if (!anyBusy) onDismiss() }) {
                         Icon(Icons.Outlined.Close, contentDescription = null, tint = primaryInk)
                     }
                 }
@@ -861,9 +1109,10 @@ fun AccountAuthDialog(
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable(enabled = !busy) {
+                                        .clickable(enabled = !anyBusy) {
                                             mode = tabMode
                                             errorMsg = null
+                                            OAuthAuthService.clearOAuthError()
                                         },
                                     shape = RoundedCornerShape(9.dp),
                                     color = if (active) DressKitStyle.buttonBg() else Color.Transparent
@@ -909,6 +1158,7 @@ fun AccountAuthDialog(
                                     username = SocialProfileService.normalizeUsername(it).take(24)
                                     usernameAvail = null
                                     errorMsg = null
+                                    OAuthAuthService.clearOAuthError()
                                 },
                                 singleLine = true,
                                 prefix = { Text("@", color = DressKitStyle.accentColor()) },
@@ -958,7 +1208,7 @@ fun AccountAuthDialog(
                             Text(localizedText(lang, "E-posta Adresi", "Email Address"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                             OutlinedTextField(
                                 value = regEmail,
-                                onValueChange = { regEmail = it.take(160); errorMsg = null },
+                                onValueChange = { regEmail = it.take(160); errorMsg = null; OAuthAuthService.clearOAuthError() },
                                 singleLine = true,
                                 placeholder = { Text("ornek@eposta.com", color = secondaryInk) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -970,24 +1220,51 @@ fun AccountAuthDialog(
                             Text(localizedText(lang, "Şifre (en az 6 karakter)", "Password (min 6 characters)"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                             AuthPasswordField(
                                 value = regPassword,
-                                onValueChange = { regPassword = it; errorMsg = null },
+                                onValueChange = { regPassword = it; errorMsg = null; OAuthAuthService.clearOAuthError() },
                                 placeholder = localizedText(lang, "En az 6 karakter", "At least 6 characters")
                             )
 
                             Text(localizedText(lang, "Şifre Tekrar", "Confirm Password"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                             AuthPasswordField(
                                 value = regConfirmPassword,
-                                onValueChange = { regConfirmPassword = it; errorMsg = null },
+                                onValueChange = { regConfirmPassword = it; errorMsg = null; OAuthAuthService.clearOAuthError() },
                                 placeholder = localizedText(lang, "Şifreni tekrar gir", "Re-enter password")
+                            )
+
+                            OAuthSignInButtonsBlock(
+                                busy = busy,
+                                busyProvider = oauthBusyProvider,
+                                onProviderClick = { provider ->
+                                    errorMsg = null
+                                    OAuthAuthService.launchOAuthFlow(
+                                        context = context,
+                                        provider = provider,
+                                        preferredUsername = SocialProfileService.normalizeUsername(username),
+                                        profileDraft = myProfile,
+                                        lang = lang,
+                                        onOtpReady = { challenge ->
+                                            AccountAuthService.openActiveOtpChallenge(challenge) { savedProfile ->
+                                                onSaved(savedProfile)
+                                                onAccountChanged()
+                                            }
+                                            onDismiss()
+                                        },
+                                        onError = { msg ->
+                                            errorMsg = msg
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    )
+                                }
                             )
 
                             Text(
                                 text = localizedText(lang, "Hesabın var mı? Giriş Yap", "Already have an account? Sign In"),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = DressKitStyle.accentColor(),
-                                modifier = Modifier.clickable(enabled = !busy) {
+                                modifier = Modifier.clickable(enabled = !anyBusy) {
                                     mode = AccountAuthMode.LOGIN
                                     errorMsg = null
+                                    OAuthAuthService.clearOAuthError()
                                 }
                             )
                         } else if (linkedEmail.isNotBlank()) {
@@ -1012,21 +1289,21 @@ fun AccountAuthDialog(
                             }
                         }
 
-                        if (!errorMsg.isNullOrBlank()) {
+                        if (!effectiveErr.isNullOrBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = DressKitStyle.dangerColor().copy(alpha = 0.11f),
                                 border = BorderStroke(1.dp, DressKitStyle.dangerColor().copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = DressKitStyle.dangerColor(), modifier = Modifier.padding(10.dp))
+                                Text(effectiveErr, style = MaterialTheme.typography.bodySmall, color = DressKitStyle.dangerColor(), modifier = Modifier.padding(10.dp))
                             }
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { if (!busy) onDismiss() },
-                                enabled = !busy,
+                                onClick = { if (!anyBusy) onDismiss() },
+                                enabled = !anyBusy,
                                 shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                 border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -1042,7 +1319,7 @@ fun AccountAuthDialog(
                             }
                             Button(
                                 onClick = {
-                                    if (busy) return@Button
+                                    if (anyBusy) return@Button
                                     val cleanUser = SocialProfileService.normalizeUsername(username)
                                     if (!SocialProfileService.isValidUsername(cleanUser)) {
                                         errorMsg = localizedText(lang, "Geçerli bir kullanıcı adı gir (en az 3 karakter).", "Enter a valid username (3-24 chars).")
@@ -1098,7 +1375,7 @@ fun AccountAuthDialog(
                                         }
                                     }
                                 },
-                                enabled = !busy,
+                                enabled = !anyBusy,
                                 shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                 colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg()),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -1136,7 +1413,7 @@ fun AccountAuthDialog(
                         Text(localizedText(lang, "Kullanıcı Adı veya E-posta", "Username or Email"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                         OutlinedTextField(
                             value = loginIdentifier,
-                            onValueChange = { loginIdentifier = it.take(160); errorMsg = null },
+                            onValueChange = { loginIdentifier = it.take(160); errorMsg = null; OAuthAuthService.clearOAuthError() },
                             singleLine = true,
                             placeholder = { Text(localizedText(lang, "@kullanici_adi veya e-posta", "@username or email"), color = secondaryInk) },
                             shape = RoundedCornerShape(14.dp),
@@ -1147,7 +1424,7 @@ fun AccountAuthDialog(
                         Text(localizedText(lang, "Şifre", "Password"), style = MaterialTheme.typography.labelMedium, color = secondaryInk)
                         AuthPasswordField(
                             value = loginPassword,
-                            onValueChange = { loginPassword = it; errorMsg = null },
+                            onValueChange = { loginPassword = it; errorMsg = null; OAuthAuthService.clearOAuthError() },
                             placeholder = localizedText(lang, "Şifreni gir", "Enter your password")
                         )
 
@@ -1160,10 +1437,11 @@ fun AccountAuthDialog(
                                 text = localizedText(lang, "Şifremi Unuttum", "Forgot Password?"),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = DressKitStyle.accentColor(),
-                                modifier = Modifier.clickable(enabled = !busy) {
+                                modifier = Modifier.clickable(enabled = !anyBusy) {
                                     mode = AccountAuthMode.RESET
                                     resetSentSuccess = false
                                     errorMsg = null
+                                    OAuthAuthService.clearOAuthError()
                                 }
                             )
                             if (!alreadyLinked) {
@@ -1171,29 +1449,56 @@ fun AccountAuthDialog(
                                     text = localizedText(lang, "Yeni Hesap Oluştur", "Create New Account"),
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = DressKitStyle.accentColor(),
-                                    modifier = Modifier.clickable(enabled = !busy) {
+                                    modifier = Modifier.clickable(enabled = !anyBusy) {
                                         mode = AccountAuthMode.REGISTER
                                         errorMsg = null
+                                        OAuthAuthService.clearOAuthError()
                                     }
                                 )
                             }
                         }
 
-                        if (!errorMsg.isNullOrBlank()) {
+                        OAuthSignInButtonsBlock(
+                            busy = busy,
+                            busyProvider = oauthBusyProvider,
+                            onProviderClick = { provider ->
+                                errorMsg = null
+                                OAuthAuthService.launchOAuthFlow(
+                                    context = context,
+                                    provider = provider,
+                                    preferredUsername = "",
+                                    profileDraft = null,
+                                    lang = lang,
+                                    onOtpReady = { challenge ->
+                                        AccountAuthService.openActiveOtpChallenge(challenge) { hydratedProfile ->
+                                            onSaved(hydratedProfile)
+                                            onAccountChanged()
+                                        }
+                                        onDismiss()
+                                    },
+                                    onError = { msg ->
+                                        errorMsg = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        )
+
+                        if (!effectiveErr.isNullOrBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = DressKitStyle.dangerColor().copy(alpha = 0.11f),
                                 border = BorderStroke(1.dp, DressKitStyle.dangerColor().copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = DressKitStyle.dangerColor(), modifier = Modifier.padding(10.dp))
+                                Text(effectiveErr, style = MaterialTheme.typography.bodySmall, color = DressKitStyle.dangerColor(), modifier = Modifier.padding(10.dp))
                             }
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { if (!busy) onDismiss() },
-                                enabled = !busy,
+                                onClick = { if (!anyBusy) onDismiss() },
+                                enabled = !anyBusy,
                                 shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                 border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -1209,7 +1514,7 @@ fun AccountAuthDialog(
                             }
                             Button(
                                 onClick = {
-                                    if (busy) return@Button
+                                    if (anyBusy) return@Button
                                     if (loginIdentifier.trim().isEmpty()) {
                                         errorMsg = localizedText(lang, "Lütfen kullanıcı adını veya e-posta adresini gir.", "Please enter your username or email.")
                                         return@Button
@@ -1239,7 +1544,7 @@ fun AccountAuthDialog(
                                         }
                                     }
                                 },
-                                enabled = !busy,
+                                enabled = !anyBusy,
                                 shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                 colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg()),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
