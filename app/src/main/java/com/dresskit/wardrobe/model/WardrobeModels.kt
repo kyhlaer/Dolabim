@@ -284,6 +284,11 @@ enum class GarmentColor(
     fun display(lang: AppLanguage): String = localizedText(lang, label, labelEn, labelDe, labelFr, labelEs, labelZh)
 }
 
+data class PriceHistoryEntry(
+    val price: Double,
+    val checkedAtMs: Long
+)
+
 data class ClothingItem(
     val id: String,
     val name: String,
@@ -301,11 +306,13 @@ data class ClothingItem(
     val notes: String = "",
     val isFavorite: Boolean = false,
     val isWishlist: Boolean = false,
+    val excludeFromOutfits: Boolean = false,
     val priceText: String = "",
     val productUrl: String = "",
     val lastCheckedPrice: Double = 0.0,
     val previousPrice: Double = 0.0,
     val priceDropped: Boolean = false,
+    val priceHistory: List<PriceHistoryEntry> = emptyList(),
     val wearCount: Int = 0,
     val lastWornAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()

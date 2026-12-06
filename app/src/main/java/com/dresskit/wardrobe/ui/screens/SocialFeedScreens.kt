@@ -1,7 +1,9 @@
 package com.dresskit.wardrobe.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -16,6 +18,7 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.MediaController
 import android.widget.Toast
@@ -29,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,25 +40,43 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1258,7 +1280,7 @@ fun SocialPostCard(
                         .clip(RoundedCornerShape(14.dp))
                         .background(DressKitStyle.secondarySurface())
                 ) {
-                    HorizontalPager(state = photoPager, modifier = Modifier.fillMaxWidth()) { page ->
+                    BalancedHorizontalPager(state = photoPager, modifier = Modifier.fillMaxWidth()) { page ->
                         val url = post.photos[page]
                         val bmp = remember(url) { SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap() }
                         if (bmp != null) {
@@ -2052,6 +2074,61 @@ fun PostCommentsDialog(
     var externalGifInput by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var captureUri by remember { mutableStateOf<Uri?>(null) }
+    var inspectPhotoUrl by remember { mutableStateOf<String?>(null) }
+    var sheetDragY by remember { mutableFloatStateOf(0f) }
+    var postLikeCount by remember(post.postId) { mutableIntStateOf(0) }
+    var postLiked by remember(post.postId) { mutableStateOf(false) }
+    var togglingLike by remember { mutableStateOf(false) }
+
+    val density = LocalDensity.current
+    val hostActivity = remember(context) {
+        var c: Context = context
+        while (c is ContextWrapper) {
+            if (c is Activity) break
+            c = c.baseContext
+        }
+        c as? Activity
+    }
+    val dismissDragThresholdPx = with(density) { 88.dp.toPx() }
+    val postAuthorLabel = post.ownerUsername.takeIf { it.isNotBlank() }?.let { "@$it" }
+        ?: post.ownerDisplayName.ifBlank { localizedText(lang, "Kullanıcı", "User") }
+    val postAuthorDisplay = post.ownerDisplayName.ifBlank { postAuthorLabel }
+    val postCoverSrc = remember(post.postId, post.photos, post.posterBase64) {
+        post.photos.firstOrNull().orEmpty().ifBlank { post.posterBase64 }
+    }
+
+    inspectPhotoUrl?.let { raw ->
+        val zoomBmp = remember(raw) { SocialProfileService.decodeDataUrlToBitmap(raw)?.asImageBitmap() }
+        Dialog(
+            onDismissRequest = { inspectPhotoUrl = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .clickable { inspectPhotoUrl = null },
+                contentAlignment = Alignment.Center
+            ) {
+                if (zoomBmp != null) {
+                    Image(
+                        bitmap = zoomBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { inspectPhotoUrl = null },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)
+                ) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Kapat", tint = Color.White)
+                }
+            }
+        }
+    }
 
     zoomAvatarTarget?.let { (av, dn, un) ->
         AvatarZoomDialog(avatarBase64 = av, displayName = dn, username = un, onDismiss = { zoomAvatarTarget = null })
@@ -2128,6 +2205,10 @@ fun PostCommentsDialog(
     LaunchedEffect(post.postId) {
         loading = true
         SocialFeedService.fetchComments(context, post).onSuccess { comments = it }
+        SocialFeedService.fetchPostLikeState(context, post.postId).onSuccess { (cnt, liked) ->
+            postLikeCount = cnt
+            postLiked = liked
+        }
         loading = false
     }
 
@@ -2135,249 +2216,683 @@ fun PostCommentsDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Surface(
+        val dialogView = LocalView.current
+        SideEffect {
+            (dialogView.parent as? DialogWindowProvider)?.window?.let { win ->
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                win.setDimAmount(0f)
+            }
+        }
+
+        val composeStatusTopPx = WindowInsets.statusBars.getTop(density)
+        val composeNavBottomPx = WindowInsets.navigationBars.getBottom(density)
+        val composeSafeBottomPx = WindowInsets.safeDrawing.getBottom(density)
+        val composeImeBottomPx = WindowInsets.ime.getBottom(density)
+        val activityRootInsets = remember(hostActivity, dialogView) {
+            hostActivity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
+        }
+        val activityStatusTopPx = activityRootInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        val activityNavBottomPx = activityRootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+
+        val effectiveTopPad = with(density) { maxOf(composeStatusTopPx, activityStatusTopPx).toDp() }
+        val effectiveNavBottomPad = with(density) {
+            maxOf(composeNavBottomPx, composeSafeBottomPx, activityNavBottomPx).toDp()
+        }
+        val isKeyboardVisible = composeImeBottomPx > 0
+        val effectiveComposerBottomPad = if (isKeyboardVisible) {
+            with(density) { composeImeBottomPx.toDp() } + 10.dp
+        } else {
+            effectiveNavBottomPad + 12.dp
+        }
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-            color = DressKitStyle.canvasBg()
+                .background(Color.Black.copy(alpha = 0.66f))
         ) {
-            Column(modifier = Modifier.fillMaxSize().imePadding()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(localizedText(lang, "Yorumlar (${comments.size})", "Comments (${comments.size})"), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = primaryInk)
-                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Kapat", tint = primaryInk) }
-                }
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (loading) {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = DressKitStyle.accentColor())
-                    } else if (comments.isEmpty()) {
-                        Text(
-                            text = localizedText(lang, "İlk yorumu sen yaz, fotoğraf veya GIF gönder!", "Write the first comment or send a photo/GIF!"),
-                            color = secondaryInk,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = effectiveTopPad)
+            ) {
+                // Top Post Preview (~37% when keyboard closed; compact 56dp strip when keyboard open)
+                if (isKeyboardVisible) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = DressKitStyle.cardSurface(),
+                        border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val compactBmp = remember(postCoverSrc) {
+                                postCoverSrc.takeIf { it.isNotBlank() }?.let {
+                                    SocialProfileService.decodeDataUrlToBitmap(it)?.asImageBitmap()
+                                }
+                            }
+                            if (compactBmp != null) {
+                                Image(
+                                    bitmap = compactBmp,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(DressKitStyle.secondarySurface())
+                                        .clickable { inspectPhotoUrl = postCoverSrc }
+                                )
+                            } else {
+                                UserAvatarCircle(
+                                    avatarBase64 = post.ownerAvatar,
+                                    displayName = postAuthorDisplay,
+                                    size = 36.dp
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onOpenProfileUid(post.ownerUid) },
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = postAuthorLabel,
+                                    color = primaryInk,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = post.caption.ifBlank {
+                                        localizedText(lang, "Gönderiye yorum yapıyorsun", "Commenting on this post")
+                                    },
+                                    color = secondaryInk,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.37f)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = DressKitStyle.cardSurface(),
+                            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(comments, key = { it.commentId }) { c ->
-                                val cAuthor = c.authorDisplayName.ifBlank { c.authorUsername.ifBlank { "Kullanıcı" } }
-                                val canDel = c.authorUid == myUid || post.ownerUid == myUid
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = DressKitStyle.cardSurface(),
-                                    border = BorderStroke(1.dp, DressKitStyle.borderColor()),
-                                    modifier = Modifier.fillMaxWidth()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .combinedClickable(
-                                                    onClick = { onOpenProfileUid(c.authorUid) },
-                                                    onLongClick = { zoomAvatarTarget = Triple(c.authorAvatar, cAuthor, c.authorUsername) }
-                                                )
-                                        ) {
-                                            UserAvatarCircle(avatarBase64 = c.authorAvatar, displayName = cAuthor, size = 34.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onOpenProfileUid(post.ownerUid) },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        UserAvatarCircle(
+                                            avatarBase64 = post.ownerAvatar,
+                                            displayName = postAuthorDisplay,
+                                            size = 30.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = postAuthorDisplay,
+                                                color = primaryInk,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (post.ownerUsername.isNotBlank()) {
+                                                    "@${post.ownerUsername} · ${fmtSocialRel(post.createdAtMs)}"
+                                                } else {
+                                                    fmtSocialRel(post.createdAtMs)
+                                                },
+                                                color = secondaryInk,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = if (c.authorUsername.isNotBlank()) "@${c.authorUsername}" else cAuthor,
-                                                    color = primaryInk,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier.clickable { onOpenProfileUid(c.authorUid) }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                if (togglingLike) return@clickable
+                                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                    showUsernameGate = true
+                                                    return@clickable
+                                                }
+                                                togglingLike = true
+                                                scope.launch {
+                                                    SocialFeedService.togglePostLike(context, currentProfile, post).onSuccess { likedNow ->
+                                                        postLiked = likedNow
+                                                        postLikeCount = (postLikeCount + if (likedNow) 1 else -1).coerceAtLeast(0)
+                                                    }.onFailure { err ->
+                                                        if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                                                            showUsernameGate = true
+                                                        }
+                                                    }
+                                                    togglingLike = false
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (postLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = localizedText(lang, "Beğen", "Like"),
+                                            tint = if (postLiked) Color(0xFFF43F5E) else secondaryInk,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "$postLikeCount",
+                                            color = primaryInk,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+
+                                if (post.mediaType == "photo" && post.photos.isNotEmpty()) {
+                                    val previewPager = rememberPagerState(pageCount = { post.photos.size })
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(DressKitStyle.secondarySurface())
+                                    ) {
+                                        BalancedHorizontalPager(
+                                            state = previewPager,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) { page ->
+                                            val url = post.photos[page]
+                                            val bmp = remember(url) {
+                                                SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap()
+                                            }
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clickable { inspectPhotoUrl = url }
                                                 )
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text(fmtSocialRel(c.createdAtMs), color = secondaryInk, fontSize = 10.sp)
-                                                    if (canDel) {
-                                                        Icon(
-                                                            Icons.Outlined.DeleteOutline,
-                                                            contentDescription = "Sil",
-                                                            tint = Color(0xFFF43F5E),
-                                                            modifier = Modifier.size(16.dp).clickable {
-                                                                scope.launch {
-                                                                    SocialFeedService.deleteComment(context, post, c.commentId).onSuccess {
-                                                                        comments = comments.filterNot { it.commentId == c.commentId }
+                                            }
+                                        }
+                                        if (post.photos.size > 1) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = Color.Black.copy(alpha = 0.62f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${previewPager.currentPage + 1}/${post.photos.size}",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if (post.mediaType == "video" && post.posterBase64.isNotBlank()) {
+                                    val posterBmp = remember(post.posterBase64) {
+                                        SocialProfileService.decodeDataUrlToBitmap(post.posterBase64)?.asImageBitmap()
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.Black)
+                                            .clickable { inspectPhotoUrl = post.posterBase64 },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (posterBmp != null) {
+                                            Image(
+                                                bitmap = posterBmp,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Video",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (post.caption.isNotBlank()) {
+                                    Text(
+                                        text = post.caption,
+                                        color = primaryInk,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Rounded Comments Sheet (~63% when keyboard closed; fills remaining space when open)
+                Surface(
+                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                    color = DressKitStyle.cardSurface(),
+                    border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(if (isKeyboardVisible) 1f else 0.63f)
+                        .offset { IntOffset(0, sheetDragY.roundToInt().coerceAtLeast(0)) }
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Drag Handle + Sheet Header
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(dismissDragThresholdPx) {
+                                    detectVerticalDragGestures(
+                                        onDragEnd = {
+                                            if (sheetDragY > dismissDragThresholdPx) {
+                                                sheetDragY = 0f
+                                                onDismiss()
+                                            } else {
+                                                sheetDragY = 0f
+                                            }
+                                        },
+                                        onDragCancel = { sheetDragY = 0f }
+                                    ) { change, dragAmount ->
+                                        change.consume()
+                                        sheetDragY = (sheetDragY + dragAmount).coerceAtLeast(0f)
+                                    }
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(40.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(DressKitStyle.borderColor())
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    localizedText(lang, "Yorumlar (${comments.size})", "Comments (${comments.size})"),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = primaryInk
+                                )
+                                IconButton(onClick = onDismiss) {
+                                    Icon(Icons.Outlined.Close, contentDescription = localizedText(lang, "Kapat", "Close"), tint = primaryInk)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 1.dp, color = DressKitStyle.borderColor())
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            if (loading) {
+                                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = DressKitStyle.accentColor())
+                            } else if (comments.isEmpty()) {
+                                Text(
+                                    text = localizedText(lang, "İlk yorumu sen yaz, fotoğraf veya GIF gönder!", "Write the first comment or send a photo/GIF!"),
+                                    color = secondaryInk,
+                                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+                                )
+                            } else {
+                                LazyColumn(
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(comments, key = { it.commentId }) { c ->
+                                        val cAuthor = c.authorDisplayName.ifBlank { c.authorUsername.ifBlank { "Kullanıcı" } }
+                                        val cHandle = if (c.authorUsername.isNotBlank()) "@${c.authorUsername}" else cAuthor
+                                        val canDel = c.authorUid == myUid || post.ownerUid == myUid
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = DressKitStyle.secondarySurface(),
+                                            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .combinedClickable(
+                                                            onClick = { onOpenProfileUid(c.authorUid) },
+                                                            onLongClick = { zoomAvatarTarget = Triple(c.authorAvatar, cAuthor, c.authorUsername) }
+                                                        )
+                                                ) {
+                                                    UserAvatarCircle(avatarBase64 = c.authorAvatar, displayName = cAuthor, size = 34.dp)
+                                                }
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = cHandle,
+                                                            color = primaryInk,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 12.sp,
+                                                            modifier = Modifier.clickable { onOpenProfileUid(c.authorUid) }
+                                                        )
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            Text(fmtSocialRel(c.createdAtMs), color = secondaryInk, fontSize = 10.sp)
+                                                            Text(
+                                                                text = localizedText(lang, "Yanıtla", "Reply"),
+                                                                color = secondaryInk,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                modifier = Modifier.clickable {
+                                                                    val prefix = "$cHandle "
+                                                                    if (!textInput.startsWith(prefix)) {
+                                                                        textInput = "$prefix$textInput".take(500)
                                                                     }
                                                                 }
+                                                            )
+                                                            if (canDel) {
+                                                                Icon(
+                                                                    Icons.Outlined.DeleteOutline,
+                                                                    contentDescription = localizedText(lang, "Sil", "Delete"),
+                                                                    tint = Color(0xFFF43F5E),
+                                                                    modifier = Modifier.size(16.dp).clickable {
+                                                                        scope.launch {
+                                                                            SocialFeedService.deleteComment(context, post, c.commentId).onSuccess {
+                                                                                comments = comments.filterNot { it.commentId == c.commentId }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                )
                                                             }
+                                                        }
+                                                    }
+                                                    if (c.text.isNotBlank()) {
+                                                        Text(c.text, color = primaryInk, fontSize = 13.sp)
+                                                    }
+                                                    if (c.mediaBase64.isNotBlank() || c.mediaUrl.isNotBlank()) {
+                                                        CommentMediaPreview(
+                                                            dataUrl = c.mediaBase64,
+                                                            remoteUrl = c.mediaUrl,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 96.dp, max = 180.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
                                                         )
                                                     }
                                                 }
                                             }
-                                            if (c.text.isNotBlank()) {
-                                                Text(c.text, color = primaryInk, fontSize = 13.sp)
-                                            }
-                                            if (c.mediaBase64.isNotBlank() || c.mediaUrl.isNotBlank()) {
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showGifDrawer) {
+                            Surface(
+                                color = DressKitStyle.cardSurface(),
+                                border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedTextField(
+                                            value = externalGifInput,
+                                            onValueChange = { externalGifInput = it },
+                                            singleLine = true,
+                                            placeholder = { Text("Tenor / Giphy HTTPS link...", fontSize = 11.sp) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (AnimatedGifGenerator.isSafeExternalGifUrl(externalGifInput)) {
+                                                    mediaType = "gif"
+                                                    mediaBase64 = ""
+                                                    mediaUrl = externalGifInput.trim()
+                                                    externalGifInput = ""
+                                                    showGifDrawer = false
+                                                } else {
+                                                    Toast.makeText(context, "Sadece Tenor / Giphy HTTPS bağlantısı", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) { Text(localizedText(lang, "Ekle", "Add"), fontSize = 11.sp) }
+                                    }
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        gifPresets.forEach { preset ->
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier
+                                                    .width(74.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(DressKitStyle.secondarySurface())
+                                                    .clickable {
+                                                        mediaType = "gif"
+                                                        mediaBase64 = preset.dataUrl
+                                                        mediaUrl = ""
+                                                        showGifDrawer = false
+                                                    }
+                                                    .padding(4.dp)
+                                            ) {
                                                 CommentMediaPreview(
-                                                    dataUrl = c.mediaBase64,
-                                                    remoteUrl = c.mediaUrl,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 96.dp, max = 180.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
+                                                    dataUrl = preset.dataUrl,
+                                                    remoteUrl = "",
+                                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))
                                                 )
+                                                Text(preset.display(lang), color = primaryInk, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                }
 
-                if (showGifDrawer) {
-                    Surface(
-                        color = DressKitStyle.cardSurface(),
-                        border = BorderStroke(1.dp, DressKitStyle.borderColor()),
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = externalGifInput,
-                                    onValueChange = { externalGifInput = it },
-                                    singleLine = true,
-                                    placeholder = { Text("Tenor / Giphy HTTPS link...", fontSize = 11.sp) },
+                        if (mediaBase64.isNotBlank() || mediaUrl.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CommentMediaPreview(
+                                    dataUrl = mediaBase64,
+                                    remoteUrl = mediaUrl,
+                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))
+                                )
+                                Text(
+                                    text = if (mediaType == "gif") {
+                                        localizedText(lang, "GIF eklendi", "GIF attached")
+                                    } else {
+                                        localizedText(lang, "Fotoğraf eklendi", "Photo attached")
+                                    },
+                                    color = DressKitStyle.accentColor(),
+                                    fontSize = 12.sp,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Button(
-                                    onClick = {
-                                        if (AnimatedGifGenerator.isSafeExternalGifUrl(externalGifInput)) {
-                                            mediaType = "gif"
-                                            mediaBase64 = ""
-                                            mediaUrl = externalGifInput.trim()
-                                            externalGifInput = ""
-                                            showGifDrawer = false
-                                        } else {
-                                            Toast.makeText(context, "Sadece Tenor / Giphy HTTPS bağlantısı", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) { Text("Ekle", fontSize = 11.sp) }
+                                IconButton(onClick = { mediaType = "none"; mediaBase64 = ""; mediaUrl = "" }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Kaldır", tint = Color(0xFFF43F5E), modifier = Modifier.size(16.dp))
+                                }
                             }
-                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                gifPresets.forEach { preset ->
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
+                        }
+
+                        HorizontalDivider(thickness = 1.dp, color = DressKitStyle.borderColor())
+
+                        Surface(color = DressKitStyle.cardSurface(), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = 10.dp,
+                                        end = 10.dp,
+                                        top = 10.dp,
+                                        bottom = effectiveComposerBottomPad
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                IconButton(onClick = {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        launchCommentCamera()
+                                    } else {
+                                        commentCamPermLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.PhotoCamera, contentDescription = localizedText(lang, "Kamera", "Camera"), tint = primaryInk, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.PhotoLibrary, contentDescription = localizedText(lang, "Galeri", "Gallery"), tint = primaryInk, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = { showGifDrawer = !showGifDrawer }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.Gif, contentDescription = "GIF", tint = DressKitStyle.accentColor(), modifier = Modifier.size(22.dp))
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = DressKitStyle.secondarySurface(),
+                                    border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 40.dp)
+                                ) {
+                                    Box(
                                         modifier = Modifier
-                                            .width(74.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(DressKitStyle.secondarySurface())
-                                            .clickable {
-                                                mediaType = "gif"
-                                                mediaBase64 = preset.dataUrl
-                                                mediaUrl = ""
-                                                showGifDrawer = false
-                                            }
-                                            .padding(4.dp)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.CenterStart
                                     ) {
-                                        CommentMediaPreview(
-                                            dataUrl = preset.dataUrl,
-                                            remoteUrl = "",
-                                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))
+                                        if (textInput.isEmpty()) {
+                                            Text(
+                                                text = localizedText(lang, "Yorum yaz...", "Add a comment..."),
+                                                color = secondaryInk,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = textInput,
+                                            onValueChange = { textInput = it.take(500) },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = primaryInk,
+                                                fontSize = 13.sp
+                                            ),
+                                            cursorBrush = SolidColor(DressKitStyle.accentColor()),
+                                            modifier = Modifier.fillMaxWidth()
                                         )
-                                        Text(preset.display(lang), color = primaryInk, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (sending) DressKitStyle.accentColor().copy(alpha = 0.5f) else DressKitStyle.accentColor(),
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = !sending) {
+                                            if (sending) return@clickable
+                                            if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                showUsernameGate = true
+                                                return@clickable
+                                            }
+                                            sending = true
+                                            scope.launch {
+                                                SocialFeedService.addComment(
+                                                    context = context,
+                                                    myProfile = currentProfile,
+                                                    post = post,
+                                                    text = textInput,
+                                                    mediaType = mediaType,
+                                                    mediaBase64 = mediaBase64,
+                                                    mediaUrl = mediaUrl
+                                                ).onSuccess { created ->
+                                                    comments = comments + created
+                                                    textInput = ""
+                                                    mediaType = "none"
+                                                    mediaBase64 = ""
+                                                    mediaUrl = ""
+                                                }.onFailure { err ->
+                                                    if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
+                                                    else Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
+                                                }
+                                                sending = false
+                                            }
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.Send,
+                                            contentDescription = localizedText(lang, "Gönder", "Send"),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-
-                if (mediaBase64.isNotBlank() || mediaUrl.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CommentMediaPreview(
-                            dataUrl = mediaBase64,
-                            remoteUrl = mediaUrl,
-                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))
-                        )
-                        Text(
-                            text = if (mediaType == "gif") "GIF eklendi" else "Fotoğraf eklendi",
-                            color = DressKitStyle.accentColor(),
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { mediaType = "none"; mediaBase64 = ""; mediaUrl = "" }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Kaldır", tint = Color(0xFFF43F5E), modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                Surface(color = DressKitStyle.cardSurface(), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(onClick = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                launchCommentCamera()
-                            } else {
-                                commentCamPermLauncher.launch(Manifest.permission.CAMERA)
-                            }
-                        }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.PhotoCamera, contentDescription = "Kamera", tint = primaryInk, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Galeri", tint = primaryInk, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { showGifDrawer = !showGifDrawer }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.Gif, contentDescription = "GIF", tint = DressKitStyle.accentColor(), modifier = Modifier.size(24.dp))
-                        }
-                        OutlinedTextField(
-                            value = textInput,
-                            onValueChange = { textInput = it.take(500) },
-                            placeholder = { Text(localizedText(lang, "Yorum yaz...", "Add comment..."), fontSize = 13.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                if (sending) return@IconButton
-                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
-                                    showUsernameGate = true
-                                    return@IconButton
-                                }
-                                sending = true
-                                scope.launch {
-                                    SocialFeedService.addComment(
-                                        context = context,
-                                        myProfile = currentProfile,
-                                        post = post,
-                                        text = textInput,
-                                        mediaType = mediaType,
-                                        mediaBase64 = mediaBase64,
-                                        mediaUrl = mediaUrl
-                                    ).onSuccess { created ->
-                                        comments = comments + created
-                                        textInput = ""
-                                        mediaType = "none"
-                                        mediaBase64 = ""
-                                        mediaUrl = ""
-                                    }.onFailure { err ->
-                                        if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
-                                        else Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
-                                    }
-                                    sending = false
-                                }
-                            },
-                            enabled = !sending
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Gönder", tint = DressKitStyle.accentColor())
                         }
                     }
                 }

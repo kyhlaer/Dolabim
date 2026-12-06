@@ -110,6 +110,7 @@ fun WardrobeScreen(
     onAddFromGallery: () -> Unit,
     onOpenSettings: () -> Unit,
     onCheckAllWishlistPrices: () -> Unit = {},
+    onWishlistOpened: () -> Unit = {},
     isCheckingPrices: Boolean = false,
     gridState: LazyGridState = rememberLazyGridState()
 ) {
@@ -372,7 +373,10 @@ fun WardrobeScreen(
                         onClick = {
                             val next = !wishlistOnly
                             wishlistOnly = next
-                            if (next) favoritesOnly = false
+                            if (next) {
+                                favoritesOnly = false
+                                onWishlistOpened()
+                            }
                         }
                     )
                 }

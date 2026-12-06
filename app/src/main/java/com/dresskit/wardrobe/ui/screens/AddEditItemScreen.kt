@@ -134,6 +134,7 @@ fun AddEditItemScreen(
         useCatalogPhotos: Boolean,
         notes: String,
         isWishlist: Boolean,
+        excludeFromOutfits: Boolean,
         priceText: String,
         productUrl: String,
         lastCheckedPrice: Double,
@@ -189,6 +190,9 @@ fun AddEditItemScreen(
     }
     var isWishlist by remember(existingItem?.id) {
         mutableStateOf(existingItem?.isWishlist ?: false)
+    }
+    var excludeFromOutfits by remember(existingItem?.id) {
+        mutableStateOf(existingItem?.excludeFromOutfits ?: false)
     }
     var priceText by remember(existingItem?.id) {
         mutableStateOf(existingItem?.priceText ?: "")
@@ -312,6 +316,7 @@ fun AddEditItemScreen(
         useOriginalPhotos = false
         useCatalogPhotos = false
         isWishlist = false
+        excludeFromOutfits = false
         priceText = ""
         productUrl = ""
         lastCheckedPrice = 0.0
@@ -417,6 +422,7 @@ fun AddEditItemScreen(
                                     useCatalogPhotos,
                                     notes.trim(),
                                     isWishlist,
+                                    excludeFromOutfits,
                                     priceText.trim(),
                                     com.dresskit.wardrobe.data.ProductMetadataParser.upgradeHttpToHttps(productUrl)
                                         .ifEmpty { PriceTrackerService.normalizeProductUrl(productUrl) },
@@ -456,6 +462,7 @@ fun AddEditItemScreen(
                                 useCatalogPhotos,
                                 notes.trim(),
                                 isWishlist,
+                                excludeFromOutfits,
                                 priceText.trim(),
                                 com.dresskit.wardrobe.data.ProductMetadataParser.upgradeHttpToHttps(productUrl)
                                     .ifEmpty { PriceTrackerService.normalizeProductUrl(productUrl) },
@@ -1343,6 +1350,12 @@ fun AddEditItemScreen(
                     }
                 }
             }
+
+            // 6b. Exclude from automatic outfit suggestions
+            com.dresskit.wardrobe.ui.components.ExcludeFromOutfitsCard(
+                checked = excludeFromOutfits,
+                onToggle = { excludeFromOutfits = !excludeFromOutfits }
+            )
 
             // 7. Notes
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

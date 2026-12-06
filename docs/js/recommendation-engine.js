@@ -771,11 +771,12 @@ export function suggestOutfits({
   genderPref = 'UNISEX',
   flatteringColors = new Set()
 }) {
-  if (!items || items.length < 2) return [];
+  const eligible = (items || []).filter((i) => !i.isWishlist && !i.excludeFromOutfits);
+  if (eligible.length < 2) return [];
   const femSubs = new Set(['SKIRT', 'DRESS', 'HEELS', 'CROP_TOP']);
   const pool = genderPref === 'MALE'
-    ? (items.filter((i) => !femSubs.has(i.subCategory)).length >= 2 ? items.filter((i) => !femSubs.has(i.subCategory)) : items)
-    : items;
+    ? (eligible.filter((i) => !femSubs.has(i.subCategory)).length >= 2 ? eligible.filter((i) => !femSubs.has(i.subCategory)) : eligible)
+    : eligible;
 
   const tops = pool.filter((i) => i.category === 'TOP');
   const bottoms = pool.filter((i) => i.category === 'BOTTOM');
@@ -896,18 +897,19 @@ export function generateTravelPlan({
   genderPref = 'UNISEX',
   flatteringColors = new Set()
 }) {
-  if (!items || items.length < 2 || !forecasts || forecasts.length === 0) {
+  const eligible = (items || []).filter((i) => !i.isWishlist && !i.excludeFromOutfits);
+  if (eligible.length < 2 || !forecasts || forecasts.length === 0) {
     return { destinationLabel, dayPlans: [], packingChecklist: [] };
   }
   const daysCount = Math.min(7, Math.max(2, tripDays));
   const activeDays = Array.from({ length: daysCount }, (_, i) => forecasts[i] || forecasts[forecasts.length - 1]);
   const domCond = activeDays[0].condition;
 
-  const bottoms = items.filter((i) => i.category === 'BOTTOM').sort((a, b) => weatherScore(b, domCond) - weatherScore(a, domCond)).slice(0, daysCount <= 3 ? 2 : 3);
-  const outer = items.filter((i) => i.category === 'OUTERWEAR').sort((a, b) => weatherScore(b, domCond) - weatherScore(a, domCond)).slice(0, activeDays.every((d) => d.condition === 'HOT') ? 0 : 2);
-  const shoes = items.filter((i) => i.category === 'SHOES').sort((a, b) => weatherScore(b, domCond) - weatherScore(a, domCond)).slice(0, daysCount >= 5 ? 2 : 1);
-  const basePool = [...items.filter((i) => ['TOP', 'SUIT', 'ACCESSORY'].includes(i.category)), ...bottoms, ...outer, ...shoes];
-  const travelPool = basePool.length >= 2 ? [...new Map(basePool.map((x) => [x.id, x])).values()] : items;
+  const bottoms = eligible.filter((i) => i.category === 'BOTTOM').sort((a, b) => weatherScore(b, domCond) - weatherScore(a, domCond)).slice(0, daysCount <= 3 ? 2 : 3);
+  const outer = eligible.filter((i) => i.category === 'OUTERWEAR').sort((a, b) => weatherScore(b, domCond) - weatherScore(a, domCond)).slice(0, activeDays.every((d) => d.condition === 'HOT') ? 0 : 2);
+  const shoes = eligible.filter((i) => i.category === 'SHOES').sort((a, b) => weatherScore(b, domCond) - weatherScore(a, domCond)).slice(0, daysCount >= 5 ? 2 : 1);
+  const basePool = [...eligible.filter((i) => ['TOP', 'SUIT', 'ACCESSORY'].includes(i.category)), ...bottoms, ...outer, ...shoes];
+  const travelPool = basePool.length >= 2 ? [...new Map(basePool.map((x) => [x.id, x])).values()] : eligible;
 
   const recentSignatures = [];
   const lastPrimary = new Set();
@@ -1387,7 +1389,7 @@ export function suggestMoodOutfit({
   genderPref = 'UNISEX',
   flatteringColors = new Set()
 }) {
-  const closet = (items || []).filter((i) => !i.isWishlist);
+  const closet = (items || []).filter((i) => !i.isWishlist && !i.excludeFromOutfits);
   if (closet.length < 2) return null;
 
   const femSubs = new Set(['SKIRT', 'DRESS', 'HEELS', 'CROP_TOP']);

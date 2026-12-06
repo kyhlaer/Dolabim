@@ -1428,7 +1428,20 @@ export async function fetchProductPrice(rawUrl, opts = {}) {
 // 10. Wishlist Auto-Check & Notification Helpers
 // ---------------------------------------------------------------------------
 
-export function shouldRunAutoPriceCheck(intervalMs = 12 * 60 * 60 * 1000) {
+export const AUTO_PRICE_CHECK_INTERVAL_MS = 45 * 60 * 1000; // 45 minutes (1:1 with Android)
+const PRICE_EPSILON = 0.5;
+const MAX_PRICE_HISTORY_POINTS = 20;
+
+export function calculateDiscountPercent(originalPrice, currentPrice) {
+  const orig = Number(originalPrice);
+  const cur = Number(currentPrice);
+  if (!Number.isFinite(orig) || !Number.isFinite(cur) || orig <= 0 || cur <= 0 || cur >= orig - PRICE_EPSILON) {
+    return 0;
+  }
+  return Math.max(0, Math.min(99, Math.round(((orig - cur) / orig) * 100)));
+}
+
+export function shouldRunAutoPriceCheck(intervalMs = AUTO_PRICE_CHECK_INTERVAL_MS) {
   if (!isPriceReminderEnabled()) return false;
   try {
     const last = Number(window.localStorage?.getItem(LAST_AUTO_CHECK_KEY) || 0);
@@ -1457,25 +1470,94 @@ export async function requestPriceNotificationPermission() {
   }
 }
 
-export function applyFetchedPriceToItem(item, fetchedPrice, _lang = 'TR') {
+export function applyFetchedPriceToItem(item, fetchedPrice, _lang = 'TR', nowMs = Date.now()) {
   const newPrice = Number(fetchedPrice);
   if (!item || !Number.isFinite(newPrice) || newPrice <= 0) {
-    return { updatedItem: item, dropped: false, previousPrice: 0, newPrice: 0, formatted: '' };
+    return {
+      updatedItem: item,
+      dropped: false,
+      priceIncreased: false,
+      discountEnded: false,
+      changed: false,
+      previousPrice: 0,
+      newPrice: 0,
+      discountPercent: 0,
+      formatted: ''
+    };
   }
-  const existingParsed = item.lastCheckedPrice > 0 ? item.lastCheckedPrice : (parsePrice(item.priceText) || 0);
-  const dropped = existingParsed > 0 && newPrice < existingParsed - 0.5;
+  const currentPrice = Number(item.lastCheckedPrice) > 0
+    ? Number(item.lastCheckedPrice)
+    : (parsePrice(item.priceText) || 0);
+  const hadActiveDiscount = Boolean(item.priceDropped) && Number(item.previousPrice) > currentPrice + PRICE_EPSILON;
+  const originalPrice = hadActiveDiscount
+    ? Number(item.previousPrice)
+    : (currentPrice > 0 ? currentPrice : newPrice);
   const formatted = formatPrice(newPrice, item.priceText || 'TL');
+
+  let dropped = false;
+  let priceIncreased = false;
+  let discountEnded = false;
+  let nextPriceDropped = false;
+  let nextPreviousPrice = 0;
+  let notifyFromPrice = 0;
+
+  if (currentPrice > 0 && newPrice < currentPrice - PRICE_EPSILON) {
+    const refOriginal = Math.max(originalPrice, currentPrice);
+    dropped = true;
+    notifyFromPrice = currentPrice;
+    nextPriceDropped = newPrice < refOriginal - PRICE_EPSILON;
+    nextPreviousPrice = nextPriceDropped ? refOriginal : 0;
+  } else if (currentPrice > 0 && newPrice > currentPrice + PRICE_EPSILON) {
+    priceIncreased = true;
+    if (hadActiveDiscount && newPrice < originalPrice - PRICE_EPSILON) {
+      // Partial price rise: still discounted vs original pre-discount price
+      nextPriceDropped = true;
+      nextPreviousPrice = originalPrice;
+    } else {
+      // Price reached or exceeded pre-discount original price (or non-discounted item rose)
+      discountEnded = Boolean(item.priceDropped);
+      nextPriceDropped = false;
+      nextPreviousPrice = 0;
+    }
+  } else {
+    // Unchanged price or first baseline check: keep only a genuinely valid discount
+    const stillValidDiscount = Boolean(item.priceDropped) && Number(item.previousPrice) > newPrice + PRICE_EPSILON;
+    discountEnded = Boolean(item.priceDropped) && !stillValidDiscount;
+    nextPriceDropped = stillValidDiscount;
+    nextPreviousPrice = stillValidDiscount ? Number(item.previousPrice) : 0;
+  }
+
+  const discountPercent = nextPriceDropped ? calculateDiscountPercent(nextPreviousPrice, newPrice) : 0;
+  const prevHistory = Array.isArray(item.priceHistory) ? item.priceHistory : [];
+  const lastRecorded = prevHistory.length > 0 ? prevHistory[prevHistory.length - 1] : null;
+  const shouldRecordPoint = !lastRecorded || Math.abs(Number(lastRecorded.price) - newPrice) > PRICE_EPSILON;
+  const nextHistory = shouldRecordPoint
+    ? [...prevHistory, { price: newPrice, checkedAtMs: nowMs }].slice(-MAX_PRICE_HISTORY_POINTS)
+    : prevHistory;
+
+  const changed =
+    Math.abs(newPrice - currentPrice) > PRICE_EPSILON ||
+    item.priceText !== formatted ||
+    Boolean(item.priceDropped) !== nextPriceDropped ||
+    Math.abs((Number(item.previousPrice) || 0) - nextPreviousPrice) > PRICE_EPSILON ||
+    Number(item.lastCheckedPrice || 0) <= 0;
+
   return {
     dropped,
-    previousPrice: dropped ? existingParsed : 0,
+    priceIncreased,
+    discountEnded,
+    changed,
+    previousPrice: notifyFromPrice,
     newPrice,
+    discountPercent,
     formatted,
     updatedItem: {
       ...item,
       priceText: formatted,
       lastCheckedPrice: newPrice,
-      previousPrice: dropped ? existingParsed : (item.previousPrice || 0),
-      priceDropped: dropped ? true : (existingParsed > 0 && newPrice > existingParsed ? false : Boolean(item.priceDropped))
+      previousPrice: nextPreviousPrice,
+      priceDropped: nextPriceDropped,
+      priceHistory: nextHistory
     }
   };
 }

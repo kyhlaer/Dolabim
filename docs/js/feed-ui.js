@@ -644,54 +644,244 @@ export function openPostCommentsModal({
   photoMap = new Map(),
   onProfileUpdated,
   pickFilesFromInput,
-  onOpenPublicProfile
+  onOpenPublicProfile,
+  onRefreshPosts
 }) {
   let mediaType = 'none';
   let mediaBase64 = '';
   let mediaUrl = '';
   let showGifs = false;
   let sending = false;
+  let activePhotoIdx = 0;
   const presets = getGifPresets(lang);
+  const postPhotos = post.mediaType === 'photo' && Array.isArray(post.photos) ? post.photos.filter(Boolean) : [];
+  const coverSrc = postPhotos[0] || (post.mediaType === 'video' ? post.posterBase64 : '') || '';
+  const authorLabel = post.ownerUsername ? `@${post.ownerUsername}` : (post.ownerDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
+  const authorDisplay = post.ownerDisplayName || authorLabel;
+  const likeState = feedLikesCache.get(post.postId) || { count: Number(post.likeCount) || 0, liked: false };
 
   openModal({
-    title: localizedText(lang, 'Yorumlar', 'Comments'),
-    fullscreen: true,
+    title: '',
+    hideCloseX: true,
+    fullscreen: false,
+    panelClass: 'comments-split-modal',
     bodyHtml: `
-      <div style="display:flex; flex-direction:column; gap:10px;">
-        <div id="cmList" style="display:flex; flex-direction:column; gap:8px;">
-          <div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'Yorumlar yükleniyor...', 'Loading comments...')}</div>
-        </div>
-        <div id="cmGifDrawer" style="display:none; flex-direction:column; gap:8px;" class="card">
-          <div style="display:flex; gap:6px;">
-            <input id="cmExtGifUrl" class="input-field" placeholder="Tenor / Giphy HTTPS GIF URL..." style="flex:1; padding:8px 10px; font-size:12px;" />
-            <button type="button" class="btn-secondary btn-sm" id="cmAddExtGifBtn">${localizedText(lang, 'Ekle', 'Add')}</button>
+      <div class="comments-split-shell" id="cmSplitShell">
+        <section class="comments-post-pane" aria-label="${localizedText(lang, 'Gönderi Önizlemesi', 'Post Preview')}">
+          <div class="comments-post-card">
+            <div class="comments-post-header">
+              <div class="comments-post-author" id="cmPostAuthorBtn">
+                ${avatarCircleHtml(post.ownerAvatar, authorDisplay, 32)}
+                <div class="comments-post-author-meta">
+                  <span class="comments-post-author-name">${escHtml(authorDisplay)}</span>
+                  <span class="comments-post-author-sub">${post.ownerUsername ? `@${escHtml(post.ownerUsername)} · ` : ''}${escHtml(fmtSocialRel(post.createdAtMs))}</span>
+                </div>
+              </div>
+              <div class="comments-post-actions">
+                <button type="button" class="social-action-btn ${likeState.liked ? 'liked' : ''}" id="cmPostLikeBtn" aria-pressed="${Boolean(likeState.liked)}">
+                  ${svgIcon(likeState.liked ? 'favoriteFilled' : 'favoriteBorder', 18)} <span id="cmPostLikeCount">${likeState.count || 0}</span>
+                </button>
+              </div>
+            </div>
+            ${coverSrc ? `
+              <div class="comments-post-media-wrap" id="cmPostMediaWrap">
+                <img class="comments-post-media-img" id="cmPostMediaImg" src="${escHtml(safeImgSrc(coverSrc))}" alt="${escHtml(post.caption || authorDisplay)}" />
+                ${postPhotos.length > 1 ? `
+                  <span class="comments-post-media-counter" id="cmPostMediaCounter">1/${postPhotos.length}</span>
+                  <button type="button" class="comments-post-media-nav prev" id="cmPostPrevImg" aria-label="${localizedText(lang, 'Önceki', 'Previous')}">${svgIcon('chevronLeft', 18)}</button>
+                  <button type="button" class="comments-post-media-nav next" id="cmPostNextImg" aria-label="${localizedText(lang, 'Sonraki', 'Next')}">${svgIcon('chevronRight', 18)}</button>
+                ` : ''}
+                ${post.mediaType === 'video' ? `<span class="comments-post-media-counter">${localizedText(lang, 'Video', 'Video')}</span>` : ''}
+              </div>
+            ` : ''}
+            ${post.caption ? `<div class="comments-post-caption">${escHtml(post.caption)}</div>` : ''}
           </div>
-          <div class="gif-grid">
-            ${presets.map((g) => `
-              <button type="button" class="gif-tile" data-gif-id="${escHtml(g.id)}">
-                <img src="${escHtml(g.dataUrl)}" alt="${escHtml(g.label)}" />
-                <span style="font-size:10px; color:var(--ink-muted);">${escHtml(g.label)}</span>
-              </button>
-            `).join('')}
+          <div class="comments-post-compact-bar" id="cmPostCompactBar">
+            ${coverSrc ? `<img class="comments-compact-thumb" id="cmCompactThumb" src="${escHtml(safeImgSrc(coverSrc))}" alt="" />` : avatarCircleHtml(post.ownerAvatar, authorDisplay, 36)}
+            <div class="comments-compact-meta" id="cmCompactAuthorBtn" style="cursor:pointer;">
+              <span class="comments-compact-author">${escHtml(authorLabel)}</span>
+              <span class="comments-compact-caption">${escHtml(post.caption || localizedText(lang, 'Gönderiye yorum yapıyorsun', 'Commenting on this post'))}</span>
+            </div>
           </div>
-        </div>
-        <div id="cmDraftMedia" style="display:none; align-items:center; gap:8px;" class="card"></div>
-      </div>
-    `,
-    footerHtml: `
-      <div style="display:flex; width:100%; align-items:center; gap:6px;">
-        <button type="button" class="btn-icon-ghost" id="cmCamBtn" title="${localizedText(lang, 'Kamera', 'Camera')}">${svgIcon('camera', 19)}</button>
-        <button type="button" class="btn-icon-ghost" id="cmGalBtn" title="${localizedText(lang, 'Galeri / GIF', 'Gallery / GIF')}">${svgIcon('photoLibrary', 19)}</button>
-        <button type="button" class="btn-icon-ghost" id="cmGifBtn" title="GIF" style="color:var(--accent);">${svgIcon('gif', 22)}</button>
-        <input id="cmTextInput" class="input-field" maxlength="500" placeholder="${localizedText(lang, 'Yorum yaz...', 'Add a comment...')}" style="flex:1; padding:9px 10px;" />
-        <button type="button" class="btn-primary btn-sm" id="cmSendBtn">${svgIcon('send', 16)}</button>
+        </section>
+
+        <section class="comments-sheet-pane" id="cmSheetPane" aria-label="${localizedText(lang, 'Yorumlar', 'Comments')}">
+          <div class="comments-sheet-drag-zone" id="cmDragZone">
+            <div class="comments-sheet-handle" aria-hidden="true"><span></span></div>
+            <div class="comments-sheet-header">
+              <h3 class="comments-sheet-title" id="cmHeaderTitle">${localizedText(lang, 'Yorumlar', 'Comments')}</h3>
+              <button type="button" class="btn-icon-ghost" id="cmCloseBtn" aria-label="${localizedText(lang, 'Kapat', 'Close')}">${svgIcon('close', 20)}</button>
+            </div>
+          </div>
+
+          <div class="comments-scroll-list" id="cmList">
+            <div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'Yorumlar yükleniyor...', 'Loading comments...')}</div>
+          </div>
+
+          <div class="comments-extras-zone">
+            <div id="cmGifDrawer" style="display:none; flex-direction:column; gap:8px; margin-bottom:6px;" class="card">
+              <div style="display:flex; gap:6px;">
+                <input id="cmExtGifUrl" class="input-field" placeholder="Tenor / Giphy HTTPS GIF URL..." style="flex:1; padding:8px 10px; font-size:12px;" />
+                <button type="button" class="btn-secondary btn-sm" id="cmAddExtGifBtn">${localizedText(lang, 'Ekle', 'Add')}</button>
+              </div>
+              <div class="gif-grid">
+                ${presets.map((g) => `
+                  <button type="button" class="gif-tile" data-gif-id="${escHtml(g.id)}">
+                    <img src="${escHtml(g.dataUrl)}" alt="${escHtml(g.label)}" />
+                    <span style="font-size:10px; color:var(--ink-muted);">${escHtml(g.label)}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            <div id="cmDraftMedia" style="display:none; align-items:center; gap:8px; margin-bottom:6px;" class="card"></div>
+          </div>
+
+          <div class="comments-composer-bar">
+            <button type="button" class="btn-icon-ghost" id="cmCamBtn" title="${localizedText(lang, 'Kamera', 'Camera')}">${svgIcon('camera', 20)}</button>
+            <button type="button" class="btn-icon-ghost" id="cmGalBtn" title="${localizedText(lang, 'Galeri / GIF', 'Gallery / GIF')}">${svgIcon('photoLibrary', 20)}</button>
+            <button type="button" class="btn-icon-ghost" id="cmGifBtn" title="GIF" style="color:var(--accent);">${svgIcon('gif', 22)}</button>
+            <input id="cmTextInput" class="input-field" maxlength="500" placeholder="${localizedText(lang, 'Yorum yaz...', 'Add a comment...')}" />
+            <button type="button" class="comments-send-btn" id="cmSendBtn" aria-label="${localizedText(lang, 'Gönder', 'Send')}">${svgIcon('send', 17)}</button>
+          </div>
+        </section>
       </div>
     `,
     onMount: async (close, modalEl) => {
       const myUid = getStoredUid();
+      const panelEl = modalEl.querySelector('.comments-split-modal');
+      const sheetPane = modalEl.querySelector('#cmSheetPane');
+      const dragZone = modalEl.querySelector('#cmDragZone');
       const listEl = modalEl.querySelector('#cmList');
+      const titleEl = modalEl.querySelector('#cmHeaderTitle');
       const gifDrawer = modalEl.querySelector('#cmGifDrawer');
       const draftBox = modalEl.querySelector('#cmDraftMedia');
+      const textInputEl = modalEl.querySelector('#cmTextInput');
+
+      modalEl.querySelector('#cmCloseBtn')?.addEventListener('click', close);
+
+      const openProfile = (uid) => {
+        if (!uid) return;
+        close();
+        onOpenPublicProfile?.(uid, false);
+      };
+      modalEl.querySelector('#cmPostAuthorBtn')?.addEventListener('click', () => openProfile(post.ownerUid));
+      modalEl.querySelector('#cmCompactAuthorBtn')?.addEventListener('click', () => openProfile(post.ownerUid));
+
+      const openPostPhotoZoom = () => {
+        const currentSrc = postPhotos[activePhotoIdx] || coverSrc;
+        if (!currentSrc) return;
+        openModal({
+          title: authorDisplay,
+          fullscreen: true,
+          bodyHtml: `<div style="display:flex; align-items:center; justify-content:center; height:100%;"><img src="${escHtml(safeImgSrc(currentSrc))}" style="max-width:100%; max-height:100%; object-fit:contain;" /></div>`,
+          footerHtml: `<button type="button" class="btn-primary" id="cmFsCloseBtn" style="width:100%;">${escHtml(localizedText(lang, 'Kapat', 'Close'))}</button>`,
+          onMount: (c, m) => m.querySelector('#cmFsCloseBtn')?.addEventListener('click', c)
+        });
+      };
+
+      const updatePostPhoto = (delta) => {
+        if (postPhotos.length <= 1) return;
+        activePhotoIdx = (activePhotoIdx + delta + postPhotos.length) % postPhotos.length;
+        const img = modalEl.querySelector('#cmPostMediaImg');
+        const cnt = modalEl.querySelector('#cmPostMediaCounter');
+        if (img) img.src = safeImgSrc(postPhotos[activePhotoIdx]);
+        if (cnt) cnt.textContent = `${activePhotoIdx + 1}/${postPhotos.length}`;
+      };
+
+      modalEl.querySelector('#cmPostPrevImg')?.addEventListener('click', (e) => { e.stopPropagation(); updatePostPhoto(-1); });
+      modalEl.querySelector('#cmPostNextImg')?.addEventListener('click', (e) => { e.stopPropagation(); updatePostPhoto(1); });
+      modalEl.querySelector('#cmPostMediaWrap')?.addEventListener('click', openPostPhotoZoom);
+      modalEl.querySelector('#cmCompactThumb')?.addEventListener('click', openPostPhotoZoom);
+
+      // Post like toggle inside split/preview modal
+      let togglingLike = false;
+      modalEl.querySelector('#cmPostLikeBtn')?.addEventListener('click', async () => {
+        if (togglingLike) return;
+        togglingLike = true;
+        try {
+          const ok = await requireUsernameOrPrompt(
+            { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+            localizedText(lang, 'Gönderi beğenmek için önce kullanıcı adı oluşturmalısın.', 'Create a username before liking posts.')
+          );
+          if (!ok) return;
+          const likedNow = await togglePostLike(post, loadLocalProfile());
+          const prev = feedLikesCache.get(post.postId) || { count: Number(post.likeCount) || 0, liked: false };
+          const nextCount = Math.max(0, prev.count + (likedNow === prev.liked ? 0 : likedNow ? 1 : -1));
+          feedLikesCache.set(post.postId, { liked: likedNow, count: nextCount });
+          const btn = modalEl.querySelector('#cmPostLikeBtn');
+          if (btn) {
+            btn.classList.toggle('liked', likedNow);
+            btn.setAttribute('aria-pressed', String(likedNow));
+            btn.innerHTML = `${svgIcon(likedNow ? 'favoriteFilled' : 'favoriteBorder', 18)} <span id="cmPostLikeCount">${nextCount}</span>`;
+          }
+          onRefreshPosts?.();
+        } catch (err) {
+          showToast(sanitizeErrorMessage(err));
+        } finally {
+          togglingLike = false;
+        }
+      });
+
+      // Drag handle downward swipe to dismiss on mobile
+      if (dragZone && sheetPane) {
+        let dragStartY = 0;
+        let dragDy = 0;
+        let draggingSheet = false;
+        dragZone.addEventListener('pointerdown', (e) => {
+          if (e.target.closest('button')) return;
+          if (window.innerWidth > 768) return;
+          draggingSheet = true;
+          dragStartY = e.clientY;
+          dragDy = 0;
+          sheetPane.style.transition = 'none';
+          dragZone.setPointerCapture(e.pointerId);
+        });
+        dragZone.addEventListener('pointermove', (e) => {
+          if (!draggingSheet) return;
+          dragDy = Math.max(0, e.clientY - dragStartY);
+          sheetPane.style.transform = `translateY(${dragDy}px)`;
+        });
+        const finishSheetDrag = () => {
+          if (!draggingSheet) return;
+          draggingSheet = false;
+          sheetPane.style.transition = 'transform 0.18s ease';
+          if (dragDy > 72) {
+            close();
+          } else {
+            sheetPane.style.transform = '';
+          }
+          dragDy = 0;
+        };
+        dragZone.addEventListener('pointerup', finishSheetDrag);
+        dragZone.addEventListener('pointercancel', finishSheetDrag);
+      }
+
+      // Keyboard open compact preview detection on mobile (visualViewport + focus)
+      const syncCompactKeyboardMode = () => {
+        if (!panelEl) return;
+        const isMobile = window.innerWidth <= 768;
+        const vv = window.visualViewport;
+        const kbOpen = isMobile && (
+          (vv && (window.innerHeight - vv.height) > 110) ||
+          (document.activeElement === textInputEl && window.innerHeight < 580)
+        );
+        panelEl.classList.toggle('is-kb-open', Boolean(kbOpen));
+      };
+      window.visualViewport?.addEventListener('resize', syncCompactKeyboardMode, { passive: true });
+      window.addEventListener('resize', syncCompactKeyboardMode, { passive: true });
+      textInputEl?.addEventListener('focus', syncCompactKeyboardMode);
+      textInputEl?.addEventListener('blur', () => setTimeout(syncCompactKeyboardMode, 80));
+
+      const cleanupListeners = () => {
+        window.visualViewport?.removeEventListener('resize', syncCompactKeyboardMode);
+        window.removeEventListener('resize', syncCompactKeyboardMode);
+      };
+      const origClose = close;
+      const wrappedClose = (...args) => {
+        cleanupListeners();
+        return origClose(...args);
+      };
+      modalEl.querySelector('#cmCloseBtn')?.addEventListener('click', () => cleanupListeners(), { once: true });
 
       const updateDraftPreview = () => {
         const src = mediaType === 'gif' && mediaUrl ? mediaUrl : mediaBase64;
@@ -703,7 +893,7 @@ export function openPostCommentsModal({
         draftBox.style.display = 'flex';
         draftBox.innerHTML = `
           <img src="${escHtml(src)}" style="width:54px; height:54px; border-radius:8px; object-fit:cover;" />
-          <span class="accent-note" style="flex:1; font-size:12px;">${mediaType === 'gif' ? 'GIF seçildi' : 'Fotoğraf eklendi'}</span>
+          <span class="accent-note" style="flex:1; font-size:12px;">${mediaType === 'gif' ? localizedText(lang, 'GIF seçildi', 'GIF attached') : localizedText(lang, 'Fotoğraf eklendi', 'Photo attached')}</span>
           <button type="button" class="btn-secondary btn-sm" id="cmClearMediaBtn">${svgIcon('close', 14)}</button>
         `;
         draftBox.querySelector('#cmClearMediaBtn')?.addEventListener('click', () => {
@@ -713,12 +903,15 @@ export function openPostCommentsModal({
       };
 
       const renderComments = (comments) => {
+        if (titleEl) {
+          titleEl.textContent = localizedText(lang, `Yorumlar (${comments.length})`, `Comments (${comments.length})`);
+        }
         if (!comments.length) {
-          listEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'İlk yorumu sen yap, fotoğraf veya GIF gönder!', 'Be the first to comment or send a GIF!')}</div>`;
+          listEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'İlk yorumu sen yap, fotoğraf veya GIF gönder!', 'Write the first comment or send a photo/GIF!')}</div>`;
           return;
         }
         listEl.innerHTML = comments.map((c) => {
-          const cAuthor = c.authorUsername ? `@${c.authorUsername}` : (c.authorDisplayName || 'Kullanıcı');
+          const cAuthor = c.authorUsername ? `@${c.authorUsername}` : (c.authorDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
           const mSrc = safeCommentMediaSrc(c);
           const canDel = c.authorUid === myUid || post.ownerUid === myUid;
           return `
@@ -727,9 +920,13 @@ export function openPostCommentsModal({
               <div style="flex:1; min-width:0;">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                   <strong style="font-size:12px; cursor:pointer;" data-cm-user="${escHtml(c.authorUid)}">${escHtml(cAuthor)}</strong>
-                  <span class="muted-note" style="font-size:10.5px;">${fmtSocialRel(c.createdAtMs)} ${canDel ? `<button type="button" class="link-btn" data-cm-del="${escHtml(c.commentId)}" style="color:var(--danger); margin-left:4px;">✕</button>` : ''}</span>
+                  <span class="muted-note" style="font-size:10.5px; display:inline-flex; align-items:center; gap:6px;">
+                    ${fmtSocialRel(c.createdAtMs)}
+                    <button type="button" class="link-btn" data-cm-reply="${escHtml(cAuthor)}" title="${localizedText(lang, 'Yanıtla', 'Reply')}" style="color:var(--ink-muted); font-size:11px;">${localizedText(lang, 'Yanıtla', 'Reply')}</button>
+                    ${canDel ? `<button type="button" class="link-btn" data-cm-del="${escHtml(c.commentId)}" style="color:var(--danger);">✕</button>` : ''}
+                  </span>
                 </div>
-                ${c.text ? `<div style="font-size:13px; margin-top:3px; line-height:1.4;">${escHtml(c.text)}</div>` : ''}
+                ${c.text ? `<div style="font-size:13px; margin-top:3px; line-height:1.4; word-break:break-word;">${escHtml(c.text)}</div>` : ''}
                 ${mSrc ? `<img class="comment-media-img" src="${escHtml(mSrc)}" alt="" />` : ''}
               </div>
             </div>
@@ -747,15 +944,24 @@ export function openPostCommentsModal({
                 username: commentObj?.authorUsername || '',
                 lang
               }),
-              () => { close(); onOpenPublicProfile?.(uid, false); }
+              () => { wrappedClose(); onOpenPublicProfile?.(uid, false); }
             );
           } else {
             el.addEventListener('click', () => {
-              close();
+              wrappedClose();
               onOpenPublicProfile?.(uid, false);
             });
           }
         });
+        listEl.querySelectorAll('[data-cm-reply]').forEach((btn) => btn.addEventListener('click', () => {
+          const handle = btn.dataset.cmReply || '';
+          if (!textInputEl || !handle) return;
+          const prefix = `${handle} `;
+          if (!textInputEl.value.startsWith(prefix)) {
+            textInputEl.value = `${prefix}${textInputEl.value}`.slice(0, 500);
+          }
+          textInputEl.focus();
+        }));
         listEl.querySelectorAll('[data-cm-del]').forEach((btn) => btn.addEventListener('click', async () => {
           try {
             await deletePostComment(post, btn.dataset.cmDel);
@@ -830,14 +1036,14 @@ export function openPostCommentsModal({
           showToast(sanitizeErrorMessage(err, localizedText(lang, 'Fotoğraf açılamadı', 'Could not open image')));
         }
       });
-      modalEl.querySelector('#cmSendBtn')?.addEventListener('click', async () => {
+      const submitComment = async () => {
         if (sending) return;
         const ok = await requireUsernameOrPrompt(
           { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
           localizedText(lang, 'Yorum yapmak için önce kullanıcı adı oluşturmalısın.', 'Create a username before commenting.')
         );
         if (!ok) return;
-        const text = modalEl.querySelector('#cmTextInput')?.value || '';
+        const text = textInputEl?.value || '';
         sending = true;
         try {
           const added = await addPostComment({
@@ -850,9 +1056,10 @@ export function openPostCommentsModal({
           });
           comments = [...comments, added];
           renderComments(comments);
-          modalEl.querySelector('#cmTextInput').value = '';
+          if (textInputEl) textInputEl.value = '';
           mediaType = 'none'; mediaBase64 = ''; mediaUrl = '';
           updateDraftPreview();
+          listEl.scrollTop = listEl.scrollHeight;
         } catch (err) {
           if (err?.code === 'USERNAME_REQUIRED' || String(err?.message || '').startsWith('USERNAME_REQUIRED:')) {
             await requireUsernameOrPrompt({ openModal, showToast, lang, appState, photoMap, onProfileUpdated });
@@ -861,6 +1068,13 @@ export function openPostCommentsModal({
           }
         } finally {
           sending = false;
+        }
+      };
+      modalEl.querySelector('#cmSendBtn')?.addEventListener('click', submitComment);
+      textInputEl?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          submitComment();
         }
       });
     }
@@ -1147,7 +1361,7 @@ function wirePostCardListeners(container, posts, ctx) {
   container.querySelectorAll('[data-post-comments]').forEach((btn) => btn.addEventListener('click', () => {
     const post = posts.find((p) => p.postId === btn.dataset.postComments);
     if (!post) return;
-    openPostCommentsModal({ post, openModal, showToast, lang, S, appState, photoMap, onProfileUpdated, pickFilesFromInput, onOpenPublicProfile });
+    openPostCommentsModal({ post, openModal, showToast, lang, S, appState, photoMap, onProfileUpdated, pickFilesFromInput, onOpenPublicProfile, onRefreshPosts });
   }));
   container.querySelectorAll('[data-post-share]').forEach((btn) => btn.addEventListener('click', async () => {
     const post = posts.find((p) => p.postId === btn.dataset.postShare);

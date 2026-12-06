@@ -1,5 +1,8 @@
 package com.dresskit.wardrobe.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -181,12 +185,24 @@ fun GarmentCard(
                             }
                         }
                         if (item.priceDropped) {
+                            val pct = com.dresskit.wardrobe.data.PriceTrackerService.calculateDiscountPercent(
+                                item.previousPrice,
+                                item.lastCheckedPrice.takeIf { it > 0.0 }
+                                    ?: com.dresskit.wardrobe.data.PriceTrackerService.parsePrice(item.priceText)
+                                    ?: 0.0
+                            )
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = Color(0xFF1D6B42)
                             ) {
                                 Text(
-                                    text = if (lang == com.dresskit.wardrobe.model.AppLanguage.EN) {
+                                    text = if (pct > 0) {
+                                        if (lang == com.dresskit.wardrobe.model.AppLanguage.EN) {
+                                            "🔥 -$pct%"
+                                        } else {
+                                            "🔥 -%$pct"
+                                        }
+                                    } else if (lang == com.dresskit.wardrobe.model.AppLanguage.EN) {
                                         "🔥 Price Drop"
                                     } else {
                                         "🔥 İndirim"
@@ -222,6 +238,32 @@ fun GarmentCard(
                                 text = "${item.activePhotos.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = primaryInk
+                            )
+                        }
+                    }
+                }
+
+                // Subtle badge when excluded from automatic outfit suggestions
+                if (item.excludeFromOutfits) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                            .size(24.dp),
+                        shape = CircleShape,
+                        color = DressKitStyle.cardSurface().copy(alpha = 0.92f),
+                        border = BorderStroke(0.75.dp, DressKitStyle.borderColor())
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.VisibilityOff,
+                                contentDescription = if (lang == com.dresskit.wardrobe.model.AppLanguage.EN) {
+                                    "Excluded from outfit suggestions"
+                                } else {
+                                    "Kombin önerilerinden hariç tutuldu"
+                                },
+                                tint = secondaryInk,
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }
@@ -802,4 +844,116 @@ fun WearCountEditorDialog(
             }
         }
     )
+}
+
+@Composable
+fun ExcludeFromOutfitsCard(
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val lang = LocalAppLanguage.current
+    val primaryInk = DressKitStyle.primaryInk()
+    val secondaryInk = DressKitStyle.secondaryInk()
+    val accent = DressKitStyle.accentColor()
+    val cardBg by animateColorAsState(
+        targetValue = if (checked) DressKitStyle.accentSoft() else DressKitStyle.cardSurface(),
+        animationSpec = tween(durationMillis = 180),
+        label = "excludeCardBg"
+    )
+    val borderCol by animateColorAsState(
+        targetValue = if (checked) accent.copy(alpha = 0.45f) else DressKitStyle.borderColor(),
+        animationSpec = tween(durationMillis = 180),
+        label = "excludeCardBorder"
+    )
+    val iconCol by animateColorAsState(
+        targetValue = if (checked) accent else secondaryInk,
+        animationSpec = tween(durationMillis = 180),
+        label = "excludeIconTint"
+    )
+    val trackCol by animateColorAsState(
+        targetValue = if (checked) accent else DressKitStyle.borderColor(),
+        animationSpec = tween(durationMillis = 180),
+        label = "excludeTrackBg"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "excludeThumbOffset"
+    )
+    val shape = RoundedCornerShape(16.dp)
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onToggle),
+        shape = shape,
+        color = cardBg,
+        border = BorderStroke(1.dp, borderCol)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.VisibilityOff,
+                    contentDescription = null,
+                    tint = iconCol,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = com.dresskit.wardrobe.model.localizedText(
+                            lang,
+                            "Kombin önerilerinden hariç tut",
+                            "Exclude from outfit suggestions"
+                        ),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = primaryInk
+                    )
+                    Text(
+                        text = com.dresskit.wardrobe.model.localizedText(
+                            lang,
+                            "Bu parça otomatik kombin önerilerinde kullanılmaz",
+                            "This item won't be used in automatic outfit suggestions"
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryInk
+                    )
+                }
+            }
+
+            // 1:1 single-thumb pill switch matching Web .exclude-toggle-switch (46x26 track, 20dp white thumb)
+            Box(
+                modifier = Modifier
+                    .width(46.dp)
+                    .height(26.dp)
+                    .clip(CircleShape)
+                    .background(trackCol)
+                    .border(1.dp, trackCol, CircleShape)
+                    .padding(3.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { translationX = thumbOffset.toPx() },
+                    shape = CircleShape,
+                    color = Color.White,
+                    shadowElevation = 2.dp
+                ) {}
+            }
+        }
+    }
 }

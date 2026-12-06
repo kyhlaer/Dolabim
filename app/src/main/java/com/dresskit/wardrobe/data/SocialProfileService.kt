@@ -723,6 +723,7 @@ object SocialProfileService {
             .put("priceText", strVal(item.priceText.take(40)))
             .put("productUrl", strVal(item.productUrl.take(1000)))
             .put("isWishlist", boolVal(item.isWishlist))
+            .put("excludeFromOutfits", boolVal(item.excludeFromOutfits))
             .put("photos", strArrVal(photos))
             .put("createdAtMs", intVal(nowMs))
 
@@ -754,6 +755,7 @@ object SocialProfileService {
                 priceText = item.priceText,
                 productUrl = item.productUrl,
                 isWishlist = item.isWishlist,
+                excludeFromOutfits = item.excludeFromOutfits,
                 photos = photos,
                 createdAtMs = nowMs
             )
@@ -790,6 +792,7 @@ object SocialProfileService {
             .put("priceText", strVal(shared.priceText.take(40)))
             .put("productUrl", strVal(shared.productUrl.take(1000)))
             .put("isWishlist", boolVal(shared.isWishlist))
+            .put("excludeFromOutfits", boolVal(shared.excludeFromOutfits))
             .put("photos", strArrVal(shared.photos.take(3)))
             .put("createdAtMs", intVal(shared.createdAtMs))
 
@@ -834,6 +837,7 @@ object SocialProfileService {
                     priceText = fsString(fields, "priceText"),
                     productUrl = fsString(fields, "productUrl"),
                     isWishlist = fsBool(fields, "isWishlist"),
+                    excludeFromOutfits = fsBool(fields, "excludeFromOutfits"),
                     photos = fsStringList(fields, "photos"),
                     createdAtMs = fsLong(fields, "createdAtMs")
                 )

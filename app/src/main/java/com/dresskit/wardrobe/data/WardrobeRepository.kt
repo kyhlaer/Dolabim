@@ -6,6 +6,7 @@ import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.ClothingSubCategory
 import com.dresskit.wardrobe.model.GarmentColor
 import com.dresskit.wardrobe.model.Outfit
+import com.dresskit.wardrobe.model.PriceHistoryEntry
 import com.dresskit.wardrobe.model.Season
 import com.dresskit.wardrobe.model.StyleTag
 import kotlinx.coroutines.Dispatchers
@@ -323,6 +324,16 @@ class WardrobeRepository(private val context: Context) {
         }
     }
 
+    suspend fun toggleExcludeFromOutfits(itemId: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val updated = _items.value.map { item ->
+                if (item.id == itemId) item.copy(excludeFromOutfits = !item.excludeFromOutfits) else item
+            }
+            _items.value = updated
+            persistLocked(updated, _outfits.value)
+        }
+    }
+
     suspend fun markItemsWorn(itemIds: List<String>) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         mutex.withLock {
@@ -456,12 +467,21 @@ class WardrobeRepository(private val context: Context) {
         put("notes", item.notes.take(500))
         put("isFavorite", item.isFavorite)
         put("isWishlist", item.isWishlist)
+        put("excludeFromOutfits", item.excludeFromOutfits)
         put("priceText", item.priceText.take(40))
         val safeUrl = item.productUrl.trim().take(500).takeIf { SecurityGuards.isSafePublicHttpsUrl(it) } ?: ""
         put("productUrl", safeUrl)
         put("lastCheckedPrice", item.lastCheckedPrice.coerceAtLeast(0.0))
         put("previousPrice", item.previousPrice.coerceAtLeast(0.0))
         put("priceDropped", item.priceDropped)
+        put("priceHistory", JSONArray().apply {
+            item.priceHistory.takeLast(20).forEach { entry ->
+                put(JSONObject().apply {
+                    put("price", entry.price.coerceAtLeast(0.0))
+                    put("checkedAtMs", entry.checkedAtMs.coerceAtLeast(0L))
+                })
+            }
+        })
         put("wearCount", item.wearCount.coerceAtLeast(0))
         put("lastWornAt", item.lastWornAt.coerceAtLeast(0L))
         put("createdAt", item.createdAt.coerceAtLeast(0L))
@@ -544,6 +564,7 @@ class WardrobeRepository(private val context: Context) {
             notes = obj.optString("notes").take(500),
             isFavorite = obj.optBoolean("isFavorite", false),
             isWishlist = obj.optBoolean("isWishlist", false),
+            excludeFromOutfits = obj.optBoolean("excludeFromOutfits", false),
             priceText = obj.optString("priceText").take(40),
             productUrl = obj.optString("productUrl").trim().take(500).let { url ->
                 if (SecurityGuards.isSafePublicHttpsUrl(url)) url else ""
@@ -551,6 +572,18 @@ class WardrobeRepository(private val context: Context) {
             lastCheckedPrice = obj.optDouble("lastCheckedPrice", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) },
             previousPrice = obj.optDouble("previousPrice", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) },
             priceDropped = obj.optBoolean("priceDropped", false),
+            priceHistory = buildList {
+                val histArr = obj.optJSONArray("priceHistory")
+                if (histArr != null) {
+                    for (i in 0 until histArr.length()) {
+                        val entryObj = histArr.optJSONObject(i) ?: continue
+                        val p = entryObj.optDouble("price", 0.0)
+                        if (!p.isNaN() && p > 0.0) {
+                            add(PriceHistoryEntry(price = p, checkedAtMs = entryObj.optLong("checkedAtMs", 0L).coerceAtLeast(0L)))
+                        }
+                    }
+                }
+            }.takeLast(20),
             wearCount = obj.optInt("wearCount", 0).coerceAtLeast(0),
             lastWornAt = obj.optLong("lastWornAt", 0L).coerceAtLeast(0L),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()).coerceAtLeast(0L)

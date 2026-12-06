@@ -55,8 +55,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -782,47 +782,71 @@ private fun DressKitApp(
                 ).show()
                 return@launch
             }
-            val liveFormatted = meta.formattedPrice.ifBlank { PriceTrackerService.formatPrice(livePrice, targetItem.priceText) }
-            val baseline = targetItem.lastCheckedPrice.takeIf { it > 0.0 }
-                ?: PriceTrackerService.parsePrice(targetItem.priceText)
-
-            if (baseline != null && livePrice < baseline - 0.5) {
-                val oldText = targetItem.priceText.ifBlank { PriceTrackerService.formatPrice(baseline) }
-                repository.updateItem(
-                    targetItem.copy(
-                        priceText = liveFormatted,
-                        previousPrice = baseline,
-                        lastCheckedPrice = livePrice,
-                        priceDropped = true
-                    )
-                )
+            val res = PriceTrackerService.applyFetchedPriceToItem(
+                item = targetItem,
+                livePrice = livePrice,
+                formattedOverride = meta.formattedPrice
+            )
+            if (res.changed) {
+                repository.updateItem(res.updatedItem)
+            }
+            if (res.dropped) {
+                val oldText = targetItem.priceText.ifBlank {
+                    PriceTrackerService.formatPrice(res.previousPrice, res.formattedPrice)
+                }
                 PriceTrackerService.sendPriceDropNotification(
                     context = context,
                     itemName = targetItem.name,
                     oldPriceText = oldText,
-                    newPriceText = liveFormatted,
+                    newPriceText = res.formattedPrice,
                     notificationId = targetItem.id.hashCode()
                 )
                 Toast.makeText(
                     context,
-                    if (isEn) "Price dropped to $liveFormatted!" else "Fiyat düştü: $liveFormatted!",
+                    if (isEn) "Price dropped to ${res.formattedPrice}!" else "Fiyat düştü: ${res.formattedPrice}!",
                     Toast.LENGTH_LONG
                 ).show()
-            } else {
-                if (targetItem.lastCheckedPrice <= 0.0) {
-                    repository.updateItem(
-                        targetItem.copy(
-                            priceText = targetItem.priceText.ifBlank { liveFormatted },
-                            lastCheckedPrice = livePrice
-                        )
-                    )
-                }
+            } else if (res.discountEnded) {
+                PriceTrackerService.cancelPriceDropNotification(context, targetItem.id.hashCode())
                 Toast.makeText(
                     context,
-                    if (isEn) "Price checked: $liveFormatted (no drop)" else "Güncel fiyat: $liveFormatted (indirim yok)",
+                    if (isEn) "Discount ended. Updated price: ${res.formattedPrice}" else "İndirim sona erdi. Güncel fiyat: ${res.formattedPrice}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (res.priceIncreased) {
+                Toast.makeText(
+                    context,
+                    if (isEn) "Price updated: ${res.formattedPrice}" else "Fiyat güncellendi: ${res.formattedPrice}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    if (isEn) "Price checked: ${res.formattedPrice} (no change)" else "Güncel fiyat: ${res.formattedPrice} (değişiklik yok)",
                     Toast.LENGTH_SHORT
                 ).show()
             }
+        }
+    }
+
+    fun maybeRunForegroundWishlistPriceCheck() {
+        if (isCheckingPrices) return
+        if (!PriceTrackerService.shouldRunForegroundAutoCheck(context)) return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.load()
+                val hasTracked = repository.items.value.any {
+                    it.isWishlist && PriceTrackerService.isSafeProductUrl(it.productUrl)
+                }
+                if (!hasTracked) return@launch
+                PriceTrackerService.checkAllWishlistPrices(context, repository)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            maybeRunForegroundWishlistPriceCheck()
         }
     }
 
@@ -1612,7 +1636,7 @@ private fun DressKitApp(
                         pendingPhotoReplacement = pendingDraftPhotoReplacement,
                         onClearPendingPhotoReplacement = { pendingDraftPhotoReplacement = null },
                         onSave = { name, category, subCategory, styleTag, seasons, colors, hexes,
-                                   studioPhotos, originalPhotos, useOrig, catalogPhotos, useCatalog, notes, isWishlist, priceText, productUrl, lastCheckedPrice, addAnother ->
+                                   studioPhotos, originalPhotos, useOrig, catalogPhotos, useCatalog, notes, isWishlist, excludeFromOutfits, priceText, productUrl, lastCheckedPrice, addAnother ->
                             scope.launch {
                                 val existing = editingItem
                                 val itemToSave = ClothingItem(
@@ -1632,6 +1656,7 @@ private fun DressKitApp(
                                     notes = notes,
                                     isFavorite = existing?.isFavorite ?: false,
                                     isWishlist = isWishlist,
+                                    excludeFromOutfits = excludeFromOutfits,
                                     priceText = if (isWishlist) priceText else "",
                                     productUrl = if (isWishlist) productUrl else "",
                                     lastCheckedPrice = if (isWishlist) lastCheckedPrice else 0.0,
@@ -1697,6 +1722,9 @@ private fun DressKitApp(
                     onShareItem = { social.sharingItemTarget = item },
                     onToggleFavorite = {
                         scope.launch { repository.toggleFavorite(item.id) }
+                    },
+                    onToggleExcludeFromOutfits = {
+                        scope.launch { repository.toggleExcludeFromOutfits(item.id) }
                     },
                     onSelectRemoveBg = { photoIdx ->
                         applyOfflineRemoveBg(item, photoIdx)
@@ -1829,17 +1857,11 @@ private fun DressKitApp(
             else -> {
                 // Main 4-tab pager + floating bottom dock + Wardrobe FAB
                 Box(modifier = Modifier.fillMaxSize()) {
-                    HorizontalPager(
+                    BalancedHorizontalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize(),
                         beyondViewportPageCount = 1,
-                        flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(
-                            state = pagerState,
-                            snapAnimationSpec = androidx.compose.animation.core.tween(
-                                durationMillis = 360,
-                                easing = androidx.compose.animation.core.FastOutSlowInEasing
-                            )
-                        )
+                        snapDurationMs = 360
                     ) { page ->
                         when (page) {
                             0 -> WardrobeScreen(
@@ -1854,6 +1876,7 @@ private fun DressKitApp(
                                 onAddFromGallery = { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
                                 onOpenSettings = { showSettingsDialog = true },
                                 onCheckAllWishlistPrices = { checkAllWishlistPricesNow() },
+                                onWishlistOpened = { maybeRunForegroundWishlistPriceCheck() },
                                 isCheckingPrices = isCheckingPrices,
                                 gridState = wardrobeGridState
                             )
@@ -3607,11 +3630,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.288",
+        version = "v1.43.289",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.288",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Google ve Facebook ile tek dokunuşla giriş: hesap oluşturma ve giriş ekranlarına Google ve Facebook seçenekleri eklendi; her giriş 6 haneli e-posta doğrulama koduyla korunur.",
+            "Profilde Mesaj Gönder butonu: başka kullanıcıların profilinde Takip Et butonunun yanındaki Mesaj Gönder tuşuyla tek dokunuşta sohbete geçebilirsin.",
+            "Android ve Web 1:1 görünüm ve oturum eşitliği: buton stilleri, tema renkleri ve net hata bildirimleri tüm platformlarda birebir eşitlendi."
+        ),
+        bulletsEn = listOf(
+            "One-tap sign-in with Google & Facebook: added Google and Facebook options to sign-up and sign-in screens, backed by the mandatory 6-digit email verification code.",
+            "Direct Message button on profiles: jump straight into a chat from another user's profile with the new Message button next to Follow.",
+            "1:1 Android & Web visual and auth parity: matched button styling, theme colors, and clear error feedback across all platforms."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.287",

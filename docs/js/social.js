@@ -951,6 +951,7 @@ export async function shareGarment(item, profile, photoMap, lang = 'TR') {
       priceText: strVal(String(item.priceText || '').slice(0, 40)),
       productUrl: strVal(String(item.productUrl || '').slice(0, 1000)),
       isWishlist: boolVal(Boolean(item.isWishlist)),
+      excludeFromOutfits: boolVal(Boolean(item.excludeFromOutfits)),
       photos: strArrVal(photos),
       createdAtMs: intVal(nowMs)
     }
@@ -975,6 +976,7 @@ export async function shareGarment(item, profile, photoMap, lang = 'TR') {
     priceText: item.priceText || '',
     productUrl: item.productUrl || '',
     isWishlist: Boolean(item.isWishlist),
+    excludeFromOutfits: Boolean(item.excludeFromOutfits),
     photos,
     createdAtMs: nowMs
   };
@@ -1005,6 +1007,7 @@ export async function updateSharedItemOwner(shared, profile) {
       priceText: strVal(String(shared.priceText || '').slice(0, 40)),
       productUrl: strVal(String(shared.productUrl || '').slice(0, 1000)),
       isWishlist: boolVal(Boolean(shared.isWishlist)),
+      excludeFromOutfits: boolVal(Boolean(shared.excludeFromOutfits)),
       photos: strArrVal((shared.photos || []).slice(0, 3)),
       createdAtMs: intVal(shared.createdAtMs)
     }
@@ -1039,6 +1042,7 @@ export async function fetchSharedItem(shareId) {
     priceText: fsStr(f, 'priceText'),
     productUrl: fsStr(f, 'productUrl'),
     isWishlist: fsBool(f, 'isWishlist', false),
+    excludeFromOutfits: fsBool(f, 'excludeFromOutfits', false),
     photos: fsStrArr(f, 'photos'),
     createdAtMs: fsInt(f, 'createdAtMs')
   };

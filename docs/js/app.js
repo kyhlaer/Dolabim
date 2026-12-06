@@ -46,6 +46,7 @@ import {
 } from './backup.js';
 import {
   applyFetchedPriceToItem,
+  calculateDiscountPercent,
   fetchProductMetadata,
   fetchProductPrice,
   isPriceReminderEnabled,
@@ -266,6 +267,10 @@ async function checkSingleWishlistItemPrice(targetItemId) {
       );
       showToast(msg);
       showPriceDropBrowserNotification(localizedText(lang, '🔥 İndirim Yakalandı!', '🔥 Price Drop Alert!'), msg);
+    } else if (res.discountEnded) {
+      showToast(localizedText(lang, `İndirim sona erdi. Güncel fiyat: ${res.formatted}`, `Discount ended. Updated price: ${res.formatted}`));
+    } else if (res.priceIncreased) {
+      showToast(localizedText(lang, `Fiyat güncellendi: ${res.formatted}`, `Price updated: ${res.formatted}`));
     } else {
       showToast(localizedText(lang, `Güncel fiyat: ${res.formatted}`, `Current price: ${res.formatted}`));
     }
@@ -323,13 +328,33 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
   }
 }
 
-function maybeRunBackgroundWishlistPriceCheck() {
+let autoPriceCheckTimerId = null;
+
+function maybeRunBackgroundWishlistPriceCheck(delayMs = 3500) {
+  if (isCheckingWishlistPrices) return;
   if (!shouldRunAutoPriceCheck()) return;
-  const hasTracked = (appState.items || []).some((it) => it.isWishlist && isSafePublicHttpsUrl(it.productUrl));
+  const hasTracked = (appState.items || []).some((it) => it.isWishlist && isSafeProductUrl(it.productUrl));
   if (!hasTracked) return;
-  setTimeout(() => {
+  if (autoPriceCheckTimerId) clearTimeout(autoPriceCheckTimerId);
+  autoPriceCheckTimerId = setTimeout(() => {
+    autoPriceCheckTimerId = null;
+    if (document.hidden) return;
+    if (!shouldRunAutoPriceCheck()) return;
     checkAllWishlistPricesNow({ silent: true }).catch(() => {});
-  }, 4500);
+  }, delayMs);
+}
+
+function installWishlistAutoPriceCheckTriggers() {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      maybeRunBackgroundWishlistPriceCheck(1500);
+    }
+  });
+  window.setInterval(() => {
+    if (!document.hidden) {
+      maybeRunBackgroundWishlistPriceCheck(1000);
+    }
+  }, 15 * 60 * 1000);
 }
 
 let forecastDays = generateFallbackForecast(appState.language);
@@ -821,6 +846,19 @@ function installTabSwipeGestures() {
     didBounceX = false;
   }, { passive: true });
 
+  const SWIPE_HORIZONTAL_RATIO = 1.6;
+  const SWIPE_LOCK_HORIZONTAL_PX = 24;
+  const SWIPE_LOCK_VERTICAL_PX = 10;
+  const SWIPE_TRIGGER_HORIZONTAL_PX = 48;
+
+  const resolveTouchSwipeAxis = (dx, dy, minHorizPx = SWIPE_LOCK_HORIZONTAL_PX, minVertPx = SWIPE_LOCK_VERTICAL_PX) => {
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    if (absX >= minHorizPx && absX > absY * SWIPE_HORIZONTAL_RATIO) return 'x';
+    if (absY >= minVertPx && absX <= absY * SWIPE_HORIZONTAL_RATIO) return 'y';
+    return null;
+  };
+
   document.addEventListener('touchmove', (e) => {
     if (isDraggingWardrobeCard) {
       tracking = false;
@@ -835,8 +873,8 @@ function installTabSwipeGestures() {
     lastX = t.clientX;
     lastY = t.clientY;
 
-    if (!lock && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
-      lock = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
+    if (!lock) {
+      lock = resolveTouchSwipeAxis(dx, dy);
     }
     if (!lock) return;
 
@@ -975,7 +1013,7 @@ function installTabSwipeGestures() {
       return;
     }
 
-    if (!cancelled && !modalBodySnapshot && !rowSnapshot && wasLockedX && dt < 700 && Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    if (!cancelled && !modalBodySnapshot && !rowSnapshot && wasLockedX && dt < 700 && Math.abs(dx) >= SWIPE_TRIGGER_HORIZONTAL_PX && Math.abs(dx) > Math.abs(dy) * SWIPE_HORIZONTAL_RATIO) {
       if (dx < 0 && currentTab < 4) {
         clearBounceImmediate(mainContent);
         switchTab(currentTab + 1, { swipeDir: 'left' });
@@ -1153,10 +1191,16 @@ function renderWardrobeTab() {
           const url = coverUrlOf(it);
           const photosCount = activePhotoIds(it).length;
           const dots = (it.colors || []).slice(0, 3).map((cid) => `<span class="color-dot" style="background:${sanitizeHexColor(getColorHex(cid))};"></span>`).join('');
+          const dropPct = it.priceDropped
+            ? calculateDiscountPercent(it.previousPrice, it.lastCheckedPrice > 0 ? it.lastCheckedPrice : (parsePrice(it.priceText) || 0))
+            : 0;
+          const dropBadgeLabel = dropPct > 0
+            ? (lang === 'EN' ? `🔥 -${dropPct}%` : `🔥 -%${dropPct}`)
+            : (lang === 'EN' ? '🔥 Price Drop' : '🔥 İndirim');
           const topLeft = (it.isWishlist && (it.priceText || it.priceDropped))
             ? `<div class="price-badge-stack">
                 ${it.priceText ? `<span class="price-badge">${esc(it.priceText)}</span>` : ''}
-                ${it.priceDropped ? `<span class="price-badge drop">${lang === 'EN' ? '🔥 Price Drop' : '🔥 İndirim'}</span>` : ''}
+                ${it.priceDropped ? `<span class="price-badge drop">${dropBadgeLabel}</span>` : ''}
               </div>`
             : (photosCount > 1 ? `<span class="multi-photo-badge">${svgIcon('collections', 11)} ${photosCount}</span>` : '');
           return `
@@ -1164,6 +1208,7 @@ function renderWardrobeTab() {
               <div class="garment-photo-box ${it.useOriginalPhotos ? 'original-bg' : ''}">
                 ${url ? `<img src="${url}" alt="${esc(it.name)}" loading="lazy" />` : `<span style="color:var(--ink-muted);">${svgIcon('checkroom', 36)}</span>`}
                 ${topLeft}
+                ${it.excludeFromOutfits ? `<span class="exclude-outfit-badge" title="${esc(localizedText(lang, 'Kombin önerilerinden hariç tutuldu', 'Excluded from outfit suggestions'))}" aria-label="${esc(localizedText(lang, 'Kombin önerilerinden hariç tutuldu', 'Excluded from outfit suggestions'))}">${svgIcon('visibilityOff', 12)}</span>` : ''}
                 <button type="button" class="share-float" data-share-id="${esc(it.id)}" aria-label="${localizedText(lang, 'Paylaş', 'Share')}">${svgIcon('share', 13)}</button>
                 <button type="button" class="fav-float ${it.isFavorite ? 'active' : ''}" data-fav-id="${esc(it.id)}" aria-label="Favori">${svgIcon(it.isFavorite ? 'favoriteFilled' : 'favoriteBorder', 14)}</button>
               </div>
@@ -1226,7 +1271,13 @@ function renderWardrobeTab() {
       const m = b.dataset.m;
       if (m === 'all') { wFilterCat = null; wFilterSub = null; wFavOnly = false; wWishOnly = false; }
       if (m === 'fav') { wFavOnly = !wFavOnly; if (wFavOnly) wWishOnly = false; }
-      if (m === 'wish') { wWishOnly = !wWishOnly; if (wWishOnly) wFavOnly = false; }
+      if (m === 'wish') {
+        wWishOnly = !wWishOnly;
+        if (wWishOnly) {
+          wFavOnly = false;
+          maybeRunBackgroundWishlistPriceCheck(800);
+        }
+      }
       renderWardrobeTab();
     });
   });
@@ -1722,6 +1773,7 @@ async function openAddEditItemModal({
   let useOrig = existingItem ? !!existingItem.useOriginalPhotos : false;
   let useCatalog = existingItem ? !!existingItem.useCatalogPhotos : false;
   let isWish = existingItem ? !!existingItem.isWishlist : false;
+  let excludeFromOutfits = existingItem ? !!existingItem.excludeFromOutfits : false;
   let priceText = existingItem?.priceText || '';
   let productUrl = existingItem?.productUrl || '';
   let nameVal = existingItem?.name || '';
@@ -1835,6 +1887,17 @@ async function openAddEditItemModal({
         <div class="ae-section-title"><span>${localizedText(lang, 'Mevsim', 'Season')}</span></div>
         <div class="wrap-row" id="aeSeasonChips"></div>
       </div>
+
+      <label class="exclude-outfit-row ${excludeFromOutfits ? 'active' : ''}" id="aeExcludeOutfitsRow">
+        <span class="exclude-outfit-leading">
+          <span class="exclude-outfit-icon">${svgIcon('visibilityOff', 18)}</span>
+          <span class="exclude-outfit-copy">
+            <span class="exclude-outfit-title">${localizedText(lang, 'Kombin önerilerinden hariç tut', 'Exclude from outfit suggestions')}</span>
+            <span class="exclude-outfit-sub">${localizedText(lang, 'Bu parça otomatik kombin önerilerinde kullanılmaz', "This item won't be used in automatic outfit suggestions")}</span>
+          </span>
+        </span>
+        <input type="checkbox" class="exclude-toggle-switch" id="aeExcludeOutfitsInput" ${excludeFromOutfits ? 'checked' : ''} />
+      </label>
 
       <div>
         <div class="ae-section-title"><span>${localizedText(lang, 'Not (isteğe bağlı)', 'Notes (optional)')}</span></div>
@@ -2206,6 +2269,11 @@ async function openAddEditItemModal({
       modalEl.querySelector('#aeAddCam').addEventListener('click', () => addMorePhotos('camera'));
       modalEl.querySelector('#aeAddGal').addEventListener('click', () => addMorePhotos('gallery'));
 
+      modalEl.querySelector('#aeExcludeOutfitsInput')?.addEventListener('change', (e) => {
+        excludeFromOutfits = Boolean(e.target.checked);
+        modalEl.querySelector('#aeExcludeOutfitsRow')?.classList.toggle('active', excludeFromOutfits);
+      });
+
       const doSave = (addAnother) => {
         if (studioPhotos.length === 0) {
           showToast(localizedText(lang, 'En az 1 fotoğraf ekle', 'Add at least 1 photo'));
@@ -2238,6 +2306,7 @@ async function openAddEditItemModal({
           notes: finalNotes,
           isFavorite: existingItem?.isFavorite || false,
           isWishlist: isWish,
+          excludeFromOutfits,
           priceText: isWish ? finalPrice : '',
           productUrl: isWish ? finalUrl : '',
           lastCheckedPrice: isWish ? (parsePrice(finalPrice) || existingItem?.lastCheckedPrice || 0) : 0,
@@ -2313,7 +2382,7 @@ function openItemDetailModal(itemId) {
 
       <div id="idWishCardMount" style="display:none;"></div>
 
-      <div class="card" style="padding:14px;">
+      <div class="card" id="idAddPhotosCard" style="padding:14px;">
         <div style="font-size:15px; font-weight:600; color:var(--ink); margin-bottom:10px;">${localizedText(lang, 'Bu kıyafete yeni fotoğraf ekle', 'Add more angles to this piece')}</div>
         <div class="btn-row" style="gap:10px; flex-wrap:nowrap;">
           <button type="button" class="btn-primary photo-action-btn" id="idAddCamBtn">${svgIcon('camera', 17)} ${localizedText(lang, 'Kamera', 'Camera')}</button>
@@ -2322,7 +2391,18 @@ function openItemDetailModal(itemId) {
       </div>`;
       })()}
 
-      <div class="card" style="padding:16px; display:flex; flex-direction:column; gap:12px;">
+      <label class="exclude-outfit-row ${item.excludeFromOutfits ? 'active' : ''}" id="idExcludeOutfitsRow">
+        <span class="exclude-outfit-leading">
+          <span class="exclude-outfit-icon">${svgIcon('visibilityOff', 18)}</span>
+          <span class="exclude-outfit-copy">
+            <span class="exclude-outfit-title">${localizedText(lang, 'Kombin önerilerinden hariç tut', 'Exclude from outfit suggestions')}</span>
+            <span class="exclude-outfit-sub">${localizedText(lang, 'Bu parça otomatik kombin önerilerinde kullanılmaz', "This item won't be used in automatic outfit suggestions")}</span>
+          </span>
+        </span>
+        <input type="checkbox" class="exclude-toggle-switch" id="idExcludeOutfitsInput" ${item.excludeFromOutfits ? 'checked' : ''} />
+      </label>
+
+      <div class="card" id="idDetailsCard" style="padding:16px; display:flex; flex-direction:column; gap:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <h3 style="margin:0; font-size:20px; font-weight:600; color:var(--ink); flex:1; min-width:0;">${esc(item.name || displaySubCategory(item.subCategory, lang))}</h3>
           ${!item.isWishlist ? `<button type="button" class="chip-pill" id="idWearBtn" title="Basılı tut: miktarı düzenle"><span style="color:var(--accent);">${svgIcon('checkCircle', 15)}</span> ${esc(st.wornBtn)}${item.wearCount > 0 ? ` (${item.wearCount})` : ''}</button>` : ''}
@@ -2365,6 +2445,14 @@ function openItemDetailModal(itemId) {
       const getLatest = () => (appState.items || []).find((x) => x.id === itemId);
       let isCheckingSinglePrice = false;
 
+      modalEl.querySelector('#idExcludeOutfitsInput')?.addEventListener('change', (e) => {
+        const nextExcluded = Boolean(e.target.checked);
+        modalEl.querySelector('#idExcludeOutfitsRow')?.classList.toggle('active', nextExcluded);
+        appState.items = (appState.items || []).map((x) => (x.id === itemId ? { ...x, excludeFromOutfits: nextExcluded } : x));
+        commitState();
+        renderCurrentTab();
+      });
+
       const renderWishCard = (cur) => {
         const mount = modalEl.querySelector('#idWishCardMount');
         if (!mount) return;
@@ -2375,6 +2463,12 @@ function openItemDetailModal(itemId) {
         }
         mount.style.display = 'block';
         const hasUrl = isSafePublicHttpsUrl(cur.productUrl);
+        const wishDropPct = cur.priceDropped
+          ? calculateDiscountPercent(cur.previousPrice, cur.lastCheckedPrice > 0 ? cur.lastCheckedPrice : (parsePrice(cur.priceText) || 0))
+          : 0;
+        const wishDropPillText = wishDropPct > 0
+          ? (lang === 'EN' ? `🔥 ${cur.priceText} (-${wishDropPct}%)` : `🔥 ${cur.priceText} (-%${wishDropPct})`)
+          : `🔥 ${cur.priceText}`;
         mount.innerHTML = `
           <div class="card" style="background:var(--accent-soft); border-color:var(--accent); display:flex; flex-direction:column; gap:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -2383,7 +2477,7 @@ function openItemDetailModal(itemId) {
                 ${cur.priceDropped && cur.previousPrice > 0 ? `<span class="price-old-strike">${esc(formatPrice(cur.previousPrice, cur.priceText || ''))}</span>` : ''}
                 ${cur.priceText
                   ? (cur.priceDropped
-                    ? `<span class="price-drop-pill">🔥 ${esc(cur.priceText)}</span>`
+                    ? `<span class="price-drop-pill">${esc(wishDropPillText)}</span>`
                     : `<span class="chip-pill compact selected">${esc(cur.priceText)}</span>`)
                   : ''}
               </div>
@@ -2629,18 +2723,37 @@ function openItemDetailModal(itemId) {
         navigateDetailPhoto((pageIdx + delta + count) % count, delta);
       };
       let idSwipeX = null;
+      let idSwipeY = null;
+      let idSwipeLock = null;
       let idSwiped = false;
       stageEl?.addEventListener('touchstart', (e) => {
         if (e.touches.length === 1) {
           idSwipeX = e.touches[0].clientX;
+          idSwipeY = e.touches[0].clientY;
+          idSwipeLock = null;
           idSwiped = false;
+        }
+      }, { passive: true });
+      stageEl?.addEventListener('touchmove', (e) => {
+        if (idSwipeX === null || e.touches.length !== 1) return;
+        if (!idSwipeLock) {
+          const dx = e.touches[0].clientX - idSwipeX;
+          const dy = e.touches[0].clientY - idSwipeY;
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+          if (absX >= 24 && absX > absY * 1.6) idSwipeLock = 'x';
+          else if (absY >= 10 && absX <= absY * 1.6) idSwipeLock = 'y';
         }
       }, { passive: true });
       stageEl?.addEventListener('touchend', (e) => {
         if (idSwipeX === null || !e.changedTouches.length) return;
         const dx = e.changedTouches[0].clientX - idSwipeX;
+        const dy = e.changedTouches[0].clientY - idSwipeY;
+        const locked = idSwipeLock;
         idSwipeX = null;
-        if (Math.abs(dx) > 42) {
+        idSwipeY = null;
+        idSwipeLock = null;
+        if (locked !== 'y' && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.6) {
           idSwiped = true;
           stepDetailPhoto(dx < 0 ? 1 : -1);
         }
@@ -2920,15 +3033,16 @@ function renderOutfitsTab() {
   const st = S();
   const lang = getLang();
   const closet = (appState.items || []).filter((i) => !i.isWishlist);
+  const suggestionPool = closet.filter((i) => !i.excludeFromOutfits);
   const activeCity = TURKISH_CITIES.find((c) => c.id === appState.selectedCityId) || TURKISH_CITIES[0];
   const day = forecastDays[selectedDayIdx] || forecastDays[0];
   const activeCond = manualWeatherOverride || day.condition;
   const condMeta = WEATHER_CONDITIONS[activeCond] || WEATHER_CONDITIONS.COOL;
 
   const flatSet = new Set(personalColorProfile?.flatteringColors || []);
-  currentOutfitSuggestions = closet.length >= 2
+  currentOutfitSuggestions = suggestionPool.length >= 2
     ? suggestOutfits({
-        items: closet,
+        items: suggestionPool,
         weather: activeCond,
         targetDayLabel: day.label,
         count: 3,
@@ -2941,9 +3055,9 @@ function renderOutfitsTab() {
   const prevMoodSig = moodShuffleNonce > 0 && currentMoodSuggestion?.mood === selectedOutfitMood
     ? currentMoodSuggestion.signature
     : null;
-  currentMoodSuggestion = closet.length >= 2
+  currentMoodSuggestion = suggestionPool.length >= 2
     ? suggestMoodOutfit({
-        items: closet,
+        items: suggestionPool,
         mood: selectedOutfitMood,
         weather: activeCond,
         excludeSignature: prevMoodSig,
@@ -3199,9 +3313,9 @@ function renderOutfitsTab() {
     openSmartSuitcaseModal();
   });
   document.getElementById('oSurpriseBtn')?.addEventListener('click', () => {
-    if (closet.length < 2) { showToast(st.needTwoItemsTitle); return; }
+    if (suggestionPool.length < 2) { showToast(st.needTwoItemsTitle); return; }
     trackFeature('surprise_outfit');
-    const pick = suggestOutfits({ items: closet, weather: activeCond, targetDayLabel: localizedText(lang, 'Sürpriz', 'Surprise'), count: 1, lang, genderPref: activeGenderPref(), flatteringColors: flatSet })[0];
+    const pick = suggestOutfits({ items: suggestionPool, weather: activeCond, targetDayLabel: localizedText(lang, 'Sürpriz', 'Surprise'), count: 1, lang, genderPref: activeGenderPref(), flatteringColors: flatSet })[0];
     if (pick) openOutfitBuilderModal({ title: pick.title, initialItems: pick.items, existingOutfitId: null });
   });
   document.getElementById('oCreateBtn')?.addEventListener('click', () => {
@@ -4539,21 +4653,30 @@ function openSwipeDiscoveryModal() {
           `;
 
           const cardEl = body.querySelector('#swCard');
-          let startX = 0, startY = 0, curDx = 0, movedPx = 0, dragging = false;
+          let startX = 0, startY = 0, curDx = 0, curDy = 0, movedPx = 0, dragging = false, cardAxisLock = null;
           cardEl.addEventListener('pointerdown', (e) => {
             cardEl.setPointerCapture(e.pointerId);
             startX = e.clientX;
             startY = e.clientY;
             curDx = 0;
+            curDy = 0;
             movedPx = 0;
+            cardAxisLock = null;
             dragging = true;
             cardEl.style.transition = 'none';
           });
           cardEl.addEventListener('pointermove', (e) => {
             if (!dragging) return;
             curDx = e.clientX - startX;
-            const curDy = e.clientY - startY;
+            curDy = e.clientY - startY;
             movedPx = Math.max(movedPx, Math.hypot(curDx, curDy));
+            if (!cardAxisLock) {
+              const absX = Math.abs(curDx);
+              const absY = Math.abs(curDy);
+              if (absX >= 24 && absX > absY * 1.6) cardAxisLock = 'x';
+              else if (absY >= 10 && absX <= absY * 1.6) cardAxisLock = 'y';
+            }
+            if (cardAxisLock !== 'x') return;
             cardEl.style.transform = `translateX(${curDx}px) rotate(${Math.max(-12, Math.min(12, curDx * 0.04))}deg)`;
             body.querySelector('#swStampLike').style.opacity = String(Math.min(1, Math.max(0, curDx / 90)));
             body.querySelector('#swStampNope').style.opacity = String(Math.min(1, Math.max(0, -curDx / 90)));
@@ -4561,10 +4684,13 @@ function openSwipeDiscoveryModal() {
           const endSwipe = (e) => {
             if (!dragging) return;
             dragging = false;
+            const locked = cardAxisLock;
+            cardAxisLock = null;
             cardEl.style.transition = 'transform 0.16s ease';
-            if (curDx > 95) {
+            const validHoriz = locked === 'x' && Math.abs(curDx) > Math.abs(curDy) * 1.6;
+            if (validHoriz && curDx > 95) {
               recordSwipe(topLook.id, true);
-            } else if (curDx < -95) {
+            } else if (validHoriz && curDx < -95) {
               recordSwipe(topLook.id, false);
             } else {
               cardEl.style.transform = '';
@@ -4575,6 +4701,7 @@ function openSwipeDiscoveryModal() {
               }
             }
             curDx = 0;
+            curDy = 0;
           };
           cardEl.addEventListener('pointerup', endSwipe);
           cardEl.addEventListener('pointercancel', endSwipe);
@@ -5711,6 +5838,7 @@ async function bootstrap() {
   startActivityPolling();
   initInboxNotifications();
   maybeRunBackgroundWishlistPriceCheck();
+  installWishlistAutoPriceCheckTriggers();
   consumePendingWebOAuthRedirectResult(getLang()).then(async (res) => {
     if (!res) return;
     if (res.error) {

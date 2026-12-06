@@ -7,7 +7,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChanged
+import com.dresskit.wardrobe.ui.components.SwipeAxis
+import com.dresskit.wardrobe.ui.components.SwipeAxisLock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1527,18 +1531,48 @@ private fun LookbookSwipeDiscoveryDialog(
                                             rotationZ = (animatedX / 30f).coerceIn(-12f, 12f)
                                         }
                                         .pointerInput(activeLook.id) {
-                                            detectHorizontalDragGestures(
-                                                onDragEnd = {
-                                                    when {
-                                                        dragX > swipeThresholdPx -> swipeCurrent(true)
-                                                        dragX < -swipeThresholdPx -> swipeCurrent(false)
-                                                        else -> dragX = 0f
+                                            val minHorizPx = SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP.dp.toPx()
+                                            val vertSlopPx = viewConfiguration.touchSlop
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val pointerId = down.id
+                                                var totalDx = 0f
+                                                var totalDy = 0f
+                                                var lockedAxis = SwipeAxis.UNDECIDED
+                                                var cancelled = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                                    if (!change.pressed) break
+                                                    val delta = change.position - change.previousPosition
+                                                    totalDx += delta.x
+                                                    totalDy += delta.y
+                                                    if (lockedAxis == SwipeAxis.UNDECIDED) {
+                                                        lockedAxis = SwipeAxisLock.resolveAxis(
+                                                            totalDx = totalDx,
+                                                            totalDy = totalDy,
+                                                            minHorizontalPx = minHorizPx,
+                                                            verticalSlopPx = vertSlopPx
+                                                        )
                                                     }
-                                                },
-                                                onDragCancel = { dragX = 0f }
-                                            ) { change, dragAmount ->
-                                                change.consume()
-                                                dragX += dragAmount
+                                                    if (lockedAxis == SwipeAxis.VERTICAL) {
+                                                        dragX = 0f
+                                                        cancelled = true
+                                                        break
+                                                    }
+                                                    if (lockedAxis == SwipeAxis.HORIZONTAL && change.positionChanged()) {
+                                                        change.consume()
+                                                        dragX = totalDx
+                                                    }
+                                                }
+                                                if (!cancelled &&
+                                                    lockedAxis == SwipeAxis.HORIZONTAL &&
+                                                    SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx, totalDy, swipeThresholdPx)
+                                                ) {
+                                                    if (totalDx > 0f) swipeCurrent(true) else swipeCurrent(false)
+                                                } else {
+                                                    dragX = 0f
+                                                }
                                             }
                                         }
                                         .clickable { onInspectLook(activeLook) },

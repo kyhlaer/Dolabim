@@ -21,8 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -107,6 +107,7 @@ fun ItemDetailScreen(
     onEdit: () -> Unit,
     onShareItem: () -> Unit = {},
     onToggleFavorite: () -> Unit,
+    onToggleExcludeFromOutfits: () -> Unit = {},
     onSelectRemoveBg: (Int) -> Unit,
     onSelectOriginal: () -> Unit,
     onSelectOrCreateCatalog: (Int) -> Unit = {},
@@ -303,11 +304,11 @@ fun ItemDetailScreen(
                             RoundedCornerShape(DressKitStyle.cardCorner())
                         )
                 ) {
-                    HorizontalPager(
+                    BalancedHorizontalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
-                        val fileName = photos.getOrNull(page) ?: return@HorizontalPager
+                        val fileName = photos.getOrNull(page) ?: return@BalancedHorizontalPager
                         val file = remember(fileName) { ImageStorage.getPhotoFile(context, fileName) }
                         AsyncImage(
                             model = file,
@@ -624,12 +625,26 @@ fun ItemDetailScreen(
                                     )
                                 }
                                 if (item.priceText.isNotBlank()) {
+                                    val discountPct = if (item.priceDropped) {
+                                        PriceTrackerService.calculateDiscountPercent(
+                                            item.previousPrice,
+                                            item.lastCheckedPrice.takeIf { it > 0.0 }
+                                                ?: PriceTrackerService.parsePrice(item.priceText)
+                                                ?: 0.0
+                                        )
+                                    } else 0
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
                                         color = if (item.priceDropped) Color(0xFF1D6B42) else DressKitStyle.buttonBg()
                                     ) {
                                         Text(
-                                            text = if (item.priceDropped) "🔥 ${item.priceText}" else item.priceText,
+                                            text = if (item.priceDropped) {
+                                                if (discountPct > 0) {
+                                                    if (isEn) "🔥 ${item.priceText} (-$discountPct%)" else "🔥 ${item.priceText} (-%$discountPct)"
+                                                } else {
+                                                    "🔥 ${item.priceText}"
+                                                }
+                                            } else item.priceText,
                                             style = MaterialTheme.typography.labelLarge,
                                             color = if (item.priceDropped) Color.White else DressKitStyle.buttonFg(),
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -799,6 +814,13 @@ fun ItemDetailScreen(
                     }
                 }
             }
+
+            // Standalone Exclude from Outfit Suggestions Card (directly between Add Photos & Garment Details)
+            com.dresskit.wardrobe.ui.components.ExcludeFromOutfitsCard(
+                checked = item.excludeFromOutfits,
+                onToggle = onToggleExcludeFromOutfits,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
 
             // Garment Details Card
             Surface(

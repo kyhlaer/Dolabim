@@ -821,7 +821,8 @@ object OutfitRecommendationEngine {
         genderPref: GenderPreference = GenderPreference.UNISEX,
         flatteringColors: Set<GarmentColor> = emptySet()
     ): List<OutfitSuggestion> {
-        if (items.size < 2) return emptyList()
+        val eligibleItems = items.filter { !it.isWishlist && !it.excludeFromOutfits }
+        if (eligibleItems.size < 2) return emptyList()
 
         val femaleOnlySubs = setOf(
             ClothingSubCategory.SKIRT,
@@ -830,9 +831,9 @@ object OutfitRecommendationEngine {
             ClothingSubCategory.CROP_TOP
         )
         val filteredPool = if (genderPref == GenderPreference.MALE) {
-            items.filter { it.subCategory !in femaleOnlySubs }.ifEmpty { items }
+            eligibleItems.filter { it.subCategory !in femaleOnlySubs }.ifEmpty { eligibleItems }
         } else {
-            items
+            eligibleItems
         }
 
         val tops = filteredPool.filter { it.category == ClothingCategory.TOP }
@@ -1067,7 +1068,8 @@ object OutfitRecommendationEngine {
         genderPref: GenderPreference = GenderPreference.UNISEX,
         flatteringColors: Set<GarmentColor> = emptySet()
     ): TravelPackingPlan {
-        if (items.size < 2 || forecasts.isEmpty()) {
+        val eligibleItems = items.filter { !it.isWishlist && !it.excludeFromOutfits }
+        if (eligibleItems.size < 2 || forecasts.isEmpty()) {
             return TravelPackingPlan(destinationLabel, emptyList(), emptyList())
         }
         val daysCount = tripDays.coerceIn(2, 7)
@@ -1086,21 +1088,21 @@ object OutfitRecommendationEngine {
         val outerBudget = if (activeDays.all { it.condition == WeatherCondition.HOT }) 0 else 2
         val shoeBudget = if (daysCount >= 5) 2 else 1
 
-        val capsuleBottoms = items.filter { it.category == ClothingCategory.BOTTOM }
+        val capsuleBottoms = eligibleItems.filter { it.category == ClothingCategory.BOTTOM }
             .sortedByDescending { weatherScore(it, dominantCondition) }
             .take(bottomBudget)
-        val capsuleOuterwear = items.filter { it.category == ClothingCategory.OUTERWEAR }
+        val capsuleOuterwear = eligibleItems.filter { it.category == ClothingCategory.OUTERWEAR }
             .sortedByDescending { weatherScore(it, dominantCondition) }
             .take(outerBudget)
-        val capsuleShoes = items.filter { it.category == ClothingCategory.SHOES }
+        val capsuleShoes = eligibleItems.filter { it.category == ClothingCategory.SHOES }
             .sortedByDescending { weatherScore(it, dominantCondition) }
             .take(shoeBudget)
 
         val travelPool = (
-            items.filter { it.category == ClothingCategory.TOP || it.category == ClothingCategory.SUIT || it.category == ClothingCategory.ACCESSORY } +
+            eligibleItems.filter { it.category == ClothingCategory.TOP || it.category == ClothingCategory.SUIT || it.category == ClothingCategory.ACCESSORY } +
                 capsuleBottoms + capsuleOuterwear + capsuleShoes
             ).distinctBy { it.id }
-            .let { if (it.size >= 2) it else items }
+            .let { if (it.size >= 2) it else eligibleItems }
 
         val usedSignatures = mutableListOf<String>()
         val lastPrimary = mutableSetOf<String>()
@@ -1314,7 +1316,7 @@ object OutfitRecommendationEngine {
         genderPref: GenderPreference = GenderPreference.UNISEX,
         flatteringColors: Set<GarmentColor> = emptySet()
     ): MoodOutfitSuggestion? {
-        val closet = items.filter { !it.isWishlist }
+        val closet = items.filter { !it.isWishlist && !it.excludeFromOutfits }
         if (closet.size < 2) return null
 
         val filteredPool = if (genderPref == GenderPreference.MALE) {

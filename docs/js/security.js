@@ -306,6 +306,17 @@ export function sanitizeAppState(raw, enums) {
     const previousPrice = Number.isFinite(Number(it.previousPrice))
       ? Math.max(0, Math.min(1_000_000_000, Number(it.previousPrice)))
       : 0;
+    const priceHistory = Array.isArray(it.priceHistory)
+      ? it.priceHistory
+          .filter((entry) => entry && typeof entry === 'object' && Number.isFinite(Number(entry.price)) && Number(entry.price) > 0)
+          .slice(-20)
+          .map((entry) => ({
+            price: Math.max(0, Math.min(1_000_000_000, Number(entry.price))),
+            checkedAtMs: Number.isFinite(Number(entry.checkedAtMs)) && Number(entry.checkedAtMs) > 0
+              ? Math.trunc(Number(entry.checkedAtMs))
+              : Date.now()
+          }))
+      : [];
     const lastWornAt = Number.isFinite(Number(it.lastWornAt)) ? Math.max(0, Number(it.lastWornAt)) : 0;
     const createdAt = Number.isFinite(Number(it.createdAt)) && Number(it.createdAt) > 0
       ? Number(it.createdAt)
@@ -328,11 +339,13 @@ export function sanitizeAppState(raw, enums) {
       notes: clampText(it.notes, 600, true),
       isFavorite: Boolean(it.isFavorite),
       isWishlist: Boolean(it.isWishlist),
+      excludeFromOutfits: Boolean(it.excludeFromOutfits),
       priceText: Boolean(it.isWishlist) ? clampText(it.priceText, 40) : '',
       productUrl: Boolean(it.isWishlist) ? productUrl : '',
       lastCheckedPrice,
       previousPrice,
       priceDropped: Boolean(it.priceDropped),
+      priceHistory: Boolean(it.isWishlist) ? priceHistory : [],
       wearCount,
       lastWornAt,
       createdAt

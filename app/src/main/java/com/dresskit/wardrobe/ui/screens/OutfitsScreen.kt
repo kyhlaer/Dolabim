@@ -324,7 +324,7 @@ fun OutfitsScreen(
         flatteringColors
     ) {
         OutfitRecommendationEngine.suggestOutfits(
-            items = closetItems,
+            items = closetItems.filter { !it.excludeFromOutfits },
             weather = activeCondition,
             targetDayLabel = activeDayForecast.label,
             recentSignatures = recentSignatures,
@@ -356,7 +356,7 @@ fun OutfitsScreen(
             null
         }
         OutfitRecommendationEngine.suggestMoodOutfit(
-            items = closetItems,
+            items = closetItems.filter { !it.excludeFromOutfits },
             mood = selectedMood,
             weather = activeCondition,
             excludeSignature = excludeSig,
@@ -1123,7 +1123,7 @@ fun OutfitsScreen(
                                 onClick = {
                                     onRequireFeature(AppFeatureKey.SURPRISE_OUTFIT) {
                                         val pick = suggestions.randomOrNull() ?: OutfitRecommendationEngine.suggestOutfits(
-                                            items = closetItems,
+                                            items = closetItems.filter { !it.excludeFromOutfits },
                                             weather = WeatherCondition.entries.random(),
                                             targetDayLabel = activeDayForecast.label,
                                             recentSignatures = recentSignatures,
@@ -1744,7 +1744,7 @@ fun OutfitsScreen(
             lang
         ) {
             OutfitRecommendationEngine.generateTravelPlan(
-                items = closetItems,
+                items = closetItems.filter { !it.excludeFromOutfits },
                 destinationLabel = selectedDestinationLabel,
                 forecasts = destinationForecast,
                 tripDays = tripDays,

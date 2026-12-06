@@ -253,6 +253,7 @@ data class SharedGarmentData(
     val priceText: String,
     val productUrl: String,
     val isWishlist: Boolean,
+    val excludeFromOutfits: Boolean = false,
     val photos: List<String>,
     val createdAtMs: Long
 ) {

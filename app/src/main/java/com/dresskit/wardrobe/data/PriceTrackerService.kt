@@ -4,11 +4,9 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,8 +15,18 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import com.dresskit.wardrobe.MainActivity
 import com.dresskit.wardrobe.R
+import com.dresskit.wardrobe.model.ClothingItem
+import com.dresskit.wardrobe.model.PriceHistoryEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,13 +39,29 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class PriceCheckSummary(
     val checkedCount: Int,
     val droppedCount: Int,
-    val droppedNames: List<String>
+    val droppedNames: List<String>,
+    val updatedCount: Int = 0
+)
+
+data class PriceUpdateResult(
+    val updatedItem: ClothingItem,
+    val dropped: Boolean,
+    val priceIncreased: Boolean,
+    val discountEnded: Boolean,
+    val changed: Boolean,
+    val previousPrice: Double,
+    val newPrice: Double,
+    val discountPercent: Int,
+    val formattedPrice: String
 )
 
 /**
@@ -446,8 +470,157 @@ object PriceTrackerService {
     }
 
     // -----------------------------------------------------------------------
-    // 4. Bulk Wishlist Checking, Notifications & Periodic JobScheduler
+    // 4. Bulk Wishlist Checking, Notifications & Periodic WorkManager
     // -----------------------------------------------------------------------
+
+    const val PERIODIC_WORK_NAME = "wishlist-price-check"
+    const val PERIODIC_CHECK_INTERVAL_HOURS = 3L
+    const val FOREGROUND_AUTO_CHECK_COOLDOWN_MS = 45L * 60L * 1000L // 45 minutes (1:1 with Web)
+    private const val PREFS_PRICE_TRACKER = "dolabim_price_tracker_prefs"
+    private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_price_check_ms"
+    private const val PRICE_EPSILON = 0.5
+    private const val MAX_PRICE_HISTORY_POINTS = 20
+
+    fun calculateDiscountPercent(originalPrice: Double, currentPrice: Double): Int {
+        if (!originalPrice.isFinite() || !currentPrice.isFinite() ||
+            originalPrice <= 0.0 || currentPrice <= 0.0 ||
+            currentPrice >= originalPrice - PRICE_EPSILON
+        ) {
+            return 0
+        }
+        return (((originalPrice - currentPrice) / originalPrice) * 100.0).roundToInt().coerceIn(0, 99)
+    }
+
+    fun applyFetchedPriceToItem(
+        item: ClothingItem,
+        livePrice: Double,
+        formattedOverride: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): PriceUpdateResult {
+        if (!livePrice.isFinite() || livePrice <= 0.0) {
+            return PriceUpdateResult(
+                updatedItem = item,
+                dropped = false,
+                priceIncreased = false,
+                discountEnded = false,
+                changed = false,
+                previousPrice = 0.0,
+                newPrice = 0.0,
+                discountPercent = 0,
+                formattedPrice = ""
+            )
+        }
+
+        val currentPrice = item.lastCheckedPrice.takeIf { it > 0.0 }
+            ?: parsePrice(item.priceText)
+            ?: 0.0
+        val hadActiveDiscount = item.priceDropped && item.previousPrice > currentPrice + PRICE_EPSILON
+        val originalPrice = when {
+            hadActiveDiscount -> item.previousPrice
+            currentPrice > 0.0 -> currentPrice
+            else -> livePrice
+        }
+        val liveFormatted = formattedOverride.ifBlank {
+            formatPrice(livePrice, item.priceText.ifBlank { "TL" })
+        }
+
+        var dropped = false
+        var priceIncreased = false
+        var discountEnded = false
+        var nextPriceDropped = false
+        var nextPreviousPrice = 0.0
+        var notifyFromPrice = 0.0
+
+        when {
+            currentPrice > 0.0 && livePrice < currentPrice - PRICE_EPSILON -> {
+                val refOriginal = maxOf(originalPrice, currentPrice)
+                dropped = true
+                notifyFromPrice = currentPrice
+                nextPriceDropped = livePrice < refOriginal - PRICE_EPSILON
+                nextPreviousPrice = if (nextPriceDropped) refOriginal else 0.0
+            }
+            currentPrice > 0.0 && livePrice > currentPrice + PRICE_EPSILON -> {
+                priceIncreased = true
+                if (hadActiveDiscount && livePrice < originalPrice - PRICE_EPSILON) {
+                    // Partial rise: still below pre-discount original price
+                    nextPriceDropped = true
+                    nextPreviousPrice = originalPrice
+                } else {
+                    // Returned to or exceeded original price: discount ended
+                    discountEnded = item.priceDropped
+                    nextPriceDropped = false
+                    nextPreviousPrice = 0.0
+                }
+            }
+            else -> {
+                val stillValidDiscount = item.priceDropped && item.previousPrice > livePrice + PRICE_EPSILON
+                discountEnded = item.priceDropped && !stillValidDiscount
+                nextPriceDropped = stillValidDiscount
+                nextPreviousPrice = if (stillValidDiscount) item.previousPrice else 0.0
+            }
+        }
+
+        val discountPercent = if (nextPriceDropped) {
+            calculateDiscountPercent(nextPreviousPrice, livePrice)
+        } else {
+            0
+        }
+
+        val lastRecorded = item.priceHistory.lastOrNull()
+        val shouldRecordPoint = lastRecorded == null || abs(lastRecorded.price - livePrice) > PRICE_EPSILON
+        val nextHistory = if (shouldRecordPoint) {
+            (item.priceHistory + PriceHistoryEntry(livePrice, nowMs)).takeLast(MAX_PRICE_HISTORY_POINTS)
+        } else {
+            item.priceHistory
+        }
+
+        val updatedItem = item.copy(
+            priceText = liveFormatted,
+            lastCheckedPrice = livePrice,
+            previousPrice = nextPreviousPrice,
+            priceDropped = nextPriceDropped,
+            priceHistory = nextHistory
+        )
+
+        val changed = abs(livePrice - currentPrice) > PRICE_EPSILON ||
+            item.priceText != liveFormatted ||
+            item.priceDropped != nextPriceDropped ||
+            abs(item.previousPrice - nextPreviousPrice) > PRICE_EPSILON ||
+            item.lastCheckedPrice <= 0.0
+
+        return PriceUpdateResult(
+            updatedItem = updatedItem,
+            dropped = dropped,
+            priceIncreased = priceIncreased,
+            discountEnded = discountEnded,
+            changed = changed,
+            previousPrice = notifyFromPrice,
+            newPrice = livePrice,
+            discountPercent = discountPercent,
+            formattedPrice = liveFormatted
+        )
+    }
+
+    fun shouldRunForegroundAutoCheck(
+        context: Context,
+        cooldownMs: Long = FOREGROUND_AUTO_CHECK_COOLDOWN_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_PRICE_TRACKER, Context.MODE_PRIVATE)
+        val last = prefs.getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
+        return last <= 0L || (nowMs - last) >= cooldownMs
+    }
+
+    fun markAutoPriceCheckDone(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_PRICE_TRACKER, Context.MODE_PRIVATE)
+        prefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, nowMs).apply()
+    }
+
+    fun cancelPriceDropNotification(context: Context, notificationId: Int) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(notificationId)
+        }
+    }
 
     suspend fun checkAllWishlistPrices(
         context: Context,
@@ -459,6 +632,7 @@ object PriceTrackerService {
         }
         var checked = 0
         var dropped = 0
+        var updatedCount = 0
         val droppedNames = mutableListOf<String>()
 
         for (item in items) {
@@ -466,40 +640,35 @@ object PriceTrackerService {
             val live = fetchProductPrice(cleanItemUrl, context) ?: continue
             checked++
             val (livePrice, liveFormatted) = live
-            val baseline = item.lastCheckedPrice.takeIf { it > 0.0 } ?: parsePrice(item.priceText)
+            val res = applyFetchedPriceToItem(item, livePrice, liveFormatted)
 
-            if (baseline != null && livePrice < baseline - 0.5) {
-                val oldText = item.priceText.ifBlank { formatPrice(baseline) }
-                val updated = item.copy(
-                    priceText = liveFormatted,
-                    previousPrice = baseline,
-                    lastCheckedPrice = livePrice,
-                    priceDropped = true
-                )
-                repository.updateItem(updated)
+            if (res.changed) {
+                repository.updateItem(res.updatedItem)
+                updatedCount++
+            }
+            if (res.dropped) {
+                val oldText = item.priceText.ifBlank { formatPrice(res.previousPrice, liveFormatted) }
                 dropped++
                 droppedNames.add(item.name)
                 sendPriceDropNotification(
                     context = context,
                     itemName = item.name,
                     oldPriceText = oldText,
-                    newPriceText = liveFormatted,
+                    newPriceText = res.formattedPrice,
                     notificationId = item.id.hashCode()
                 )
-            } else if (item.lastCheckedPrice <= 0.0) {
-                repository.updateItem(
-                    item.copy(
-                        priceText = item.priceText.ifBlank { liveFormatted },
-                        lastCheckedPrice = livePrice
-                    )
-                )
+            } else if (res.discountEnded) {
+                cancelPriceDropNotification(context, item.id.hashCode())
             }
         }
+
+        markAutoPriceCheckDone(context)
 
         return PriceCheckSummary(
             checkedCount = checked,
             droppedCount = dropped,
-            droppedNames = droppedNames
+            droppedNames = droppedNames,
+            updatedCount = updatedCount
         )
     }
 
@@ -559,18 +728,45 @@ object PriceTrackerService {
     }
 
     fun schedulePeriodicPriceCheck(context: Context) {
-        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-        val existing = scheduler.allPendingJobs.any { it.id == JOB_ID }
-        if (existing) return
-
-        val component = ComponentName(context, PriceCheckJobService::class.java)
-        val jobInfo = JobInfo.Builder(JOB_ID, component)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPeriodic(12L * 60L * 60L * 1000L)
-            .setPersisted(true)
+        val appCtx = context.applicationContext
+        // Cancel legacy 12-hour JobScheduler entry so only the fresh 3-hour WorkManager schedule runs
+        runCatching {
+            val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+            scheduler?.cancel(JOB_ID)
+        }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+        val request = PeriodicWorkRequestBuilder<WishlistPriceCheckWorker>(
+            PERIODIC_CHECK_INTERVAL_HOURS,
+            TimeUnit.HOURS
+        )
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
+            .build()
+        runCatching {
+            WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
+                PERIODIC_WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
+        }
+    }
+}
 
-        runCatching { scheduler.schedule(jobInfo) }
+class WishlistPriceCheckWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        return try {
+            val repo = WardrobeRepository(applicationContext)
+            repo.load()
+            PriceTrackerService.checkAllWishlistPrices(applicationContext, repo)
+            Result.success()
+        } catch (_: Exception) {
+            Result.retry()
+        }
     }
 }
 

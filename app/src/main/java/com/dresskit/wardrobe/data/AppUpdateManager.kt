@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Google ve Facebook ile tek dokunuşla giriş: hesap oluşturma ve giriş ekranlarına Google ve Facebook seçenekleri eklendi; her giriş 6 haneli e-posta doğrulama koduyla korunur.",
-        "Profilde Mesaj Gönder butonu: başka kullanıcıların profilinde Takip Et butonunun yanındaki Mesaj Gönder tuşuyla tek dokunuşta sohbete geçebilirsin.",
-        "Android ve Web 1:1 görünüm ve oturum eşitliği: buton stilleri, tema renkleri ve net hata bildirimleri tüm platformlarda birebir eşitlendi."
+        "Kombin önerilerinden hariç tutma: ekleme, düzenleme ve detay ekranlarında dilediğin parçayı günlük kombin önerilerinin dışında bırakabilirsin.",
+        "İstek Listesi fiyat takibi yenilendi: arka planda 3 saatte bir, açıkken 45 dakikada bir otomatik kontrol ve indirim bitişi / fiyat artışı algılama.",
+        "Gönderiyi gösteren yeni yorum paneli ve tüm yatay listelerde daha akıcı, dengelenmiş kaydırma deneyimi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "One-tap sign-in with Google & Facebook: added Google and Facebook options to sign-up and sign-in screens, backed by the mandatory 6-digit email verification code.",
-        "Direct Message button on profiles: jump straight into a chat from another user's profile with the new Message button next to Follow.",
-        "1:1 Android & Web visual and auth parity: matched button styling, theme colors, and clear error feedback across all platforms."
+        "Exclude items from outfit recommendations: toggle any piece on add, edit, or detail screens to keep it out of daily outfit picks.",
+        "Upgraded Wishlist price tracking: automatic checks every 3 hours in background and 45 minutes while open, with accurate price-increase & ended-discount updates.",
+        "New comment panel that keeps the post visible above comments, plus smoother, balanced horizontal scrolling across lists."
     )
 
     /**

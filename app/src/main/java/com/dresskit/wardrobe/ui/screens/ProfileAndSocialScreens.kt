@@ -30,8 +30,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -790,7 +790,7 @@ fun SharedItemViewerDialog(
                                     .background(Color.White)
                                     .border(1.dp, DressKitStyle.borderColor(), RoundedCornerShape(DressKitStyle.cardCorner()))
                             ) {
-                                HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { idx ->
+                                BalancedHorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { idx ->
                                     val photoUrl = item.photos.getOrNull(idx)
                                     val bmp = remember(photoUrl) {
                                         photoUrl?.let { SocialProfileService.decodeDataUrlToBitmap(it)?.asImageBitmap() }
