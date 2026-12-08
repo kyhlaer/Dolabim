@@ -25,6 +25,9 @@ import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -77,6 +80,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
+import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,9 +89,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.Close
@@ -136,6 +142,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -192,11 +199,24 @@ import kotlin.math.roundToInt
 private enum class PostFilterMode(val labelTr: String, val labelEn: String) {
     ALL("Tümü", "All"),
     FOLLOWING("Takip", "Following"),
+    SAVED("Kaydedilenler", "Saved"),
     OUTFIT("Kombin", "Outfits"),
     NEW_PIECE("Yeni Parça", "New Pieces"),
     LOOK("Look", "Looks"),
     VIDEO("Video", "Videos")
 }
+
+private data class AvatarZoomRequest(
+    val uid: String,
+    val avatarBase64: String,
+    val displayName: String,
+    val username: String
+)
+
+private data class PhotoLightboxRequest(
+    val photos: List<String>,
+    val initialIndex: Int = 0
+)
 
 private enum class PostPhotoFilterPreset(val labelTr: String, val labelEn: String) {
     ORIGINAL("Orijinal", "Original"),
@@ -657,20 +677,59 @@ fun SocialFeedScreen(
 
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
     var posts by remember { mutableStateOf<List<SocialPostData>>(emptyList()) }
+    var savedPosts by remember { mutableStateOf<List<SocialPostData>>(emptyList()) }
+    var savedPostIds by remember {
+        mutableStateOf(SocialFeedService.loadSavedPostRefs(context).map { it.postId }.toSet())
+    }
     var loading by remember { mutableStateOf(true) }
+    var savedLoading by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(PostFilterMode.ALL) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var activeCommentsPost by remember { mutableStateOf<SocialPostData?>(null) }
     var editingCaptionPost by remember { mutableStateOf<SocialPostData?>(null) }
-    var fullscreenPhotoDataUrl by remember { mutableStateOf<String?>(null) }
-    var zoomAvatarTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var photoLightbox by remember { mutableStateOf<PhotoLightboxRequest?>(null) }
+    var zoomAvatarTarget by remember { mutableStateOf<AvatarZoomRequest?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
     val myUid = remember(accountSessionNonce, myProfile) { AnalyticsService.getCurrentUid(context) }
 
     val likeCounts = remember { mutableStateMapOf<String, Int>() }
     val likedByMe = remember { mutableStateMapOf<String, Boolean>() }
+    val commentCounts = remember { mutableStateMapOf<String, Int>() }
 
     var feedError by remember { mutableStateOf("") }
+
+    suspend fun hydratePostStats(list: List<SocialPostData>) {
+        list.forEach { p ->
+            if (p.commentCount > 0 && !commentCounts.containsKey(p.postId)) {
+                commentCounts[p.postId] = p.commentCount
+            }
+        }
+        list.take(24).forEach { p ->
+            SocialFeedService.fetchPostLikeState(context, p.postId).onSuccess { (cnt, mine) ->
+                likeCounts[p.postId] = cnt
+                likedByMe[p.postId] = mine
+            }
+            SocialFeedService.fetchPostCommentCount(context, p).onSuccess { cnt ->
+                commentCounts[p.postId] = cnt
+            }
+        }
+    }
+
+    suspend fun reloadSavedPosts() {
+        savedLoading = true
+        val refs = SocialFeedService.loadSavedPostRefs(context)
+        savedPostIds = refs.map { it.postId }.toSet()
+        val res = SocialFeedService.fetchSavedPostsFresh(context, posts)
+        res.onSuccess { fetched ->
+            savedPosts = fetched
+            savedPostIds = SocialFeedService.loadSavedPostRefs(context).map { it.postId }.toSet()
+            hydratePostStats(fetched)
+        }.onFailure {
+            val cacheById = posts.associateBy { it.postId }
+            savedPosts = refs.sortedByDescending { it.savedAtMs }.mapNotNull { cacheById[it.postId] }
+        }
+        savedLoading = false
+    }
 
     suspend fun reloadFeed() {
         feedError = ""
@@ -682,12 +741,7 @@ fun SocialFeedScreen(
         )
         res.onSuccess { fetched ->
             posts = fetched
-            fetched.take(24).forEach { p ->
-                SocialFeedService.fetchPostLikeState(context, p.postId).onSuccess { (cnt, mine) ->
-                    likeCounts[p.postId] = cnt
-                    likedByMe[p.postId] = mine
-                }
-            }
+            hydratePostStats(fetched)
         }.onFailure { err ->
             feedError = err.message ?: "Akış yüklenemedi"
             Toast.makeText(context, feedError, Toast.LENGTH_SHORT).show()
@@ -698,18 +752,28 @@ fun SocialFeedScreen(
     LaunchedEffect(accountSessionNonce) {
         if (accountSessionNonce > 0) {
             posts = emptyList()
+            savedPosts = emptyList()
             likeCounts.clear()
             likedByMe.clear()
+            commentCounts.clear()
         }
+        savedPostIds = SocialFeedService.loadSavedPostRefs(context).map { it.postId }.toSet()
     }
 
     LaunchedEffect(filterMode == PostFilterMode.FOLLOWING, accountSessionNonce) {
         reloadFeed()
     }
 
-    val displayedPosts = remember(posts, filterMode) {
+    LaunchedEffect(filterMode, accountSessionNonce) {
+        if (filterMode == PostFilterMode.SAVED) {
+            reloadSavedPosts()
+        }
+    }
+
+    val displayedPosts = remember(posts, savedPosts, savedPostIds, filterMode) {
         when (filterMode) {
             PostFilterMode.ALL, PostFilterMode.FOLLOWING -> posts
+            PostFilterMode.SAVED -> savedPosts.filter { it.postId in savedPostIds }
             PostFilterMode.OUTFIT -> posts.filter { it.postKind == SocialPostKind.OUTFIT.key }
             PostFilterMode.NEW_PIECE -> posts.filter { it.postKind == SocialPostKind.NEW_PIECE.key }
             PostFilterMode.LOOK -> posts.filter { it.postKind == SocialPostKind.LOOK.key }
@@ -717,8 +781,14 @@ fun SocialFeedScreen(
         }
     }
 
-    zoomAvatarTarget?.let { (av, dn, un) ->
-        AvatarZoomDialog(avatarBase64 = av, displayName = dn, username = un, onDismiss = { zoomAvatarTarget = null })
+    zoomAvatarTarget?.let { req ->
+        AvatarZoomDialog(
+            avatarBase64 = req.avatarBase64,
+            displayName = req.displayName,
+            username = req.username,
+            uid = req.uid,
+            onDismiss = { zoomAvatarTarget = null }
+        )
     }
 
     usernameGateReason?.let { reason ->
@@ -745,6 +815,7 @@ fun SocialFeedScreen(
             },
             onCreated = { created ->
                 posts = listOf(created) + posts
+                commentCounts[created.postId] = 0
                 showCreateDialog = false
                 Toast.makeText(context, localizedText(lang, "Gönderi paylaşıldı!", "Post published!"), Toast.LENGTH_SHORT).show()
             },
@@ -753,11 +824,22 @@ fun SocialFeedScreen(
     }
 
     activeCommentsPost?.let { post ->
+        val resolvedComments = SocialFeedService.resolveCommentCount(post.commentCount, commentCounts[post.postId])
         PostCommentsDialog(
             post = post,
             myProfile = currentProfile,
             allItems = items,
             allOutfits = outfits,
+            initialLikeCount = likeCounts[post.postId] ?: 0,
+            initialLiked = likedByMe[post.postId] == true,
+            initialCommentCount = resolvedComments,
+            onLikeStateChanged = { cnt, liked ->
+                likeCounts[post.postId] = cnt
+                likedByMe[post.postId] = liked
+            },
+            onCommentCountChanged = { cnt ->
+                commentCounts[post.postId] = cnt.coerceAtLeast(0)
+            },
             onProfileUpdated = { saved ->
                 currentProfile = saved
                 onProfileUpdated(saved)
@@ -794,6 +876,7 @@ fun SocialFeedScreen(
                         scope.launch {
                             SocialFeedService.editPostCaption(context, post, capDraft).onSuccess { updated ->
                                 posts = posts.map { if (it.postId == updated.postId) updated else it }
+                                savedPosts = savedPosts.map { if (it.postId == updated.postId) updated else it }
                                 editingCaptionPost = null
                                 Toast.makeText(context, localizedText(lang, "Yazı güncellendi", "Caption updated"), Toast.LENGTH_SHORT).show()
                             }.onFailure {
@@ -814,29 +897,12 @@ fun SocialFeedScreen(
         )
     }
 
-    fullscreenPhotoDataUrl?.let { raw ->
-        val bmp = remember(raw) { SocialProfileService.decodeDataUrlToBitmap(raw)?.asImageBitmap() }
-        Dialog(
-            onDismissRequest = { fullscreenPhotoDataUrl = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.94f))
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .clickable { fullscreenPhotoDataUrl = null },
-                contentAlignment = Alignment.Center
-            ) {
-                if (bmp != null) {
-                    Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(16.dp))
-                }
-                IconButton(onClick = { fullscreenPhotoDataUrl = null }, modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Kapat", tint = Color.White)
-                }
-            }
-        }
+    photoLightbox?.let { req ->
+        ZoomablePhotoLightboxDialog(
+            photos = req.photos,
+            initialIndex = req.initialIndex,
+            onDismiss = { photoLightbox = null }
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -918,22 +984,30 @@ fun SocialFeedScreen(
                     onClick = { filterMode = mode }
                 )
             }
-            IconButton(onClick = { scope.launch { reloadFeed() } }, modifier = Modifier.size(34.dp)) {
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        if (filterMode == PostFilterMode.SAVED) reloadSavedPosts() else reloadFeed()
+                    }
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "Yenile", tint = secondaryInk, modifier = Modifier.size(18.dp))
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
 
+        val isActiveLoading = if (filterMode == PostFilterMode.SAVED) savedLoading else loading
         Box(
             modifier = Modifier
                 .weight(1f)
                 .clipToBounds()
         ) {
-            if (loading && displayedPosts.isEmpty()) {
+            if (isActiveLoading && displayedPosts.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = DressKitStyle.accentColor())
                 }
-            } else if (feedError.isNotEmpty() && displayedPosts.isEmpty()) {
+            } else if (filterMode != PostFilterMode.SAVED && feedError.isNotEmpty() && displayedPosts.isEmpty()) {
                 Text(feedError, color = secondaryInk, modifier = Modifier.padding(16.dp))
             } else if (displayedPosts.isEmpty()) {
                 Surface(
@@ -947,27 +1021,50 @@ fun SocialFeedScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = localizedText(lang, "Bu akışta henüz gönderi yok", "No posts in this feed yet"),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = primaryInk
-                        )
-                        Text(
-                            text = localizedText(lang, "İlk kombini, fotoğrafı veya videoyu sen paylaş!", "Share the first outfit, look, photo or video!"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = secondaryInk
-                        )
-                        Button(
-                            onClick = {
-                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
-                                    usernameGateReason = localizedText(lang, "Gönderi paylaşmak için önce kullanıcı adı oluşturmalısın.", "Create a username before posting.")
-                                } else {
-                                    showCreateDialog = true
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg())
-                        ) {
-                            Text(localizedText(lang, "İlk Gönderini Paylaş", "Share First Post"), fontWeight = FontWeight.Bold)
+                        if (filterMode == PostFilterMode.SAVED) {
+                            Icon(
+                                imageVector = Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                tint = secondaryInk,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = localizedText(lang, "Henüz kaydettiğin bir gönderi yok", "No saved posts yet"),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = primaryInk
+                            )
+                            Text(
+                                text = localizedText(
+                                    lang,
+                                    "Beğendiğin kombin ve gönderileri yer imi ikonuyla kaydedip buradan kolayca bulabilirsin.",
+                                    "Tap the bookmark icon on posts to save and revisit them here."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryInk
+                            )
+                        } else {
+                            Text(
+                                text = localizedText(lang, "Bu akışta henüz gönderi yok", "No posts in this feed yet"),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = primaryInk
+                            )
+                            Text(
+                                text = localizedText(lang, "İlk kombini, fotoğrafı veya videoyu sen paylaş!", "Share the first outfit, look, photo or video!"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryInk
+                            )
+                            Button(
+                                onClick = {
+                                    if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                        usernameGateReason = localizedText(lang, "Gönderi paylaşmak için önce kullanıcı adı oluşturmalısın.", "Create a username before posting.")
+                                    } else {
+                                        showCreateDialog = true
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg())
+                            ) {
+                                Text(localizedText(lang, "İlk Gönderini Paylaş", "Share First Post"), fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -986,9 +1083,18 @@ fun SocialFeedScreen(
                             isMine = post.ownerUid == myUid || post.ownerUid == AnalyticsService.getCurrentUid(context),
                             likeCount = likeCounts[post.postId] ?: 0,
                             isLiked = likedByMe[post.postId] == true,
+                            isSaved = post.postId in savedPostIds,
+                            commentCount = SocialFeedService.resolveCommentCount(post.commentCount, commentCounts[post.postId]),
                             onOpenAuthor = { onOpenOtherProfile(post.ownerUid) },
                             onOpenProfileUid = onOpenOtherProfile,
-                            onZoomAvatar = { zoomAvatarTarget = Triple(post.ownerAvatar, post.ownerDisplayName, post.ownerUsername) },
+                            onZoomAvatar = {
+                                zoomAvatarTarget = AvatarZoomRequest(
+                                    uid = post.ownerUid,
+                                    avatarBase64 = post.ownerAvatar,
+                                    displayName = post.ownerDisplayName,
+                                    username = post.ownerUsername
+                                )
+                            },
                             onToggleLike = {
                                 if (!SocialProfileService.isValidUsername(currentProfile.username)) {
                                     usernameGateReason = localizedText(lang, "Beğenmek için önce kullanıcı adı oluşturmalısın.", "Create a username before liking posts.")
@@ -1018,6 +1124,21 @@ fun SocialFeedScreen(
                                 }
                                 runCatching { context.startActivity(Intent.createChooser(sendIntent, "Paylaş")) }
                             },
+                            onToggleSave = {
+                                val (updatedRefs, savedNow) = SocialFeedService.toggleSavedPost(context, post)
+                                savedPostIds = updatedRefs.map { it.postId }.toSet()
+                                savedPosts = if (savedNow) {
+                                    listOf(post) + savedPosts.filterNot { it.postId == post.postId }
+                                } else {
+                                    savedPosts.filterNot { it.postId == post.postId }
+                                }
+                                Toast.makeText(
+                                    context,
+                                    if (savedNow) localizedText(lang, "Gönderi kaydedildi", "Post saved")
+                                    else localizedText(lang, "Kaydedilenlerden çıkarıldı", "Removed from saved"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             onReplyInDm = {
                                 if (!SocialProfileService.isValidUsername(currentProfile.username)) {
                                     usernameGateReason = localizedText(lang, "Özel mesajla yanıtlamak için önce kullanıcı adı oluşturmalısın.", "Create a username before replying in chat.")
@@ -1037,13 +1158,17 @@ fun SocialFeedScreen(
                                 scope.launch {
                                     SocialFeedService.deletePost(context, post).onSuccess {
                                         posts = posts.filterNot { it.postId == post.postId }
+                                        savedPosts = savedPosts.filterNot { it.postId == post.postId }
+                                        savedPostIds = SocialFeedService.removeSavedPostRef(context, post.postId).map { it.postId }.toSet()
                                         Toast.makeText(context, localizedText(lang, "Gönderi silindi", "Post deleted"), Toast.LENGTH_SHORT).show()
                                     }.onFailure {
                                         Toast.makeText(context, it.message ?: "Silinemedi", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
-                            onInspectPhoto = { url -> fullscreenPhotoDataUrl = url },
+                            onInspectPhoto = { photoIdx ->
+                                photoLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = photoIdx)
+                            },
                             onImportAttachedPiece = { asWishlist ->
                                 val previewPhoto = post.photos.firstOrNull().orEmpty().ifBlank { post.posterBase64 }
                                 scope.launch {
@@ -1118,17 +1243,20 @@ fun SocialPostCard(
     isMine: Boolean,
     likeCount: Int,
     isLiked: Boolean,
+    isSaved: Boolean = false,
+    commentCount: Int = post.commentCount,
     onOpenAuthor: () -> Unit,
     onOpenProfileUid: (String) -> Unit = {},
     onZoomAvatar: () -> Unit = {},
     onToggleLike: () -> Unit,
     onOpenComments: () -> Unit,
     onSharePost: () -> Unit,
+    onToggleSave: () -> Unit = {},
     onReplyInDm: () -> Unit = {},
     onForwardInDm: () -> Unit = {},
     onEditCaption: () -> Unit,
     onDeletePost: () -> Unit,
-    onInspectPhoto: (String) -> Unit,
+    onInspectPhoto: (Int) -> Unit,
     onImportAttachedPiece: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -1272,7 +1400,6 @@ fun SocialPostCard(
             }
 
             if (post.mediaType == "photo" && post.photos.isNotEmpty()) {
-                val photoPager = rememberPagerState(pageCount = { post.photos.size })
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1280,8 +1407,8 @@ fun SocialPostCard(
                         .clip(RoundedCornerShape(14.dp))
                         .background(DressKitStyle.secondarySurface())
                 ) {
-                    BalancedHorizontalPager(state = photoPager, modifier = Modifier.fillMaxWidth()) { page ->
-                        val url = post.photos[page]
+                    if (post.photos.size == 1) {
+                        val url = post.photos[0]
                         val bmp = remember(url) { SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap() }
                         if (bmp != null) {
                             Image(
@@ -1291,11 +1418,26 @@ fun SocialPostCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(290.dp)
-                                    .clickable { onInspectPhoto(url) }
+                                    .clickable { onInspectPhoto(0) }
                             )
                         }
-                    }
-                    if (post.photos.size > 1) {
+                    } else {
+                        val photoPager = rememberPagerState(pageCount = { post.photos.size })
+                        BalancedHorizontalPager(state = photoPager, modifier = Modifier.fillMaxWidth()) { page ->
+                            val url = post.photos[page]
+                            val bmp = remember(url) { SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap() }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(290.dp)
+                                        .clickable { onInspectPhoto(page) }
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color.Black.copy(alpha = 0.62f),
@@ -1457,16 +1599,52 @@ fun SocialPostCard(
                         Text("$likeCount", color = primaryInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Row(
-                        modifier = Modifier.clickable(onClick = onOpenComments),
+                        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenComments),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = "Yorumlar", tint = primaryInk, modifier = Modifier.size(20.dp))
-                        Text(localizedText(lang, "Yorum", "Comment"), color = primaryInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Icon(
+                            Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = localizedText(lang, "Yorumlar", "Comments"),
+                            tint = primaryInk,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "${commentCount.coerceAtLeast(0)}",
+                            color = primaryInk,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
-                IconButton(onClick = onSharePost, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Share, contentDescription = "Paylaş", tint = secondaryInk, modifier = Modifier.size(19.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(onClick = onSharePost, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Share, contentDescription = localizedText(lang, "Paylaş", "Share"), tint = secondaryInk, modifier = Modifier.size(19.dp))
+                    }
+                    val bookmarkScale by animateFloatAsState(
+                        targetValue = if (isSaved) 1.12f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "bookmark_pop"
+                    )
+                    IconButton(onClick = onToggleSave, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = if (isSaved) localizedText(lang, "Kaydedilenlerden çıkar", "Remove from saved") else localizedText(lang, "Kaydet", "Save post"),
+                            tint = if (isSaved) DressKitStyle.accentColor() else secondaryInk,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer {
+                                    scaleX = bookmarkScale
+                                    scaleY = bookmarkScale
+                                }
+                        )
+                    }
                 }
             }
         }
@@ -2028,7 +2206,7 @@ fun PostPhotoEditorDialog(
                         val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(androidMatrix) }
                         canvas.drawBitmap(bmp, 0f, 0f, paint)
                         val baos = ByteArrayOutputStream()
-                        out.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+                        out.compress(Bitmap.CompressFormat.JPEG, 90, baos)
                         out.recycle()
                         val dataUrl = "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
                         onSaveEdited(dataUrl)
@@ -2050,6 +2228,11 @@ fun PostCommentsDialog(
     myProfile: LocalProfileConfig,
     allItems: List<ClothingItem> = emptyList(),
     allOutfits: List<Outfit> = emptyList(),
+    initialLikeCount: Int = 0,
+    initialLiked: Boolean = false,
+    initialCommentCount: Int = post.commentCount,
+    onLikeStateChanged: (Int, Boolean) -> Unit = { _, _ -> },
+    onCommentCountChanged: (Int) -> Unit = {},
     onProfileUpdated: (LocalProfileConfig) -> Unit = {},
     onOpenProfileUid: (String) -> Unit,
     onDismiss: () -> Unit
@@ -2062,7 +2245,7 @@ fun PostCommentsDialog(
     val myUid = remember { AnalyticsService.getCurrentUid(context) }
 
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
-    var zoomAvatarTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var zoomAvatarTarget by remember { mutableStateOf<AvatarZoomRequest?>(null) }
     var showUsernameGate by remember { mutableStateOf(false) }
     var comments by remember { mutableStateOf<List<PostCommentData>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -2074,10 +2257,11 @@ fun PostCommentsDialog(
     var externalGifInput by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var captureUri by remember { mutableStateOf<Uri?>(null) }
-    var inspectPhotoUrl by remember { mutableStateOf<String?>(null) }
+    var inspectLightbox by remember { mutableStateOf<PhotoLightboxRequest?>(null) }
     var sheetDragY by remember { mutableFloatStateOf(0f) }
-    var postLikeCount by remember(post.postId) { mutableIntStateOf(0) }
-    var postLiked by remember(post.postId) { mutableStateOf(false) }
+    var postLikeCount by remember(post.postId) { mutableIntStateOf(initialLikeCount.coerceAtLeast(0)) }
+    var postLiked by remember(post.postId) { mutableStateOf(initialLiked) }
+    var displayedCommentCount by remember(post.postId) { mutableIntStateOf(initialCommentCount.coerceAtLeast(0)) }
     var togglingLike by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
@@ -2097,41 +2281,22 @@ fun PostCommentsDialog(
         post.photos.firstOrNull().orEmpty().ifBlank { post.posterBase64 }
     }
 
-    inspectPhotoUrl?.let { raw ->
-        val zoomBmp = remember(raw) { SocialProfileService.decodeDataUrlToBitmap(raw)?.asImageBitmap() }
-        Dialog(
-            onDismissRequest = { inspectPhotoUrl = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.94f))
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .clickable { inspectPhotoUrl = null },
-                contentAlignment = Alignment.Center
-            ) {
-                if (zoomBmp != null) {
-                    Image(
-                        bitmap = zoomBmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().padding(16.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { inspectPhotoUrl = null },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)
-                ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Kapat", tint = Color.White)
-                }
-            }
-        }
+    inspectLightbox?.let { req ->
+        ZoomablePhotoLightboxDialog(
+            photos = req.photos,
+            initialIndex = req.initialIndex,
+            onDismiss = { inspectLightbox = null }
+        )
     }
 
-    zoomAvatarTarget?.let { (av, dn, un) ->
-        AvatarZoomDialog(avatarBase64 = av, displayName = dn, username = un, onDismiss = { zoomAvatarTarget = null })
+    zoomAvatarTarget?.let { req ->
+        AvatarZoomDialog(
+            avatarBase64 = req.avatarBase64,
+            displayName = req.displayName,
+            username = req.username,
+            uid = req.uid,
+            onDismiss = { zoomAvatarTarget = null }
+        )
     }
 
     if (showUsernameGate) {
@@ -2204,10 +2369,15 @@ fun PostCommentsDialog(
 
     LaunchedEffect(post.postId) {
         loading = true
-        SocialFeedService.fetchComments(context, post).onSuccess { comments = it }
+        SocialFeedService.fetchComments(context, post).onSuccess {
+            comments = it
+            displayedCommentCount = it.size
+            onCommentCountChanged(it.size)
+        }
         SocialFeedService.fetchPostLikeState(context, post.postId).onSuccess { (cnt, liked) ->
             postLikeCount = cnt
             postLiked = liked
+            onLikeStateChanged(cnt, liked)
         }
         loading = false
     }
@@ -2290,7 +2460,10 @@ fun PostCommentsDialog(
                                         .size(38.dp)
                                         .clip(RoundedCornerShape(9.dp))
                                         .background(DressKitStyle.secondarySurface())
-                                        .clickable { inspectPhotoUrl = postCoverSrc }
+                                        .clickable {
+                                            val list = if (post.photos.isNotEmpty()) post.photos else listOf(postCoverSrc)
+                                            inspectLightbox = PhotoLightboxRequest(photos = list, initialIndex = 0)
+                                        }
                                 )
                             } else {
                                 UserAvatarCircle(
@@ -2385,47 +2558,70 @@ fun PostCommentsDialog(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                if (togglingLike) return@clickable
-                                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
-                                                    showUsernameGate = true
-                                                    return@clickable
-                                                }
-                                                togglingLike = true
-                                                scope.launch {
-                                                    SocialFeedService.togglePostLike(context, currentProfile, post).onSuccess { likedNow ->
-                                                        postLiked = likedNow
-                                                        postLikeCount = (postLikeCount + if (likedNow) 1 else -1).coerceAtLeast(0)
-                                                    }.onFailure { err ->
-                                                        if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
-                                                            showUsernameGate = true
-                                                        }
-                                                    }
-                                                    togglingLike = false
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = if (postLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                            contentDescription = localizedText(lang, "Beğen", "Like"),
-                                            tint = if (postLiked) Color(0xFFF43F5E) else secondaryInk,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "$postLikeCount",
-                                            color = primaryInk,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    if (togglingLike) return@clickable
+                                                    if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                        showUsernameGate = true
+                                                        return@clickable
+                                                    }
+                                                    togglingLike = true
+                                                    scope.launch {
+                                                        SocialFeedService.togglePostLike(context, currentProfile, post).onSuccess { likedNow ->
+                                                            postLiked = likedNow
+                                                            postLikeCount = (postLikeCount + if (likedNow) 1 else -1).coerceAtLeast(0)
+                                                            onLikeStateChanged(postLikeCount, postLiked)
+                                                        }.onFailure { err ->
+                                                            if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                                                                showUsernameGate = true
+                                                            }
+                                                        }
+                                                        togglingLike = false
+                                                    }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (postLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                                contentDescription = localizedText(lang, "Beğen", "Like"),
+                                                tint = if (postLiked) Color(0xFFF43F5E) else secondaryInk,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "$postLikeCount",
+                                                color = primaryInk,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ChatBubbleOutline,
+                                                contentDescription = localizedText(lang, "Yorumlar", "Comments"),
+                                                tint = secondaryInk,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Text(
+                                                text = "$displayedCommentCount",
+                                                color = primaryInk,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                 }
 
                                 if (post.mediaType == "photo" && post.photos.isNotEmpty()) {
-                                    val previewPager = rememberPagerState(pageCount = { post.photos.size })
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -2433,11 +2629,8 @@ fun PostCommentsDialog(
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(DressKitStyle.secondarySurface())
                                     ) {
-                                        BalancedHorizontalPager(
-                                            state = previewPager,
-                                            modifier = Modifier.fillMaxSize()
-                                        ) { page ->
-                                            val url = post.photos[page]
+                                        if (post.photos.size == 1) {
+                                            val url = post.photos[0]
                                             val bmp = remember(url) {
                                                 SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap()
                                             }
@@ -2448,11 +2641,30 @@ fun PostCommentsDialog(
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .clickable { inspectPhotoUrl = url }
+                                                        .clickable { inspectLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = 0) }
                                                 )
                                             }
-                                        }
-                                        if (post.photos.size > 1) {
+                                        } else {
+                                            val previewPager = rememberPagerState(pageCount = { post.photos.size })
+                                            BalancedHorizontalPager(
+                                                state = previewPager,
+                                                modifier = Modifier.fillMaxSize()
+                                            ) { page ->
+                                                val url = post.photos[page]
+                                                val bmp = remember(url) {
+                                                    SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap()
+                                                }
+                                                if (bmp != null) {
+                                                    Image(
+                                                        bitmap = bmp,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .clickable { inspectLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = page) }
+                                                    )
+                                                }
+                                            }
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
                                                 color = Color.Black.copy(alpha = 0.62f),
@@ -2480,7 +2692,7 @@ fun PostCommentsDialog(
                                             .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(Color.Black)
-                                            .clickable { inspectPhotoUrl = post.posterBase64 },
+                                            .clickable { inspectLightbox = PhotoLightboxRequest(photos = listOf(post.posterBase64), initialIndex = 0) },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (posterBmp != null) {
@@ -2579,7 +2791,7 @@ fun PostCommentsDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    localizedText(lang, "Yorumlar (${comments.size})", "Comments (${comments.size})"),
+                                    localizedText(lang, "Yorumlar ($displayedCommentCount)", "Comments ($displayedCommentCount)"),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = primaryInk
                                 )
@@ -2626,7 +2838,14 @@ fun PostCommentsDialog(
                                                         .clip(CircleShape)
                                                         .combinedClickable(
                                                             onClick = { onOpenProfileUid(c.authorUid) },
-                                                            onLongClick = { zoomAvatarTarget = Triple(c.authorAvatar, cAuthor, c.authorUsername) }
+                                                            onLongClick = {
+                                                                zoomAvatarTarget = AvatarZoomRequest(
+                                                                    uid = c.authorUid,
+                                                                    avatarBase64 = c.authorAvatar,
+                                                                    displayName = cAuthor,
+                                                                    username = c.authorUsername
+                                                                )
+                                                            }
                                                         )
                                                 ) {
                                                     UserAvatarCircle(avatarBase64 = c.authorAvatar, displayName = cAuthor, size = 34.dp)
@@ -2667,6 +2886,8 @@ fun PostCommentsDialog(
                                                                         scope.launch {
                                                                             SocialFeedService.deleteComment(context, post, c.commentId).onSuccess {
                                                                                 comments = comments.filterNot { it.commentId == c.commentId }
+                                                                                displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, -1)
+                                                                                onCommentCountChanged(displayedCommentCount)
                                                                             }
                                                                         }
                                                                     }
@@ -2685,6 +2906,11 @@ fun PostCommentsDialog(
                                                                 .fillMaxWidth()
                                                                 .heightIn(min = 96.dp, max = 180.dp)
                                                                 .clip(RoundedCornerShape(10.dp))
+                                                                .let { mod ->
+                                                                    if (c.mediaBase64.startsWith("data:image/") && !c.mediaBase64.startsWith("data:image/gif;")) {
+                                                                        mod.clickable { inspectLightbox = PhotoLightboxRequest(photos = listOf(c.mediaBase64), initialIndex = 0) }
+                                                                    } else mod
+                                                                }
                                                         )
                                                     }
                                                 }
@@ -2871,6 +3097,8 @@ fun PostCommentsDialog(
                                                     mediaUrl = mediaUrl
                                                 ).onSuccess { created ->
                                                     comments = comments + created
+                                                    displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, +1)
+                                                    onCommentCountChanged(displayedCommentCount)
                                                     textInput = ""
                                                     mediaType = "none"
                                                     mediaBase64 = ""
@@ -2924,12 +3152,29 @@ fun SinglePostDeepLinkDialog(
     var loading by remember { mutableStateOf(true) }
     var likeCnt by remember { mutableIntStateOf(0) }
     var isLiked by remember { mutableStateOf(false) }
+    var commentCnt by remember { mutableIntStateOf(0) }
+    var isSaved by remember(postId) { mutableStateOf(SocialFeedService.isPostSaved(context, postId)) }
     var showComments by remember { mutableStateOf(false) }
-    var zoomAvatarTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var photoLightbox by remember { mutableStateOf<PhotoLightboxRequest?>(null) }
+    var zoomAvatarTarget by remember { mutableStateOf<AvatarZoomRequest?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
 
-    zoomAvatarTarget?.let { (av, dn, un) ->
-        AvatarZoomDialog(avatarBase64 = av, displayName = dn, username = un, onDismiss = { zoomAvatarTarget = null })
+    photoLightbox?.let { req ->
+        ZoomablePhotoLightboxDialog(
+            photos = req.photos,
+            initialIndex = req.initialIndex,
+            onDismiss = { photoLightbox = null }
+        )
+    }
+
+    zoomAvatarTarget?.let { req ->
+        AvatarZoomDialog(
+            avatarBase64 = req.avatarBase64,
+            displayName = req.displayName,
+            username = req.username,
+            uid = req.uid,
+            onDismiss = { zoomAvatarTarget = null }
+        )
     }
 
     usernameGateReason?.let { reason ->
@@ -2950,9 +3195,13 @@ fun SinglePostDeepLinkDialog(
         loading = true
         post = SocialFeedService.fetchSinglePost(context, postId, ownerUid).getOrNull()
         post?.let { p ->
+            commentCnt = p.commentCount.coerceAtLeast(0)
             SocialFeedService.fetchPostLikeState(context, p.postId).onSuccess { (cnt, m) ->
                 likeCnt = cnt
                 isLiked = m
+            }
+            SocialFeedService.fetchPostCommentCount(context, p).onSuccess { cnt ->
+                commentCnt = cnt
             }
         }
         loading = false
@@ -2965,6 +3214,16 @@ fun SinglePostDeepLinkDialog(
             myProfile = currentProfile,
             allItems = items,
             allOutfits = outfits,
+            initialLikeCount = likeCnt,
+            initialLiked = isLiked,
+            initialCommentCount = commentCnt,
+            onLikeStateChanged = { cnt, liked ->
+                likeCnt = cnt
+                isLiked = liked
+            },
+            onCommentCountChanged = { cnt ->
+                commentCnt = cnt.coerceAtLeast(0)
+            },
             onProfileUpdated = { saved ->
                 currentProfile = saved
                 onProfileUpdated(saved)
@@ -3008,9 +3267,18 @@ fun SinglePostDeepLinkDialog(
                         isMine = loadedPost.ownerUid == AnalyticsService.getCurrentUid(context),
                         likeCount = likeCnt,
                         isLiked = isLiked,
+                        isSaved = isSaved,
+                        commentCount = commentCnt,
                         onOpenAuthor = { onDismiss(); onOpenOtherProfile(loadedPost.ownerUid) },
                         onOpenProfileUid = { uid -> onDismiss(); onOpenOtherProfile(uid) },
-                        onZoomAvatar = { zoomAvatarTarget = Triple(loadedPost.ownerAvatar, loadedPost.ownerDisplayName, loadedPost.ownerUsername) },
+                        onZoomAvatar = {
+                            zoomAvatarTarget = AvatarZoomRequest(
+                                uid = loadedPost.ownerUid,
+                                avatarBase64 = loadedPost.ownerAvatar,
+                                displayName = loadedPost.ownerDisplayName,
+                                username = loadedPost.ownerUsername
+                            )
+                        },
                         onToggleLike = {
                             if (!SocialProfileService.isValidUsername(currentProfile.username)) {
                                 usernameGateReason = localizedText(lang, "Beğenmek için önce kullanıcı adı oluşturmalısın.", "Create a username before liking posts.")
@@ -3035,6 +3303,16 @@ fun SinglePostDeepLinkDialog(
                             }
                             runCatching { context.startActivity(Intent.createChooser(sendIntent, "Paylaş")) }
                         },
+                        onToggleSave = {
+                            val (_, savedNow) = SocialFeedService.toggleSavedPost(context, loadedPost)
+                            isSaved = savedNow
+                            Toast.makeText(
+                                context,
+                                if (savedNow) localizedText(lang, "Gönderi kaydedildi", "Post saved")
+                                else localizedText(lang, "Kaydedilenlerden çıkarıldı", "Removed from saved"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
                         onReplyInDm = {
                             onDismiss()
                             onReplyPostInDm(loadedPost)
@@ -3046,10 +3324,15 @@ fun SinglePostDeepLinkDialog(
                         onEditCaption = {},
                         onDeletePost = {
                             scope.launch {
-                                SocialFeedService.deletePost(context, loadedPost).onSuccess { onDismiss() }
+                                SocialFeedService.deletePost(context, loadedPost).onSuccess {
+                                    SocialFeedService.removeSavedPostRef(context, loadedPost.postId)
+                                    onDismiss()
+                                }
                             }
                         },
-                        onInspectPhoto = {},
+                        onInspectPhoto = { photoIdx ->
+                            photoLightbox = PhotoLightboxRequest(photos = loadedPost.photos, initialIndex = photoIdx)
+                        },
                         onImportAttachedPiece = { asWishlist ->
                             val previewPhoto = loadedPost.photos.firstOrNull().orEmpty().ifBlank { loadedPost.posterBase64 }
                             scope.launch {
@@ -3193,7 +3476,7 @@ private fun applyRotateAndAspect(src: Bitmap, rotDeg: Int, aspectMode: String): 
 
 private fun readUriAsJpegDataUrl(context: Context, uri: Uri): String? = runCatching {
     val bmp = ImageStorage.decodeOrientedBitmapFromUri(context, uri) ?: return@runCatching null
-    val maxSide = 960
+    val maxSide = SocialFeedService.POST_PHOTO_MAX_SIDE_1_TO_2
     val longest = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
     val scaled = if (longest > maxSide) {
         val sc = maxSide.toFloat() / longest
@@ -3202,7 +3485,7 @@ private fun readUriAsJpegDataUrl(context: Context, uri: Uri): String? = runCatch
         }
     } else bmp
     val baos = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 84, baos)
+    scaled.compress(Bitmap.CompressFormat.JPEG, 90, baos)
     scaled.recycle()
     "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
 }.getOrNull()

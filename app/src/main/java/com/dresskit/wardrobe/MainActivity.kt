@@ -278,6 +278,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         AnalyticsService.onAppBackground(applicationContext)
+        SocialNotificationService.schedulePeriodicChecks(applicationContext, forceUpdate = false)
+        PriceTrackerService.schedulePeriodicPriceCheck(applicationContext, forceUpdate = false)
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             runCatching { DirectMessageService.setMyOnlinePresence(applicationContext, false) }
         }
@@ -709,7 +711,13 @@ private fun DressKitApp(
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+    ) { granted ->
+        if (granted) {
+            scope.launch(Dispatchers.IO) {
+                SocialNotificationService.schedulePeriodicChecks(context, forceUpdate = true)
+            }
+        }
+    }
 
     fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -728,8 +736,8 @@ private fun DressKitApp(
         scope.launch(Dispatchers.IO) {
             ImageStorage.cleanStaleCameraTempFiles(context)
             AppUpdateManager.cleanStaleUpdateFiles(context)
-            PriceTrackerService.schedulePeriodicPriceCheck(context)
-            SocialNotificationService.schedulePeriodicChecks(context)
+            PriceTrackerService.schedulePeriodicPriceCheck(context, forceUpdate = true)
+            SocialNotificationService.schedulePeriodicChecks(context, forceUpdate = true)
         }
         scope.launch {
             remoteConfig = RemoteConfigManager.refreshIfNeeded(context)
@@ -3630,11 +3638,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.289",
+        version = "v1.43.290",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.289",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Kombin önerilerinden hariç tutma: ekleme, düzenleme ve detay ekranlarında dilediğin parçayı günlük kombin önerilerinin dışında bırakabilirsin.",
+            "İstek Listesi fiyat takibi yenilendi: arka planda 3 saatte bir, açıkken 45 dakikada bir otomatik kontrol ve indirim bitişi / fiyat artışı algılama.",
+            "Gönderiyi gösteren yeni yorum paneli ve tüm yatay listelerde daha akıcı, dengelenmiş kaydırma deneyimi."
+        ),
+        bulletsEn = listOf(
+            "Exclude items from outfit recommendations: toggle any piece on add, edit, or detail screens to keep it out of daily outfit picks.",
+            "Upgraded Wishlist price tracking: automatic checks every 3 hours in background and 45 minutes while open, with accurate price-increase & ended-discount updates.",
+            "New comment panel that keeps the post visible above comments, plus smoother, balanced horizontal scrolling across lists."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.288",

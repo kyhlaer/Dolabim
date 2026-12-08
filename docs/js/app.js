@@ -25,7 +25,6 @@ import {
   filterLookbookItems
 } from './lookbook-data.js';
 import {
-  clearAllLocalData,
   createId,
   deletePhotoDataUrl,
   getGeminiApiKey,
@@ -574,7 +573,15 @@ async function syncPhotosAndPersonalProfile() {
 }
 
 function applyThemeAndLanguage() {
-  document.body.dataset.theme = appState.themeMode || 'MODERN';
+  const themeMode = appState.themeMode || 'MODERN';
+  document.body.dataset.theme = themeMode;
+  const themeMetaColor = themeMode === 'MODERN_DARK'
+    ? '#161615'
+    : themeMode === 'STREET'
+      ? '#121418'
+      : '#F6F6F5';
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) themeMeta.setAttribute('content', themeMetaColor);
   setWinterThemeEnabled(appState.winterThemeEnabled !== false);
   refreshWinterThemeColors();
   const langMeta = APP_LANGUAGES.find((l) => l.code === getLang());
@@ -786,7 +793,7 @@ function installTabSwipeGestures() {
   const inspectHorizontalTarget = (target, rootBoundary) => {
     let el = target instanceof Element ? target : null;
     while (el && el !== rootBoundary && el !== document.documentElement) {
-      if (el.matches('.swipe-stage, .canvas-stage, input, textarea, select, [data-no-tab-swipe]')) {
+      if (el.matches('.swipe-stage, .canvas-stage, .social-carousel, .chip-row, .zoom-lightbox-backdrop, .avatar-lightbox-backdrop, .modal-backdrop, input, textarea, select, [data-no-tab-swipe]')) {
         return { el, isInteractiveStage: true };
       }
       if (el.scrollWidth > el.clientWidth + 4) {
@@ -846,16 +853,16 @@ function installTabSwipeGestures() {
     didBounceX = false;
   }, { passive: true });
 
-  const SWIPE_HORIZONTAL_RATIO = 1.6;
-  const SWIPE_LOCK_HORIZONTAL_PX = 24;
-  const SWIPE_LOCK_VERTICAL_PX = 10;
-  const SWIPE_TRIGGER_HORIZONTAL_PX = 48;
+  const SWIPE_HORIZONTAL_RATIO = 2.3;
+  const SWIPE_LOCK_HORIZONTAL_PX = 40;
+  const SWIPE_LOCK_VERTICAL_PX = 14;
+  const SWIPE_TRIGGER_HORIZONTAL_PX = 72;
 
   const resolveTouchSwipeAxis = (dx, dy, minHorizPx = SWIPE_LOCK_HORIZONTAL_PX, minVertPx = SWIPE_LOCK_VERTICAL_PX) => {
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
     if (absX >= minHorizPx && absX > absY * SWIPE_HORIZONTAL_RATIO) return 'x';
-    if (absY >= minVertPx && absX <= absY * SWIPE_HORIZONTAL_RATIO) return 'y';
+    if (absY > minVertPx || (absX >= minHorizPx && absX <= absY * SWIPE_HORIZONTAL_RATIO)) return 'y';
     return null;
   };
 
@@ -2741,8 +2748,8 @@ function openItemDetailModal(itemId) {
           const dy = e.touches[0].clientY - idSwipeY;
           const absX = Math.abs(dx);
           const absY = Math.abs(dy);
-          if (absX >= 24 && absX > absY * 1.6) idSwipeLock = 'x';
-          else if (absY >= 10 && absX <= absY * 1.6) idSwipeLock = 'y';
+          if (absX >= 36 && absX > absY * 2.3) idSwipeLock = 'x';
+          else if (absY > 14 || (absX >= 36 && absX <= absY * 2.3)) idSwipeLock = 'y';
         }
       }, { passive: true });
       stageEl?.addEventListener('touchend', (e) => {
@@ -2753,7 +2760,7 @@ function openItemDetailModal(itemId) {
         idSwipeX = null;
         idSwipeY = null;
         idSwipeLock = null;
-        if (locked !== 'y' && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+        if (locked === 'x' && Math.abs(dx) >= 64 && Math.abs(dx) > Math.abs(dy) * 2.3) {
           idSwiped = true;
           stepDetailPhoto(dx < 0 ? 1 : -1);
         }
@@ -4197,86 +4204,88 @@ function renderInspirationTab() {
         </div>
       </div>
 
-      <div class="seg-toggle" style="margin-bottom:10px;">
-        <button type="button" class="seg-btn ${lookGender === 'MEN' ? 'active' : ''}" id="lMenBtn">${svgIcon('male', 16)} ${localizedText(lang, 'Erkek', 'Men')} (${VERIFIED_MEN_LOOKS.length})</button>
-        <button type="button" class="seg-btn ${lookGender === 'WOMEN' ? 'active' : ''}" id="lWomenBtn">${svgIcon('female', 16)} ${localizedText(lang, 'Kadın', 'Women')} (${VERIFIED_WOMEN_LOOKS.length})</button>
-      </div>
-
-      <button type="button" class="discovery-bar" id="lSwipeDiscoveryBtn" style="margin-bottom:10px;">
-        <span class="discovery-bar-left">${svgIcon('autoAwesome', 18)} ${localizedText(lang, 'Stil Keşfi · Kaydır & Beğen', 'Style Discovery · Swipe Looks', 'Style Discovery · Wischen', 'Découverte Style · Swiper', 'Descubre Estilo · Desliza', '风格发现 · 滑动挑选')}</span>
-        <span class="discovery-bar-right">
-          <span style="color:var(--ink);">❤️ ${(appState.likedLookIds || []).length}</span>
-          <span style="color:var(--ink-muted);">✕ ${(appState.dislikedLookIds || []).length}</span>
-        </span>
-      </button>
-    </div>
-
-    <div class="look-filter-capsule" id="lFilterCapsule">
-      <div class="look-filter-row-wrap">
-        <div class="look-filter-row" id="lCatChips">
-          ${INSPIRATION_CATEGORIES.map((c) => `
-            <button type="button" class="chip-pill ${lookCategory === c.id ? 'selected' : ''}" data-lc="${esc(c.id)}">${esc(localizedText(lang, c.tr, c.en, c.de, c.fr, c.es, c.zh))}</button>
-          `).join('')}
+      <div class="inspiration-controls-stack">
+        <div class="seg-toggle" id="lGenderToggle">
+          <button type="button" class="seg-btn ${lookGender === 'MEN' ? 'active' : ''}" id="lMenBtn">${svgIcon('male', 16)} ${localizedText(lang, 'Erkek', 'Men')} (${VERIFIED_MEN_LOOKS.length})</button>
+          <button type="button" class="seg-btn ${lookGender === 'WOMEN' ? 'active' : ''}" id="lWomenBtn">${svgIcon('female', 16)} ${localizedText(lang, 'Kadın', 'Women')} (${VERIFIED_WOMEN_LOOKS.length})</button>
         </div>
-      </div>
-      <div class="look-filter-divider" aria-hidden="true"></div>
-      <div class="look-filter-row-wrap">
-        <div class="look-filter-row" id="lSeasonChips">
-          ${LOOKBOOK_SEASON_FILTERS.map((s) => `
-            <button type="button" class="chip-pill compact ${lookSeason === s.id ? 'selected' : ''}" data-ls="${esc(s.id)}">${esc(localizedText(lang, s.tr, s.en, s.de, s.fr, s.es, s.zh))}</button>
-          `).join('')}
-        </div>
-      </div>
-    </div>
 
-    <!-- Independent Face & Skin Tone Analysis Card + Single-Column Street Looks matching InspirationScreen.kt -->
-    <div class="look-list" id="lLookGrid">
-      <div class="card face-card">
-        <button type="button" class="face-heading" id="faceToggle" aria-controls="faceDetails" aria-expanded="${faceExpanded}">
-          <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
-            <span style="color:var(--accent);">${svgIcon('face', 20)}</span>
-            <strong style="font-size:15px; line-height:1.2;">${localizedText(lang, 'Yüz & Ten Rengi Uyum Analizi', 'Face & Skin Tone Color Match', 'Gesichts- & Hautton-Farbanalyse', 'Analyse teint & couleurs', 'Análisis de rostro y tono', '面容与肤色色彩匹配')}</strong>
-          </div>
-          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-            ${faceUrl ? `<img src="${faceUrl}" alt="Yüz" class="face-thumb" />` : ''}
-            ${personalColorProfile ? `<span class="skin-swatch" style="background:${sanitizeHexColor(personalColorProfile.avgSkinHex)};"></span>` : ''}
-            <span class="face-arrow">${svgIcon('chevronDown', 16)}</span>
-          </div>
-        </button>
-        ${personalColorProfile ? `<div class="face-summary accent-note">${esc(personalColorProfile.seasonTitle)} · ${esc(personalColorProfile.undertoneLabel)}</div>` : ''}
-        <div id="faceDetails" ${faceExpanded ? '' : 'inert'}><div><div class="face-content">
-        ${personalColorProfile ? `
-          <div class="accent-note" style="font-size:13px;">${esc(personalColorProfile.seasonTitle)} · ${esc(personalColorProfile.undertoneLabel)}${personalColorProfile.contrastLabel ? ` · ${esc(personalColorProfile.contrastLabel)}` : ''}</div>
-          <p class="muted-note" style="margin:0; color:var(--ink);">${esc(personalColorProfile.summaryText)}</p>
-          <div style="font-size:12px; font-weight:500; color:var(--ink-muted);">${localizedText(lang, 'Sana En Çok Yakışacak Renkler (dokun → ara):', 'Most Flattering Colors (tap → search):')}</div>
-          <div class="swatch-grid" id="lSkinColors">
-            ${personalColorProfile.flatteringColors.map((cid) => `
-              <button type="button" class="swatch-chip" data-scol="${esc(cid)}">
-                <span class="color-dot" style="background:${sanitizeHexColor(getColorHex(cid))};"></span>${esc(displayColor(cid, lang))}
-              </button>
-            `).join('')}
-          </div>
-          ${personalColorProfile.avoidColors?.length ? `<div class="muted-note" style="font-size:11.5px;">${localizedText(lang, 'Kaçınılacak Tonlar', 'Avoid Tones')}: ${esc(personalColorProfile.avoidColors.map((c) => displayColor(c, lang)).join(', '))}</div>` : ''}
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="chip-pill compact ${showAllSeasonsExplorer ? 'accent' : ''}" id="lToggleSeasonsBtn">${showAllSeasonsExplorer ? localizedText(lang, '12 Sezonu Gizle ▲', 'Hide 12 Seasons ▲') : localizedText(lang, 'Daha Fazla Öneri · Tüm 12 Sezon ▼', 'More Options · All 12 Seasons ▼')}</button>
-            ${seasonOverrideKey ? `<button type="button" class="link-btn" id="lResetAutoSeasonBtn" style="font-size:11.5px; color:var(--accent); font-weight:600;">${localizedText(lang, 'Otomatiğe Dön', 'Reset Auto')}</button>` : ''}
-          </div>
-          ${showAllSeasonsExplorer ? `
-            <div class="wrap-row" id="lAllSeasonsWrap">
-              ${PERSONAL_COLOR_SEASONS.map((sKey) => `
-                <button type="button" class="chip-pill compact ${personalColorProfile.season === sKey ? 'selected' : ''}" data-season-pick="${esc(sKey)}">${esc(seasonShortLabel(sKey, lang))}</button>
+        <div class="card face-card" id="lFaceCard">
+          <button type="button" class="face-heading" id="faceToggle" aria-controls="faceDetails" aria-expanded="${faceExpanded}">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+              <span style="color:var(--accent);">${svgIcon('face', 20)}</span>
+              <strong style="font-size:15px; line-height:1.2;">${localizedText(lang, 'Yüz & Ten Rengi Uyum Analizi', 'Face & Skin Tone Color Match', 'Gesichts- & Hautton-Farbanalyse', 'Analyse teint & couleurs', 'Análisis de rostro y tono', '面容与肤色色彩匹配')}</strong>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+              ${faceUrl ? `<img src="${faceUrl}" alt="Yüz" class="face-thumb" />` : ''}
+              ${personalColorProfile ? `<span class="skin-swatch" style="background:${sanitizeHexColor(personalColorProfile.avgSkinHex)};"></span>` : ''}
+              <span class="face-arrow">${svgIcon('chevronDown', 16)}</span>
+            </div>
+          </button>
+          ${personalColorProfile ? `<div class="face-summary accent-note">${esc(personalColorProfile.seasonTitle)} · ${esc(personalColorProfile.undertoneLabel)}</div>` : ''}
+          <div id="faceDetails" ${faceExpanded ? '' : 'inert'}><div><div class="face-content">
+          ${personalColorProfile ? `
+            <div class="accent-note" style="font-size:13px;">${esc(personalColorProfile.seasonTitle)} · ${esc(personalColorProfile.undertoneLabel)}${personalColorProfile.contrastLabel ? ` · ${esc(personalColorProfile.contrastLabel)}` : ''}</div>
+            <p class="muted-note" style="margin:0; color:var(--ink);">${esc(personalColorProfile.summaryText)}</p>
+            <div style="font-size:12px; font-weight:500; color:var(--ink-muted);">${localizedText(lang, 'Sana En Çok Yakışacak Renkler (dokun → ara):', 'Most Flattering Colors (tap → search):')}</div>
+            <div class="swatch-grid" id="lSkinColors">
+              ${personalColorProfile.flatteringColors.map((cid) => `
+                <button type="button" class="swatch-chip" data-scol="${esc(cid)}">
+                  <span class="color-dot" style="background:${sanitizeHexColor(getColorHex(cid))};"></span>${esc(displayColor(cid, lang))}
+                </button>
               `).join('')}
             </div>
-          ` : ''}
-          ${closet.length > 0 ? `<div class="muted-note">${localizedText(lang, `Dolabındaki ${closet.filter((it) => it.colors?.some((c) => personalColorProfile.flatteringColors.includes(c))).length} parça ten tonunla yüksek uyumlu.`, `${closet.filter((it) => it.colors?.some((c) => personalColorProfile.flatteringColors.includes(c))).length} pieces in your closet match your skin tone.`)}</div>` : ''}
-        ` : `<div class="muted-note">${localizedText(lang, 'Kendi fotoğrafını veya boy fotoğrafını yüklediğinde yüzünü ve ten alt tonunu analiz edip sana en çok yakışacak renk paletini otomatik çıkarır.', 'Upload a portrait or full-body photo to analyze your face & skin tone and discover your most flattering color palette.')}</div>`}
+            ${personalColorProfile.avoidColors?.length ? `<div class="muted-note" style="font-size:11.5px;">${localizedText(lang, 'Kaçınılacak Tonlar', 'Avoid Tones')}: ${esc(personalColorProfile.avoidColors.map((c) => displayColor(c, lang)).join(', '))}</div>` : ''}
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="chip-pill compact ${showAllSeasonsExplorer ? 'accent' : ''}" id="lToggleSeasonsBtn">${showAllSeasonsExplorer ? localizedText(lang, '12 Sezonu Gizle ▲', 'Hide 12 Seasons ▲') : localizedText(lang, 'Daha Fazla Öneri · Tüm 12 Sezon ▼', 'More Options · All 12 Seasons ▼')}</button>
+              ${seasonOverrideKey ? `<button type="button" class="link-btn" id="lResetAutoSeasonBtn" style="font-size:11.5px; color:var(--accent); font-weight:600;">${localizedText(lang, 'Otomatiğe Dön', 'Reset Auto')}</button>` : ''}
+            </div>
+            ${showAllSeasonsExplorer ? `
+              <div class="wrap-row" id="lAllSeasonsWrap">
+                ${PERSONAL_COLOR_SEASONS.map((sKey) => `
+                  <button type="button" class="chip-pill compact ${personalColorProfile.season === sKey ? 'selected' : ''}" data-season-pick="${esc(sKey)}">${esc(seasonShortLabel(sKey, lang))}</button>
+                `).join('')}
+              </div>
+            ` : ''}
+            ${closet.length > 0 ? `<div class="muted-note">${localizedText(lang, `Dolabındaki ${closet.filter((it) => it.colors?.some((c) => personalColorProfile.flatteringColors.includes(c))).length} parça ten tonunla yüksek uyumlu.`, `${closet.filter((it) => it.colors?.some((c) => personalColorProfile.flatteringColors.includes(c))).length} pieces in your closet match your skin tone.`)}</div>` : ''}
+          ` : `<div class="muted-note">${localizedText(lang, 'Kendi fotoğrafını veya boy fotoğrafını yüklediğinde yüzünü ve ten alt tonunu analiz edip sana en çok yakışacak renk paletini otomatik çıkarır.', 'Upload a portrait or full-body photo to analyze your face & skin tone and discover your most flattering color palette.')}</div>`}
 
-        <div class="btn-row">
-          <button type="button" class="btn-secondary btn-sm" id="lFaceGalBtn">${svgIcon('photoLibrary', 15)} ${personalColorProfile ? localizedText(lang, 'Değiştir', 'Change', 'Ändern', 'Changer', 'Cambiar', '更换照片') : localizedText(lang, 'Galeri', 'Gallery', 'Galerie', 'Galerie', 'Galería', '从相册选')}</button>
-          <button type="button" class="btn-secondary btn-sm" id="lFaceCamBtn">${svgIcon('camera', 15)} ${localizedText(lang, 'Kamera', 'Camera', 'Kamera', 'Caméra', 'Cámara', '拍照')}</button>
-        </div></div></div></div>
+          <div class="btn-row">
+            <button type="button" class="btn-secondary btn-sm" id="lFaceGalBtn">${svgIcon('photoLibrary', 15)} ${personalColorProfile ? localizedText(lang, 'Değiştir', 'Change', 'Ändern', 'Changer', 'Cambiar', '更换照片') : localizedText(lang, 'Galeri', 'Gallery', 'Galerie', 'Galerie', 'Galería', '从相册选')}</button>
+            <button type="button" class="btn-secondary btn-sm" id="lFaceCamBtn">${svgIcon('camera', 15)} ${localizedText(lang, 'Kamera', 'Camera', 'Kamera', 'Caméra', 'Cámara', '拍照')}</button>
+          </div></div></div></div>
+        </div>
+
+        <button type="button" class="discovery-bar" id="lSwipeDiscoveryBtn">
+          <span class="discovery-bar-left">${svgIcon('autoAwesome', 18)} ${localizedText(lang, 'Stil Keşfi · Kaydır & Beğen', 'Style Discovery · Swipe Looks', 'Style Discovery · Wischen', 'Découverte Style · Swiper', 'Descubre Estilo · Desliza', '风格发现 · 滑动挑选')}</span>
+          <span class="discovery-bar-right">
+            <span style="color:var(--ink);">❤️ ${(appState.likedLookIds || []).length}</span>
+            <span style="color:var(--ink-muted);">✕ ${(appState.dislikedLookIds || []).length}</span>
+          </span>
+        </button>
+
+        <div class="look-filter-capsule" id="lFilterCapsule">
+          <div class="look-filter-row-wrap">
+            <div class="look-filter-row" id="lCatChips">
+              ${INSPIRATION_CATEGORIES.map((c) => `
+                <button type="button" class="chip-pill ${lookCategory === c.id ? 'selected' : ''}" data-lc="${esc(c.id)}">${esc(localizedText(lang, c.tr, c.en, c.de, c.fr, c.es, c.zh))}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="look-filter-divider" aria-hidden="true"></div>
+          <div class="look-filter-row-wrap">
+            <div class="look-filter-row" id="lSeasonChips">
+              ${LOOKBOOK_SEASON_FILTERS.map((s) => `
+                <button type="button" class="chip-pill compact ${lookSeason === s.id ? 'selected' : ''}" data-ls="${esc(s.id)}">${esc(localizedText(lang, s.tr, s.en, s.de, s.fr, s.es, s.zh))}</button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
       </div>
+    </div>
 
+    <!-- Single-Column Street Looks matching InspirationScreen.kt -->
+    <div class="look-list" id="lLookGrid">
       <div id="lCardsHost" style="display:flex; flex-direction:column; gap:16px;"></div>
     </div>
   `;
@@ -5080,7 +5089,6 @@ async function openSettingsModal(opts) {
             'Tüm dolap verilerin yalnızca kendi cihazında saklanır. Yüklenen fotoğraflardaki EXIF/GPS konum verileri otomatik silinir, API anahtarları tarayıcıda AES-256-GCM ile şifrelenir.',
             'All wardrobe data stays exclusively on your device. Photo EXIF/GPS metadata is automatically stripped, and API keys are encrypted locally using AES-256-GCM.')}
         </p>
-        <button type="button" class="btn-danger-outline btn-sm" id="setWipeAllBtn">${svgIcon('deleteOutline', 15)} ${localizedText(lang, 'Tüm Yerel Verileri Kalıcı Sil', 'Erase All Local Data')}</button>
       </div>
 
       <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 2px; cursor:pointer;">
@@ -5195,24 +5203,6 @@ async function openSettingsModal(opts) {
         showToast(localizedText(lang, 'AI anahtarları kalıcı silindi', 'AI keys permanently deleted'));
         close({ skipHistoryBack: true });
         openSettingsModal({ replaceHistory: true });
-      });
-      modalEl.querySelector('#setWipeAllBtn')?.addEventListener('click', async () => {
-        const msg1 = localizedText(
-          lang,
-          'Tüm kıyafetlerin, kombinlerin, fotoğrafların ve API anahtarların bu tarayıcıdan kalıcı olarak silinecek. Devam edilsin mi?',
-          'All garments, outfits, photos, and API keys will be permanently erased from this browser. Continue?'
-        );
-        const msg2 = localizedText(
-          lang,
-          'Bu işlem geri alınamaz! Tüm yerel veriler sıfırlansın mı?',
-          'This cannot be undone! Confirm complete data wipe?'
-        );
-        if (!confirm(msg1) || !confirm(msg2)) return;
-        try {
-          await clearAllLocalData();
-        } finally {
-          window.location.reload();
-        }
       });
       modalEl.querySelector('#setPromptBtn').addEventListener('click', () => {
         close({ skipHistoryBack: true });

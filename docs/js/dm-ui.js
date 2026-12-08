@@ -35,7 +35,9 @@ import {
   fetchUserPresence,
   getOrCreateConversation,
   isConversationMuted,
+  DM_MAX_REQUEST_MESSAGES,
   isConvRequestLocked,
+  remainingRequestMessages,
   loadDmAudioBlob,
   loadDmVideoBlobUrl,
   markConversationRead,
@@ -433,6 +435,7 @@ export function openDmChatModal(ctx) {
     title: '',
     hideCloseX: true,
     fullscreen: true,
+    panelClass: 'dm-chat-modal',
     headerLeftHtml: `
       <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
         <button type="button" class="btn-icon-ghost" id="dmChatBackBtn" aria-label="${escHtml(st.close)}">${svgIcon('arrowBack', 20)}</button>
@@ -928,7 +931,7 @@ export function openDmChatModal(ctx) {
           return;
         }
         if (isConvRequestLocked(conv, myUid) || conv.status === 'declined') {
-          compMount.innerHTML = `<div class="dm-composer-bar muted-note" style="text-align:center;">${conv.status === 'declined' ? localizedText(lang, 'İstek reddedildi.', 'Request declined.') : localizedText(lang, 'Mesaj isteğin gönderildi. Onaylanana kadar başka mesaj atamazsın.', 'Request sent. Wait for acceptance.')}</div>`;
+          compMount.innerHTML = `<div class="dm-composer-bar muted-note" style="text-align:center;">${conv.status === 'declined' ? localizedText(lang, 'İstek reddedildi.', 'Request declined.') : localizedText(lang, '3 mesaj isteği hakkını doldurdun. Karşı taraf isteği kabul edene kadar yeni mesaj gönderemezsin.', "You've used all 3 message requests. Wait for acceptance before sending more.")}</div>`;
           return;
         }
 
@@ -949,9 +952,10 @@ export function openDmChatModal(ctx) {
           return;
         }
 
+        const remReq = remainingRequestMessages(conv, myUid);
         compMount.innerHTML = `
           <div class="dm-composer-bar">
-            ${conv.status === 'request' && conv.requesterUid === myUid ? `<div class="accent-note" style="font-size:11px;">${localizedText(lang, 'Takip etmediğin kişiye onaylanana kadar en fazla 1 mesaj atabilirsin.', 'Max 1 request message until accepted.')}</div>` : ''}
+            ${conv.status === 'request' && conv.requesterUid === myUid ? `<div class="accent-note" id="dmRequestQuotaNote" style="font-size:11px;">${localizedText(lang, `Takip etmediğin kişiye onaylayana kadar en fazla 3 mesaj gönderebilirsin (Kalan hak: ${remReq}/${DM_MAX_REQUEST_MESSAGES}).`, `Non-follower chat: up to 3 request messages until accepted (${remReq}/${DM_MAX_REQUEST_MESSAGES} left).`)}</div>` : ''}
             <div class="dm-composer-row">
               <button type="button" class="btn-icon-ghost" id="dmCamPhotoBtn" title="Foto Çek">${svgIcon('camera', 19)}</button>
               <button type="button" class="btn-icon-ghost" id="dmGalPhotoBtn" title="Foto Seç">${svgIcon('photoLibrary', 19)}</button>

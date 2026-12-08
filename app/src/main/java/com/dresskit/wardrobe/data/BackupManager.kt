@@ -76,6 +76,7 @@ object BackupManager {
             .put("likedLookIds", JSONArray((appPrefs.getStringSet("liked_look_ids", emptySet()) ?: emptySet()).toList()))
             .put("dislikedLookIds", JSONArray((appPrefs.getStringSet("disliked_look_ids", emptySet()) ?: emptySet()).toList()))
             .put("mutedPartnerUids", JSONArray((dmPrefs.getStringSet(KEY_MUTED_UIDS, emptySet()) ?: emptySet()).toList()))
+            .put("savedSocialPosts", SocialFeedService.serializeSavedPostRefsJson(SocialFeedService.loadSavedPostRefs(appCtx)))
 
         // 2. Wardrobe (items + outfits with every single detail)
         val dataFile = File(appCtx.filesDir, "wardrobe_data.json")
@@ -280,6 +281,10 @@ object BackupManager {
                 appCtx.getSharedPreferences(PREFS_DM, Context.MODE_PRIVATE).edit()
                     .putStringSet(KEY_MUTED_UIDS, set)
                     .apply()
+            }
+            settings.optJSONArray("savedSocialPosts")?.let { arr ->
+                val refs = SocialFeedService.parseSavedPostRefsJson(arr.toString())
+                SocialFeedService.saveSavedPostRefs(appCtx, refs)
             }
         }
 

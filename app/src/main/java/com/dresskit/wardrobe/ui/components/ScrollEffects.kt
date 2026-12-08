@@ -15,8 +15,11 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
@@ -28,7 +31,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
@@ -45,9 +47,10 @@ enum class SwipeAxis {
 }
 
 object SwipeAxisLock {
-    const val HORIZONTAL_TO_VERTICAL_RATIO = 1.6f
-    const val MIN_HORIZONTAL_THRESHOLD_DP = 28f
-    const val PAGER_SNAP_POSITIONAL_THRESHOLD = 0.38f
+    const val HORIZONTAL_TO_VERTICAL_RATIO = 2.2f
+    const val MIN_HORIZONTAL_THRESHOLD_DP = 48f
+    const val VERTICAL_LOCK_THRESHOLD_DP = 10f
+    const val PAGER_SNAP_POSITIONAL_THRESHOLD = 0.45f
 
     fun resolveAxis(
         totalDx: Float,
@@ -61,7 +64,7 @@ object SwipeAxisLock {
         if (absX >= minHorizontalPx && absX > absY * ratio) {
             return SwipeAxis.HORIZONTAL
         }
-        if (absY >= verticalSlopPx && absX <= absY * ratio) {
+        if (absY > verticalSlopPx || (absX >= minHorizontalPx && absX <= absY * ratio)) {
             return SwipeAxis.VERTICAL
         }
         return SwipeAxis.UNDECIDED
@@ -84,66 +87,70 @@ private class ScaledTouchSlopViewConfiguration(
     override val touchSlop: Float
 ) : ViewConfiguration by delegate
 
+private class PagerAxisLockHolder {
+    var axis: SwipeAxis = SwipeAxis.UNDECIDED
+}
+
+/**
+ * Passively tracks pointer motion on the Initial pass without ever consuming vertical drag events,
+ * so nested vertical scroll containers (such as LazyColumn in the Social feed) always scroll freely.
+ */
 fun Modifier.horizontalSwipeAxisGuard(
     minHorizontalThreshold: Dp = SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP.dp,
     ratio: Float = SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO
-): Modifier = composed {
-    val density = LocalDensity.current
-    val viewConfig = LocalViewConfiguration.current
-    val minHorizontalPx = with(density) { minHorizontalThreshold.toPx() }
-    val verticalSlopPx = viewConfig.touchSlop
-    this.pointerInput(minHorizontalPx, verticalSlopPx, ratio) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            val pointerId = down.id
-            var totalDx = 0f
-            var totalDy = 0f
-            var lockedAxis = SwipeAxis.UNDECIDED
-            while (true) {
-                val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
-                val initialChange = initialEvent.changes.firstOrNull { it.id == pointerId } ?: break
-                if (!initialChange.pressed) break
-                val delta = initialChange.position - initialChange.previousPosition
-                totalDx += delta.x
-                totalDy += delta.y
-                if (lockedAxis == SwipeAxis.UNDECIDED) {
-                    lockedAxis = SwipeAxisLock.resolveAxis(
-                        totalDx = totalDx,
-                        totalDy = totalDy,
-                        minHorizontalPx = minHorizontalPx,
-                        verticalSlopPx = verticalSlopPx,
-                        ratio = ratio
-                    )
-                }
-                val mainEvent = awaitPointerEvent(PointerEventPass.Main)
-                val mainChange = mainEvent.changes.firstOrNull { it.id == pointerId } ?: break
-                if (!mainChange.pressed) break
-                if (lockedAxis == SwipeAxis.VERTICAL && mainChange.positionChanged()) {
-                    mainChange.consume()
-                }
-            }
-        }
-    }
-}
+): Modifier = this
 
 @Composable
 fun BalancedHorizontalPager(
     state: PagerState,
     modifier: Modifier = Modifier,
     beyondViewportPageCount: Int = PagerDefaults.BeyondViewportPageCount,
+    userScrollEnabled: Boolean = true,
     minHorizontalThreshold: Dp = SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP.dp,
+    verticalLockThreshold: Dp = SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP.dp,
+    ratio: Float = SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO,
     snapPositionalThreshold: Float = SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD,
     snapDurationMs: Int = 360,
     pageContent: @Composable PagerScope.(page: Int) -> Unit
 ) {
     val originalViewConfig = LocalViewConfiguration.current
     val density = LocalDensity.current
-    val pagerTouchSlopPx = remember(originalViewConfig, density, minHorizontalThreshold) {
-        maxOf(originalViewConfig.touchSlop, with(density) { minHorizontalThreshold.toPx() })
+    val minHorizontalPx = remember(density, minHorizontalThreshold) {
+        with(density) { minHorizontalThreshold.toPx() }
+    }
+    val verticalLockPx = remember(density, verticalLockThreshold) {
+        with(density) { verticalLockThreshold.toPx() }
+    }
+    val pagerTouchSlopPx = remember(originalViewConfig, minHorizontalPx) {
+        maxOf(originalViewConfig.touchSlop, minHorizontalPx)
     }
     val pagerViewConfig = remember(originalViewConfig, pagerTouchSlopPx) {
         ScaledTouchSlopViewConfiguration(originalViewConfig, pagerTouchSlopPx)
     }
+    val axisHolder = remember { PagerAxisLockHolder() }
+    var verticalLocked by remember { mutableStateOf(false) }
+
+    val axisLockNestedScroll = remember(axisHolder) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    axisHolder.axis == SwipeAxis.VERTICAL &&
+                    available.x != 0f
+                ) {
+                    return Offset(available.x, 0f)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (axisHolder.axis == SwipeAxis.VERTICAL && available.x != 0f) {
+                    return Velocity(available.x, 0f)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     val flingBehavior = PagerDefaults.flingBehavior(
         state = state,
         pagerSnapDistance = PagerSnapDistance.atMost(1),
@@ -153,15 +160,57 @@ fun BalancedHorizontalPager(
             easing = FastOutSlowInEasing
         )
     )
+    val axisObserverModifier = Modifier
+        .pointerInput(minHorizontalPx, verticalLockPx, ratio, userScrollEnabled) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val pointerId = down.id
+                var totalDx = 0f
+                var totalDy = 0f
+                axisHolder.axis = SwipeAxis.UNDECIDED
+                verticalLocked = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) break
+                        val delta = change.position - change.previousPosition
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        if (axisHolder.axis == SwipeAxis.UNDECIDED) {
+                            val resolved = SwipeAxisLock.resolveAxis(
+                                totalDx = totalDx,
+                                totalDy = totalDy,
+                                minHorizontalPx = minHorizontalPx,
+                                verticalSlopPx = verticalLockPx,
+                                ratio = ratio
+                            )
+                            if (resolved != SwipeAxis.UNDECIDED) {
+                                axisHolder.axis = resolved
+                                if (resolved == SwipeAxis.VERTICAL) {
+                                    verticalLocked = true
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    axisHolder.axis = SwipeAxis.UNDECIDED
+                    verticalLocked = false
+                }
+            }
+        }
+        .nestedScroll(axisLockNestedScroll)
+
     CompositionLocalProvider(LocalViewConfiguration provides pagerViewConfig) {
         HorizontalPager(
             state = state,
-            modifier = modifier,
+            modifier = modifier.then(axisObserverModifier),
             beyondViewportPageCount = beyondViewportPageCount,
+            userScrollEnabled = userScrollEnabled && !verticalLocked,
             flingBehavior = flingBehavior
         ) { page ->
             CompositionLocalProvider(LocalViewConfiguration provides originalViewConfig) {
-                Box(modifier = Modifier.horizontalSwipeAxisGuard(minHorizontalThreshold)) {
+                Box {
                     pageContent(page)
                 }
             }

@@ -36,7 +36,8 @@ data class SocialPostData(
     val attachedProductUrl: String,
     val createdAtMs: Long,
     val editedAtMs: Long,
-    val isPrivatePost: Boolean = false
+    val isPrivatePost: Boolean = false,
+    val commentCount: Int = 0
 ) {
     val shareUrl: String
         get() = buildString {
@@ -59,6 +60,31 @@ data class SocialPostData(
 
     companion object {
         const val EDIT_WINDOW_MS = 900_000L // 15 minutes
+    }
+}
+
+data class SavedPostRef(
+    val postId: String,
+    val ownerUid: String = "",
+    val isPrivate: Boolean = false,
+    val savedAtMs: Long = System.currentTimeMillis()
+) {
+    fun toJson(): org.json.JSONObject = org.json.JSONObject()
+        .put("postId", postId)
+        .put("ownerUid", ownerUid)
+        .put("isPrivate", isPrivate)
+        .put("savedAtMs", savedAtMs)
+
+    companion object {
+        fun fromJson(obj: org.json.JSONObject?): SavedPostRef? {
+            if (obj == null) return null
+            val postId = obj.optString("postId", "").trim()
+            if (!Regex("^[A-Za-z0-9_-]{8,48}$").matches(postId)) return null
+            val ownerUid = obj.optString("ownerUid", "").trim().take(128)
+            val isPrivate = obj.optBoolean("isPrivate", false)
+            val savedAtMs = obj.optLong("savedAtMs", 0L).coerceAtLeast(0L)
+            return SavedPostRef(postId = postId, ownerUid = ownerUid, isPrivate = isPrivate, savedAtMs = savedAtMs)
+        }
     }
 }
 

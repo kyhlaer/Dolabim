@@ -260,14 +260,64 @@ object SocialProfileService {
         }
     }
 
+    const val AVATAR_FULL_SIZE = 512
+    const val AVATAR_FULL_MAX_CHARS = 70_000
+    const val AVATAR_THUMB_SIZE = 256
+    const val AVATAR_THUMB_MAX_CHARS = 38_000
+
     fun encodeAvatarPair(bitmap: Bitmap): Pair<String, String> {
-        val full = scaleSquareBitmap(bitmap, 200)
-        val thumb = scaleSquareBitmap(full, 88)
-        val fullUrl = bitmapToJpegDataUrl(full, maxChars = 70_000, startQuality = 82)
-        val thumbUrl = bitmapToJpegDataUrl(thumb, maxChars = 32_000, startQuality = 72)
+        val full = scaleSquareBitmap(bitmap, AVATAR_FULL_SIZE)
+        val thumb = scaleSquareBitmap(full, AVATAR_THUMB_SIZE)
+        val fullUrl = bitmapToJpegDataUrl(
+            bmp = full,
+            maxChars = AVATAR_FULL_MAX_CHARS,
+            startQualities = intArrayOf(88, 82, 76, 70, 64, 56, 48),
+            minSide = 256
+        )
+        val thumbUrl = bitmapToJpegDataUrl(
+            bmp = thumb,
+            maxChars = AVATAR_THUMB_MAX_CHARS,
+            startQualities = intArrayOf(86, 80, 74, 68, 60, 52, 44),
+            minSide = 128
+        )
         if (full !== bitmap && !full.isRecycled) full.recycle()
         if (thumb !== full && !thumb.isRecycled) thumb.recycle()
         return fullUrl to thumbUrl
+    }
+
+    fun encodeAvatarThumbFromDataUrl(dataUrl: String): String {
+        if (!dataUrl.startsWith("data:image/")) return ""
+        if (dataUrl.length <= AVATAR_THUMB_MAX_CHARS) return dataUrl
+        val bmp = decodeDataUrlToBitmap(dataUrl) ?: return ""
+        return try {
+            val thumb = scaleSquareBitmap(bmp, AVATAR_THUMB_SIZE)
+            try {
+                bitmapToJpegDataUrl(
+                    bmp = thumb,
+                    maxChars = AVATAR_THUMB_MAX_CHARS,
+                    startQualities = intArrayOf(86, 80, 74, 68, 60, 52, 44),
+                    minSide = 128
+                )
+            } finally {
+                if (thumb !== bmp && !thumb.isRecycled) thumb.recycle()
+            }
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    suspend fun fetchFullAvatarForUid(context: Context, uid: String): String = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty()) return@withContext ""
+        val myUid = AnalyticsService.getCurrentUid(context)
+        if (cleanUid == myUid) {
+            val localFull = loadLocalProfile(context).avatarBase64
+            if (localFull.startsWith("data:image/")) return@withContext localFull
+        }
+        val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context) ?: return@withContext ""
+        runCatching {
+            fetchPublicProfileHeaderCached(token, cleanUid)?.avatarBase64.orEmpty()
+        }.getOrDefault("")
     }
 
     fun encodeBitmapForCloudGarment(bitmap: Bitmap, maxSide: Int = 680, maxChars: Int = 210_000): String {
@@ -317,35 +367,39 @@ object SocialProfileService {
         return out
     }
 
-    private fun bitmapToJpegDataUrl(bmp: Bitmap, maxChars: Int, startQuality: Int): String {
-        var q = startQuality
+    private fun bitmapToJpegDataUrl(
+        bmp: Bitmap,
+        maxChars: Int,
+        startQuality: Int = 88,
+        startQualities: IntArray = intArrayOf(startQuality, (startQuality - 6).coerceAtLeast(48), (startQuality - 12).coerceAtLeast(44), 64, 56, 48),
+        minSide: Int = 160
+    ): String {
         var cur = bmp
-        repeat(5) {
-            val baos = ByteArrayOutputStream()
-            cur.compress(Bitmap.CompressFormat.JPEG, q, baos)
-            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-            val url = "data:image/jpeg;base64,$b64"
-            if (url.length <= maxChars) {
-                if (cur !== bmp && !cur.isRecycled) cur.recycle()
-                return url
+        val downscaleQualities = intArrayOf(78, 70, 62, 54, 46)
+        for (scalePass in 0 until 5) {
+            val qualities = if (scalePass == 0) startQualities else downscaleQualities
+            for (q in qualities) {
+                val baos = ByteArrayOutputStream()
+                cur.compress(Bitmap.CompressFormat.JPEG, q.coerceIn(36, 95), baos)
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                val url = "data:image/jpeg;base64,$b64"
+                if (url.length <= maxChars) {
+                    if (cur !== bmp && !cur.isRecycled) cur.recycle()
+                    return url
+                }
             }
-            q = (q - 14).coerceAtLeast(36)
-            if (q <= 45 && cur.width > 360) {
-                val smaller = Bitmap.createScaledBitmap(
-                    cur,
-                    (cur.width * 0.78f).toInt().coerceAtLeast(64),
-                    (cur.height * 0.78f).toInt().coerceAtLeast(64),
-                    true
-                )
-                if (cur !== bmp && !cur.isRecycled) cur.recycle()
-                cur = smaller
-            }
+            val nextW = (cur.width * 0.84f).toInt().coerceAtLeast(minSide)
+            val nextH = (cur.height * 0.84f).toInt().coerceAtLeast(minSide)
+            if (nextW == cur.width && nextH == cur.height) break
+            val smaller = Bitmap.createScaledBitmap(cur, nextW, nextH, true)
+            if (cur !== bmp && !cur.isRecycled) cur.recycle()
+            cur = smaller
         }
         val baos = ByteArrayOutputStream()
-        cur.compress(Bitmap.CompressFormat.JPEG, 35, baos)
+        cur.compress(Bitmap.CompressFormat.JPEG, 40, baos)
         val res = "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
         if (cur !== bmp && !cur.isRecycled) cur.recycle()
-        return res.take(maxChars)
+        return if (res.length <= maxChars) res else ""
     }
 
     private fun randomShareId(): String {

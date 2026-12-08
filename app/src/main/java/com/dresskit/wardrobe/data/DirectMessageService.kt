@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 /**
  * Instagram-style Direct Messaging backend over Firestore REST API:
  * - Mutual / follower-accepted conversations go directly to Messages (`accepted`)
- * - Non-followers start in Message Requests (`request`) limited to 1 message (`req_first`) until accepted
+ * - Non-followers start in Message Requests (`request`) limited to 3 messages (`req_first`..`req_third`) until accepted
  * - Supports text, photo, chunked video (<=7.5 MB), AAC voice notes, GIFs, post forwards & post replies
  * - Live global presence (`dm_presence`), per-chat activity (`typing`, `capturing_photo`, `uploading_photo`, `recording_audio`),
  *   read receipts (`İletildi`/`Görüldü`), 15-min caption/text edit, soft-delete, local per-conversation mute, and block guard.
@@ -812,7 +812,7 @@ object DirectMessageService {
                 throw IllegalStateException("Bu mesaj isteği reddedilmiş.")
             }
             if (latestConv.isRequestLockReached(myUid)) {
-                throw IllegalStateException("Karşı taraf isteğini kabul edene kadar en fazla 1 mesaj gönderebilirsin.")
+                throw IllegalStateException("Karşı taraf isteğini kabul edene kadar en fazla ${DmConversation.MAX_REQUEST_MESSAGES} mesaj gönderebilirsin.")
             }
             val partnerUid = latestConv.partnerUid(myUid)
             val (byMe, againstMe) = fetchBlockedSetsSync(token, myUid)
@@ -821,7 +821,11 @@ object DirectMessageService {
             }
 
             val now = System.currentTimeMillis()
-            val msgId = if (latestConv.status == "request") DmMessage.REQ_FIRST_MSG_ID else "m_${now}_${randomSuffix()}"
+            val msgId = if (latestConv.status == "request") {
+                DmMessage.requestMessageIdForCount(latestConv.requestMessageCount)
+            } else {
+                "m_${now}_${randomSuffix()}"
+            }
 
             var finalChunkCount = 0
             var finalMime = mediaMime
@@ -927,7 +931,11 @@ object DirectMessageService {
             }
 
             val updatedConv = latestConv.copy(
-                requestMessageCount = if (latestConv.status == "request") 1 else latestConv.requestMessageCount,
+                requestMessageCount = if (latestConv.status == "request") {
+                    (latestConv.requestMessageCount + 1).coerceAtMost(DmConversation.MAX_REQUEST_MESSAGES)
+                } else {
+                    latestConv.requestMessageCount
+                },
                 lastMessageText = preview.take(200),
                 lastMessageType = msgType,
                 lastMessageSenderUid = myUid,

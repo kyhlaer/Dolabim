@@ -10,6 +10,7 @@ import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.PostLiker
 import com.dresskit.wardrobe.model.PublicProfileHeader
+import com.dresskit.wardrobe.model.SavedPostRef
 import com.dresskit.wardrobe.model.SocialNotificationData
 import com.dresskit.wardrobe.model.SocialPostData
 import kotlinx.coroutines.CancellationException
@@ -53,6 +54,242 @@ object SocialFeedService {
     private const val VIDEO_CHUNK_BYTES = 500_000
     private const val MAX_VIDEO_BYTES = 7_500_000L
     private const val MAX_VIDEO_CHUNKS = 16
+    private const val PREFS_SAVED_POSTS = "dolabim_prefs"
+    private const val KEY_SAVED_POSTS = "saved_social_posts_v1"
+
+    const val POST_PHOTO_MAX_SIDE_1_TO_2 = 1440
+    const val POST_PHOTO_MAX_CHARS_1_TO_2 = 205_000
+    const val POST_PHOTO_MAX_SIDE_3_TO_4 = 1200
+    const val POST_PHOTO_MAX_CHARS_3_TO_4 = 175_000
+    val SMART_JPEG_QUALITIES = intArrayOf(88, 82, 76, 70, 64, 56, 48)
+    val SMART_DOWNSCALE_QUALITIES = intArrayOf(78, 70, 62, 54, 46)
+
+    fun postPhotoBudgetForCount(photoCount: Int): Pair<Int, Int> =
+        if (photoCount >= 3) {
+            POST_PHOTO_MAX_SIDE_3_TO_4 to POST_PHOTO_MAX_CHARS_3_TO_4
+        } else {
+            POST_PHOTO_MAX_SIDE_1_TO_2 to POST_PHOTO_MAX_CHARS_1_TO_2
+        }
+
+    fun computeTargetDimensions(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        val longest = maxOf(w, h)
+        if (longest <= maxSide) return w to h
+        val scale = maxSide.toFloat() / longest.toFloat()
+        return (w * scale).toInt().coerceAtLeast(64) to (h * scale).toInt().coerceAtLeast(64)
+    }
+
+    /**
+     * Pure smart-quality + optional gentle downscale selection loop, used by production encoders
+     * and unit-testable directly on JVM without Android Bitmap native dependencies.
+     */
+    fun encodeWithSmartQualityBudget(
+        initialWidth: Int,
+        initialHeight: Int,
+        maxSide: Int,
+        maxChars: Int,
+        minSide: Int = 256,
+        qualities: IntArray = SMART_JPEG_QUALITIES,
+        downscaleQualities: IntArray = SMART_DOWNSCALE_QUALITIES,
+        encodeAttempt: (width: Int, height: Int, quality: Int) -> String?
+    ): String? {
+        var (curW, curH) = computeTargetDimensions(initialWidth, initialHeight, maxSide)
+        for (scalePass in 0 until 5) {
+            val qList = if (scalePass == 0) qualities else downscaleQualities
+            for (q in qList) {
+                val candidate = encodeAttempt(curW, curH, q)
+                if (!candidate.isNullOrEmpty() && candidate.length <= maxChars) {
+                    return candidate
+                }
+            }
+            val nextW = (curW * 0.82f).toInt().coerceAtLeast(minSide.coerceAtMost(curW))
+            val nextH = (curH * 0.82f).toInt().coerceAtLeast(minSide.coerceAtMost(curH))
+            if (nextW == curW && nextH == curH) break
+            curW = nextW
+            curH = nextH
+        }
+        val fallback = encodeAttempt(curW, curH, 40)
+        return fallback?.takeIf { it.isNotEmpty() && it.length <= maxChars }
+    }
+
+    // ==================== Local Saved Posts (Bookmarks, 0 Firestore writes) ====================
+
+    private fun escapeJsonStr(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code >= 0x20) append(ch)
+            }
+        }
+    }
+
+    fun serializeSavedPostRefsToString(refs: List<SavedPostRef>): String {
+        val ordered = refs.sortedByDescending { it.savedAtMs }
+        return buildString {
+            append('[')
+            ordered.forEachIndexed { idx, ref ->
+                if (idx > 0) append(',')
+                append("{\"postId\":\"")
+                append(escapeJsonStr(ref.postId))
+                append("\",\"ownerUid\":\"")
+                append(escapeJsonStr(ref.ownerUid))
+                append("\",\"isPrivate\":")
+                append(ref.isPrivate)
+                append(",\"savedAtMs\":")
+                append(ref.savedAtMs)
+                append('}')
+            }
+            append(']')
+        }
+    }
+
+    private val SAVED_OBJ_REGEX = Regex("\\{[^{}]*\\}")
+    private val SAVED_STR_FIELD = Regex("\"([A-Za-z0-9_]+)\"\\s*:\\s*\"([^\"]*)\"")
+    private val SAVED_BOOL_FIELD = Regex("\"isPrivate\"\\s*:\\s*(true|false)")
+    private val SAVED_LONG_FIELD = Regex("\"savedAtMs\"\\s*:\\s*(\\d+)")
+
+    fun parseSavedPostRefsJson(rawJson: String?): List<SavedPostRef> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<SavedPostRef>()
+        for (objMatch in SAVED_OBJ_REGEX.findAll(rawJson)) {
+            val block = objMatch.value
+            var postId = ""
+            var ownerUid = ""
+            for (m in SAVED_STR_FIELD.findAll(block)) {
+                when (m.groupValues[1]) {
+                    "postId" -> postId = m.groupValues[2].trim()
+                    "ownerUid" -> ownerUid = m.groupValues[2].trim().take(128)
+                }
+            }
+            if (!POST_ID_REGEX.matches(postId) || !seen.add(postId)) continue
+            val isPrivate = SAVED_BOOL_FIELD.find(block)?.groupValues?.get(1) == "true"
+            val savedAtMs = SAVED_LONG_FIELD.find(block)?.groupValues?.get(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            out.add(SavedPostRef(postId = postId, ownerUid = ownerUid, isPrivate = isPrivate, savedAtMs = savedAtMs))
+        }
+        return out.sortedByDescending { it.savedAtMs }
+    }
+
+    fun serializeSavedPostRefsJson(refs: List<SavedPostRef>): JSONArray {
+        val arr = JSONArray()
+        refs.sortedByDescending { it.savedAtMs }.forEach { arr.put(it.toJson()) }
+        return arr
+    }
+
+    fun toggleSavedPostInList(
+        current: List<SavedPostRef>,
+        postId: String,
+        ownerUid: String,
+        isPrivate: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<List<SavedPostRef>, Boolean> {
+        if (!POST_ID_REGEX.matches(postId)) return current to false
+        val exists = current.any { it.postId == postId }
+        return if (exists) {
+            current.filterNot { it.postId == postId }.sortedByDescending { it.savedAtMs } to false
+        } else {
+            (listOf(SavedPostRef(postId = postId, ownerUid = ownerUid, isPrivate = isPrivate, savedAtMs = nowMs)) + current)
+                .distinctBy { it.postId }
+                .sortedByDescending { it.savedAtMs } to true
+        }
+    }
+
+    fun orderAndFilterSavedPosts(
+        refs: List<SavedPostRef>,
+        resolvedById: Map<String, SocialPostData?>
+    ): Pair<List<SocialPostData>, List<String>> {
+        val orderedRefs = refs.sortedByDescending { it.savedAtMs }
+        val posts = ArrayList<SocialPostData>()
+        val staleIds = ArrayList<String>()
+        for (ref in orderedRefs) {
+            if (!resolvedById.containsKey(ref.postId)) continue
+            val post = resolvedById[ref.postId]
+            if (post != null) {
+                posts.add(post)
+            } else {
+                staleIds.add(ref.postId)
+            }
+        }
+        return posts to staleIds
+    }
+
+    fun loadSavedPostRefs(context: Context): List<SavedPostRef> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_SAVED_POSTS, Context.MODE_PRIVATE)
+        return parseSavedPostRefsJson(prefs.getString(KEY_SAVED_POSTS, null))
+    }
+
+    fun saveSavedPostRefs(context: Context, refs: List<SavedPostRef>) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_SAVED_POSTS, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_SAVED_POSTS, serializeSavedPostRefsJson(refs).toString()).apply()
+    }
+
+    fun isPostSaved(context: Context, postId: String): Boolean =
+        loadSavedPostRefs(context).any { it.postId == postId }
+
+    fun toggleSavedPost(context: Context, post: SocialPostData): Pair<List<SavedPostRef>, Boolean> {
+        val current = loadSavedPostRefs(context)
+        val (updated, savedNow) = toggleSavedPostInList(
+            current = current,
+            postId = post.postId,
+            ownerUid = post.ownerUid,
+            isPrivate = post.isPrivatePost,
+            nowMs = System.currentTimeMillis()
+        )
+        saveSavedPostRefs(context, updated)
+        return updated to savedNow
+    }
+
+    fun removeSavedPostRef(context: Context, postId: String): List<SavedPostRef> {
+        val updated = loadSavedPostRefs(context).filterNot { it.postId == postId }
+        saveSavedPostRefs(context, updated)
+        return updated
+    }
+
+    suspend fun fetchSavedPostsFresh(
+        context: Context,
+        cachedPosts: List<SocialPostData> = emptyList()
+    ): Result<List<SocialPostData>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val refs = loadSavedPostRefs(context)
+            if (refs.isEmpty()) return@runCatching emptyList()
+            val cacheById = cachedPosts.associateBy { it.postId }
+            val resolved = LinkedHashMap<String, SocialPostData?>()
+            val confirmedStale = LinkedHashSet<String>()
+            coroutineScope {
+                val jobs = refs.map { ref ->
+                    async {
+                        val liveResult = fetchSinglePost(context, ref.postId, ref.ownerUid)
+                        if (liveResult.isSuccess) {
+                            val live = liveResult.getOrNull()
+                            ref.postId to (live to (live == null))
+                        } else {
+                            // Network or quota error: keep cached copy if available and do NOT prune ref
+                            ref.postId to (cacheById[ref.postId] to false)
+                        }
+                    }
+                }
+                jobs.awaitAll().forEach { (postId, pair) ->
+                    val (postData, isStale) = pair
+                    if (postData != null) {
+                        resolved[postId] = postData
+                    } else if (isStale) {
+                        resolved[postId] = null
+                        confirmedStale.add(postId)
+                    }
+                }
+            }
+            if (confirmedStale.isNotEmpty()) {
+                val cleaned = refs.filterNot { it.postId in confirmedStale }
+                saveSavedPostRefs(context, cleaned)
+            }
+            orderAndFilterSavedPosts(refs, resolved).first
+        }
+    }
 
     private fun safeNowMs(): Long =
         System.currentTimeMillis().coerceIn(MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 5000L)
@@ -70,10 +307,12 @@ object SocialFeedService {
         } else profile
         val cleanUser = SocialProfileService.normalizeUsername(eff.username).take(24)
         val cleanDisplay = eff.displayName.trim().take(50).ifBlank { cleanUser }
-        val cleanAvatar = if (eff.avatarThumbBase64.startsWith("data:image/") && eff.avatarThumbBase64.length <= 39000) {
+        val cleanAvatar = if (eff.avatarThumbBase64.startsWith("data:image/") && eff.avatarThumbBase64.length <= 39_000) {
             eff.avatarThumbBase64
-        } else if (eff.avatarBase64.startsWith("data:image/") && eff.avatarBase64.length <= 39000) {
+        } else if (eff.avatarBase64.startsWith("data:image/") && eff.avatarBase64.length <= 39_000) {
             eff.avatarBase64
+        } else if (eff.avatarBase64.startsWith("data:image/")) {
+            SocialProfileService.encodeAvatarThumbFromDataUrl(eff.avatarBase64)
         } else ""
         return Triple(cleanUser, cleanDisplay, cleanAvatar)
     }
@@ -215,9 +454,11 @@ object SocialFeedService {
         val nowMs = safeNowMs()
         val postId = randomId("p_")
 
+        val rawPhotos = if (mediaType == "photo") photoDataUrls.take(4) else emptyList()
+        val (targetMaxSide, targetMaxChars) = postPhotoBudgetForCount(rawPhotos.size)
         val cleanPhotos = if (mediaType == "photo") {
-            photoDataUrls.take(4).mapNotNull { raw ->
-                compressImageDataUrl(raw, maxBytesChars = 210_000, maxSide = 960)
+            rawPhotos.mapNotNull { raw ->
+                compressImageDataUrl(raw, maxBytesChars = targetMaxChars, maxSide = targetMaxSide)
             }
         } else emptyList()
 
@@ -654,6 +895,31 @@ object SocialFeedService {
         Result.success(true)
     }
 
+    fun resolveCommentCount(storedCount: Int, fetchedCount: Int?): Int =
+        (fetchedCount ?: storedCount).coerceAtLeast(0)
+
+    fun adjustCommentCount(currentCount: Int, delta: Int): Int =
+        (currentCount + delta).coerceAtLeast(0)
+
+    suspend fun fetchPostCommentCount(context: Context, post: SocialPostData): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val creds = AnalyticsService.getOrCreateAuthCredentials(context)
+                    ?: throw IllegalStateException("Bağlantı kurulamadı")
+                val (myUid, token) = creds
+                val blockedUids = SocialProfileService.fetchAllBlockedUidsSync(token, myUid)
+                val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
+                val docs = listCollectionPath(token, "$baseCol/${enc(post.postId)}/comments", strict = true)
+                docs.mapNotNull(::parseCommentDoc).count { it.authorUid !in blockedUids }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    Result.failure(err)
+                }
+            )
+        }
+
     suspend fun fetchComments(context: Context, post: SocialPostData): Result<List<PostCommentData>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -818,27 +1084,18 @@ object SocialFeedService {
     }
 
     fun notificationPage(uid: String, token: String, lastSeen: Long, lastName: String): List<Pair<String, SocialNotificationData>> {
-        fun field(name: String) = JSONObject().put("fieldPath", name)
-        val fields = listOf("targetUid", "type", "fromUid", "fromUsername", "fromDisplayName", "previewText", "read", "createdAtMs")
-        val values = JSONArray().put(intVal(lastSeen))
-        if (lastName.isNotEmpty()) values.put(JSONObject().put("referenceValue", lastName))
-        val query = JSONObject()
-            .put("select", JSONObject().put("fields", JSONArray(fields.map(::field))))
-            .put("from", JSONArray().put(JSONObject().put("collectionId", "items")))
-            .put("orderBy", JSONArray(listOf("createdAtMs", "__name__").map {
-                JSONObject().put("field", field(it)).put("direction", "ASCENDING")
-            }))
-            .put("startAt", JSONObject().put("values", values).put("before", false))
-            .put("limit", 32)
-        val (code, body) = execFs("POST", "$FS_BASE/notifications/${enc(uid)}:runQuery", token,
-            JSONObject().put("structuredQuery", query).toString())
-        val rows = socialQueryRows(code, body, true)
-        return buildList {
-            for (i in 0 until rows.length()) {
-                val doc = rows.getJSONObject(i).optJSONObject("document") ?: continue
-                parseNotificationDoc(doc)?.let { add(doc.getString("name") to it) }
-            }
+        val lastId = lastName.substringAfterLast('/')
+        val docs = listCollectionPath(token, "notifications/${enc(uid)}/items", strict = true)
+        return docs.mapNotNull { doc ->
+            val parsed = parseNotificationDoc(doc) ?: return@mapNotNull null
+            val docName = doc.optString("name", "").ifBlank { "notifications/$uid/items/${parsed.notifId}" }
+            docName to parsed
         }
+            .filter { (_, n) ->
+                !n.read && (n.createdAtMs > lastSeen || (n.createdAtMs == lastSeen && n.notifId > lastId))
+            }
+            .sortedWith(compareBy<Pair<String, SocialNotificationData>> { it.second.createdAtMs }.thenBy { it.second.notifId })
+            .take(32)
     }
 
     sealed class NotificationAction {
@@ -1003,7 +1260,8 @@ object SocialFeedService {
             attachedProductUrl = fsString(f, "attachedProductUrl"),
             createdAtMs = fsLong(f, "createdAtMs"),
             editedAtMs = fsLong(f, "editedAtMs"),
-            isPrivatePost = isPrivatePost
+            isPrivatePost = isPrivatePost,
+            commentCount = fsLong(f, "commentCount").toInt().coerceAtLeast(0)
         )
     }
 
@@ -1050,36 +1308,48 @@ object SocialFeedService {
         )
     }
 
-    private fun compressImageDataUrl(dataUrl: String, maxBytesChars: Int, maxSide: Int): String? {
+    internal fun compressImageDataUrl(dataUrl: String, maxBytesChars: Int, maxSide: Int): String? {
         if (!dataUrl.startsWith("data:image/")) return null
         if (dataUrl.startsWith("data:image/gif;") && dataUrl.length <= maxBytesChars) return dataUrl
         if (dataUrl.length <= maxBytesChars) return dataUrl
         val comma = dataUrl.indexOf(',')
         if (comma <= 0) return null
         val bytes = runCatching { Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT) }.getOrNull() ?: return null
-        var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        val longest = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
-        if (longest > maxSide) {
-            val sc = maxSide.toFloat() / longest
-            val next = Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt().coerceAtLeast(64), (bmp.height * sc).toInt().coerceAtLeast(64), true)
-            if (next !== bmp && !bmp.isRecycled) bmp.recycle()
-            bmp = next
-        }
-        for (q in intArrayOf(82, 68, 52, 38)) {
-            val baos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, q, baos)
-            val cand = "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
-            if (cand.length <= maxBytesChars) {
-                if (!bmp.isRecycled) bmp.recycle()
-                return cand
+        val sourceBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        var scaledBmp: Bitmap? = null
+        var lastW = -1
+        var lastH = -1
+        return try {
+            encodeWithSmartQualityBudget(
+                initialWidth = sourceBmp.width,
+                initialHeight = sourceBmp.height,
+                maxSide = maxSide,
+                maxChars = maxBytesChars,
+                minSide = 320
+            ) { w, h, q ->
+                if (scaledBmp == null || lastW != w || lastH != h) {
+                    if (scaledBmp != null && scaledBmp !== sourceBmp && !scaledBmp!!.isRecycled) {
+                        scaledBmp!!.recycle()
+                    }
+                    scaledBmp = if (w == sourceBmp.width && h == sourceBmp.height) {
+                        sourceBmp
+                    } else {
+                        Bitmap.createScaledBitmap(sourceBmp, w, h, true)
+                    }
+                    lastW = w
+                    lastH = h
+                }
+                val active = scaledBmp ?: sourceBmp
+                val baos = ByteArrayOutputStream()
+                active.compress(Bitmap.CompressFormat.JPEG, q, baos)
+                "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
             }
+        } finally {
+            if (scaledBmp != null && scaledBmp !== sourceBmp && !scaledBmp!!.isRecycled) {
+                scaledBmp!!.recycle()
+            }
+            if (!sourceBmp.isRecycled) sourceBmp.recycle()
         }
-        val smaller = Bitmap.createScaledBitmap(bmp, (bmp.width * 0.65f).toInt().coerceAtLeast(64), (bmp.height * 0.65f).toInt().coerceAtLeast(64), true)
-        if (!bmp.isRecycled) bmp.recycle()
-        val baos = ByteArrayOutputStream()
-        smaller.compress(Bitmap.CompressFormat.JPEG, 42, baos)
-        smaller.recycle()
-        return "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}".take(maxBytesChars)
     }
 
     private fun extractVideoPosterAndDuration(videoFile: File): Pair<String, Int> {

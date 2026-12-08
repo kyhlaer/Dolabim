@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.rememberPagerState
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
+import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -222,81 +223,34 @@ fun AvatarZoomDialog(
     avatarBase64: String,
     displayName: String,
     username: String,
+    uid: String = "",
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val lang = LocalAppLanguage.current
-    val bmp = remember(avatarBase64) {
-        if (avatarBase64.isNotBlank()) SocialProfileService.decodeDataUrlToBitmap(avatarBase64)?.asImageBitmap()
-        else null
-    }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.88f))
-                .clickable(onClick = onDismiss)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
-            ) {
-                Icon(Icons.Outlined.Close, contentDescription = localizedText(lang, "Kapat", "Close"), tint = Color.White)
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.clickable(onClick = onDismiss)
-            ) {
-                Surface(
-                    modifier = Modifier.size(260.dp),
-                    shape = CircleShape,
-                    color = DressKitStyle.secondarySurface(),
-                    border = BorderStroke(2.dp, Color.White.copy(alpha = 0.25f))
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = displayName.ifBlank { username },
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            val initial = (displayName.ifBlank { username }).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "D"
-                            Text(
-                                text = initial,
-                                style = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Bold),
-                                color = DressKitStyle.accentColor()
-                            )
-                        }
-                    }
-                }
-                val primaryTitle = displayName.ifBlank { if (username.isNotBlank()) "@$username" else localizedText(lang, "Profil Fotoğrafı", "Profile Photo") }
-                Text(
-                    text = primaryTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White
-                )
-                if (username.isNotBlank()) {
-                    Text(
-                        text = "@$username",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
-                }
+    var resolvedAvatar by remember(avatarBase64, uid) { mutableStateOf(avatarBase64) }
+    LaunchedEffect(uid) {
+        if (uid.isNotBlank()) {
+            val full = SocialProfileService.fetchFullAvatarForUid(context, uid)
+            if (full.startsWith("data:image/")) {
+                resolvedAvatar = full
             }
         }
     }
+    val primaryTitle = displayName.ifBlank {
+        if (username.isNotBlank()) "@$username" else localizedText(lang, "Profil Fotoğrafı", "Profile Photo")
+    }
+    val subtitleText = if (username.isNotBlank() && displayName.isNotBlank()) "@$username" else ""
+    val initial = (displayName.ifBlank { username }).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "D"
+    ZoomablePhotoLightboxDialog(
+        photos = listOfNotNull(resolvedAvatar.takeIf { it.isNotBlank() }),
+        initialIndex = 0,
+        title = primaryTitle,
+        subtitle = subtitleText,
+        isAvatar = true,
+        fallbackInitial = initial,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable

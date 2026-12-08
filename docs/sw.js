@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.289`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.290`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -25,6 +25,7 @@ const APP_SHELL_URLS = [
   './js/social.js',
   './js/gif-library.js',
   './js/social-feed.js',
+  './js/photo-lightbox.js',
   './js/profile-ui.js',
   './js/feed-ui.js',
   './js/dm-service.js',

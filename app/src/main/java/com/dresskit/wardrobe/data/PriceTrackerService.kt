@@ -78,7 +78,9 @@ data class PriceUpdateResult(
  */
 object PriceTrackerService {
 
-    private const val CHANNEL_ID = "dolabim_price_drops"
+    private const val LEGACY_CHANNEL_ID = "dolabim_price_drops"
+    private const val CHANNEL_ID = "dolabim_price_drops_high"
+    private const val NOTIFICATION_ACCENT_COLOR = 0xFFB65B43.toInt()
     private const val JOB_ID = 4301
     private const val WORKER_PROXY_ENDPOINT = "https://dolabim-price.dolabim-api.workers.dev/"
     private const val MAX_REDIRECT_HOPS = 6
@@ -689,12 +691,15 @@ object PriceTrackerService {
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "İstek Listesi Fiyat Bildirimleri",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "İstek listesindeki ürünlerin fiyatı düştüğünde bildirim gönderir."
+                enableVibration(true)
+                setShowBadge(true)
             }
             manager.createNotificationChannel(channel)
         }
@@ -710,14 +715,16 @@ object PriceTrackerService {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_dolabim)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Fiyat Düştü! $itemName")
             .setContentText("$oldPriceText → $newPriceText")
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText("İstek listendeki \"$itemName\" ürünü $oldPriceText fiyatından $newPriceText fiyatına düştü!")
             )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
@@ -727,7 +734,7 @@ object PriceTrackerService {
         }
     }
 
-    fun schedulePeriodicPriceCheck(context: Context) {
+    fun schedulePeriodicPriceCheck(context: Context, forceUpdate: Boolean = false) {
         val appCtx = context.applicationContext
         // Cancel legacy 12-hour JobScheduler entry so only the fresh 3-hour WorkManager schedule runs
         runCatching {
@@ -744,10 +751,11 @@ object PriceTrackerService {
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
             .build()
+        val policy = if (forceUpdate) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP
         runCatching {
             WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
+                policy,
                 request
             )
         }

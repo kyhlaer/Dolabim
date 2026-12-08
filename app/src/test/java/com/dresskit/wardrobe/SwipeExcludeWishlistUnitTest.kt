@@ -246,38 +246,39 @@ class SwipeExcludeWishlistUnitTest {
 
     @Test
     fun swipeAxisLockProtectsVerticalScrollAndCommitsClearHorizontalSwipes() {
-        assertEquals(1.6f, SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO, 0.001f)
-        assertTrue(SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP in 24f..32f)
-        assertTrue(SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD in 0.35f..0.42f)
+        assertEquals(2.2f, SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO, 0.001f)
+        assertTrue(SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP in 44f..52f)
+        assertEquals(10f, SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP, 0.001f)
+        assertEquals(0.45f, SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD, 0.001f)
 
-        val minHoriz = 28f
-        val vertSlop = 8f
+        val minHoriz = 48f
+        val vertLock = 10f
 
-        // Pure vertical scroll locks to VERTICAL immediately
+        // Pure vertical scroll locks to VERTICAL immediately once |dy| > 10
         assertEquals(
             SwipeAxis.VERTICAL,
-            SwipeAxisLock.resolveAxis(totalDx = 4f, totalDy = 14f, minHorizontalPx = minHoriz, verticalSlopPx = vertSlop)
+            SwipeAxisLock.resolveAxis(totalDx = 4f, totalDy = 11f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
 
-        // Diagonal drag (dx=30, dy=22 -> ratio 1.36 <= 1.6) locks to VERTICAL and does not commit horizontal
+        // Moderate diagonal drag (dx=50, dy=24 -> ratio 2.08 <= 2.2) locks to VERTICAL and does not commit horizontal
         assertEquals(
             SwipeAxis.VERTICAL,
-            SwipeAxisLock.resolveAxis(totalDx = 30f, totalDy = 22f, minHorizontalPx = minHoriz, verticalSlopPx = vertSlop)
+            SwipeAxisLock.resolveAxis(totalDx = 50f, totalDy = 24f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        assertFalse(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 30f, totalDy = 22f, minHorizontalPx = minHoriz))
+        assertFalse(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 50f, totalDy = 24f, minHorizontalPx = minHoriz))
 
-        // Small horizontal jitter below threshold stays UNDECIDED
+        // Small horizontal slip below 48 threshold stays UNDECIDED
         assertEquals(
             SwipeAxis.UNDECIDED,
-            SwipeAxisLock.resolveAxis(totalDx = 18f, totalDy = 3f, minHorizontalPx = minHoriz, verticalSlopPx = vertSlop)
+            SwipeAxisLock.resolveAxis(totalDx = 30f, totalDy = 4f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        assertFalse(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 18f, totalDy = 3f, minHorizontalPx = minHoriz))
+        assertFalse(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 30f, totalDy = 4f, minHorizontalPx = minHoriz))
 
-        // Clear horizontal swipe (dx=-48, dy=12 -> ratio 4.0 > 1.6, |dx| >= 28) locks to HORIZONTAL and commits
+        // Clear deliberate horizontal swipe (dx=-64, dy=8 -> ratio 8.0 > 2.2, |dx| >= 48) locks to HORIZONTAL and commits
         assertEquals(
             SwipeAxis.HORIZONTAL,
-            SwipeAxisLock.resolveAxis(totalDx = -48f, totalDy = 12f, minHorizontalPx = minHoriz, verticalSlopPx = vertSlop)
+            SwipeAxisLock.resolveAxis(totalDx = -64f, totalDy = 8f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        assertTrue(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = -48f, totalDy = 12f, minHorizontalPx = minHoriz))
+        assertTrue(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = -64f, totalDy = 8f, minHorizontalPx = minHoriz))
     }
 }

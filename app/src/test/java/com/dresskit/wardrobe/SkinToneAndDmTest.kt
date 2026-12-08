@@ -5,6 +5,7 @@ import com.dresskit.wardrobe.data.FacialContrast
 import com.dresskit.wardrobe.data.PersonalColorAnalyzer
 import com.dresskit.wardrobe.data.SkinUndertone
 import com.dresskit.wardrobe.model.AppLanguage
+import com.dresskit.wardrobe.model.DmConversation
 import com.dresskit.wardrobe.model.DmMessage
 import com.dresskit.wardrobe.model.pairConvId
 import org.junit.Assert.assertEquals
@@ -128,5 +129,46 @@ class SkinToneAndDmTest {
 
         val replyMsg = textMsg.copy(msgType = "post_reply", sharedPostId = "post_12345")
         assertTrue(replyMsg.canEdit(created + 60_000L))
+    }
+
+    @Test
+    fun dmMessageRequests_allowThreeMessagesAndBlockFourth() {
+        assertEquals(3, DmConversation.MAX_REQUEST_MESSAGES)
+        val baseConv = DmConversation(
+            convId = "a_b",
+            participantUids = listOf("a", "b"),
+            uid1 = "a",
+            uid2 = "b",
+            status = "request",
+            requesterUid = "a",
+            recipientUid = "b",
+            requestMessageCount = 0
+        )
+
+        // Messages 1, 2, 3 are allowed with deterministic slot IDs and remaining count 3 -> 2 -> 1
+        assertFalse(baseConv.isRequestLockReached("a"))
+        assertEquals(3, baseConv.remainingRequestMessages("a"))
+        assertEquals("req_first", DmMessage.requestMessageIdForCount(0))
+
+        val afterFirst = baseConv.copy(requestMessageCount = 1)
+        assertFalse(afterFirst.isRequestLockReached("a"))
+        assertEquals(2, afterFirst.remainingRequestMessages("a"))
+        assertEquals("req_second", DmMessage.requestMessageIdForCount(1))
+
+        val afterSecond = baseConv.copy(requestMessageCount = 2)
+        assertFalse(afterSecond.isRequestLockReached("a"))
+        assertEquals(1, afterSecond.remainingRequestMessages("a"))
+        assertEquals("req_third", DmMessage.requestMessageIdForCount(2))
+
+        // 4th message is blocked until recipient accepts
+        val afterThird = baseConv.copy(requestMessageCount = 3)
+        assertTrue(afterThird.isRequestLockReached("a"))
+        assertEquals(0, afterThird.remainingRequestMessages("a"))
+        assertFalse(afterThird.isRequestLockReached("b"))
+
+        // Once accepted, neither user is locked
+        val accepted = afterThird.copy(status = "accepted")
+        assertFalse(accepted.isRequestLockReached("a"))
+        assertFalse(accepted.isRequestLockReached("b"))
     }
 }

@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Kombin önerilerinden hariç tutma: ekleme, düzenleme ve detay ekranlarında dilediğin parçayı günlük kombin önerilerinin dışında bırakabilirsin.",
-        "İstek Listesi fiyat takibi yenilendi: arka planda 3 saatte bir, açıkken 45 dakikada bir otomatik kontrol ve indirim bitişi / fiyat artışı algılama.",
-        "Gönderiyi gösteren yeni yorum paneli ve tüm yatay listelerde daha akıcı, dengelenmiş kaydırma deneyimi."
+        "Gönderi kaydetme ve Kaydedilenler sekmesi: Sosyal akıştaki gönderileri Paylaş tuşunun yanındaki yer imi ikonuyla kaydet ve Takip sekmesinin yanındaki Kaydedilenler kategorisinden kolayca ulaş.",
+        "Serbest yakınlaştırma (1x–8x) & yüksek çözünürlüklü fotoğraflar: Sosyal gönderi ve profil fotoğrafları çok daha net yüklenir; büyütme ekranında çift dokunuş, iki parmakla zoom ve sürükleyerek detaylı inceleyebilirsin.",
+        "Pürüzsüz dikey kaydırma & yanlışlıkla sekme kayma koruması: Sosyal fotoğraf üstünden akıcı aşağı/yukarı kaydırma ve yalnızca kasıtlı yatay harekette sayfa geçişi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Exclude items from outfit recommendations: toggle any piece on add, edit, or detail screens to keep it out of daily outfit picks.",
-        "Upgraded Wishlist price tracking: automatic checks every 3 hours in background and 45 minutes while open, with accurate price-increase & ended-discount updates.",
-        "New comment panel that keeps the post visible above comments, plus smoother, balanced horizontal scrolling across lists."
+        "Save posts & Saved category: bookmark any social post right next to the Share button and revisit your saved looks in the new Saved tab next to Following.",
+        "1x–8x free zoom & high-resolution photos: sharper social posts and profile photos with pinch-to-zoom, double-tap, smooth pan, and desktop wheel zoom.",
+        "Fluid vertical photo scrolling & accidental swipe protection: scroll smoothly from anywhere on post photos while tabs only switch on deliberate horizontal swipes."
     )
 
     /**

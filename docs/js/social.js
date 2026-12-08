@@ -296,25 +296,41 @@ function loadImg(src) {
   });
 }
 
-function compressCanvasJpeg(canvas, maxChars, startQuality = 0.82) {
-  let q = startQuality;
+export const AVATAR_FULL_SIZE = 512;
+export const AVATAR_FULL_MAX_CHARS = 70000;
+export const AVATAR_THUMB_SIZE = 256;
+export const AVATAR_THUMB_MAX_CHARS = 38000;
+
+function compressCanvasJpeg(
+  canvas,
+  maxChars,
+  startQualities = [0.88, 0.82, 0.76, 0.70, 0.64, 0.56, 0.48],
+  minSide = 160
+) {
+  const initialList = Array.isArray(startQualities)
+    ? startQualities
+    : [startQualities, Math.max(0.48, startQualities - 0.06), Math.max(0.44, startQualities - 0.12), 0.64, 0.56, 0.48];
+  const downscaleQualities = [0.78, 0.70, 0.62, 0.54, 0.46];
   let cur = canvas;
-  for (let i = 0; i < 6; i++) {
-    const url = cur.toDataURL('image/jpeg', q);
-    if (url.length <= maxChars) return url;
-    q = Math.max(0.34, q - 0.12);
-    if (q <= 0.46 && cur.width > 340) {
-      const next = document.createElement('canvas');
-      next.width = Math.max(64, Math.round(cur.width * 0.78));
-      next.height = Math.max(64, Math.round(cur.height * 0.78));
-      const ctx = next.getContext('2d');
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, next.width, next.height);
-      ctx.drawImage(cur, 0, 0, next.width, next.height);
-      cur = next;
+  for (let pass = 0; pass < 5; pass++) {
+    const qualities = pass === 0 ? initialList : downscaleQualities;
+    for (const q of qualities) {
+      const url = cur.toDataURL('image/jpeg', Math.max(0.36, Math.min(0.95, q)));
+      if (url.length <= maxChars) return url;
     }
+    const nextW = Math.max(minSide, Math.round(cur.width * 0.84));
+    const nextH = Math.max(minSide, Math.round(cur.height * 0.84));
+    if (nextW === cur.width && nextH === cur.height) break;
+    const next = document.createElement('canvas');
+    next.width = nextW;
+    next.height = nextH;
+    const ctx = next.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, next.width, next.height);
+    ctx.drawImage(cur, 0, 0, next.width, next.height);
+    cur = next;
   }
-  const fallback = cur.toDataURL('image/jpeg', 0.34);
+  const fallback = cur.toDataURL('image/jpeg', 0.40);
   return fallback.length <= maxChars ? fallback : '';
 }
 
@@ -327,23 +343,60 @@ export async function compressAvatarPair(dataUrl) {
   const sy = Math.max(0, Math.floor(((img.naturalHeight || img.height) - side) / 2));
 
   const cFull = document.createElement('canvas');
-  cFull.width = 200;
-  cFull.height = 200;
+  cFull.width = AVATAR_FULL_SIZE;
+  cFull.height = AVATAR_FULL_SIZE;
   const ctxFull = cFull.getContext('2d');
   ctxFull.fillStyle = '#FFFFFF';
-  ctxFull.fillRect(0, 0, 200, 200);
-  ctxFull.drawImage(img, sx, sy, side, side, 0, 0, 200, 200);
-  const avatarBase64 = compressCanvasJpeg(cFull, 70000, 0.82);
+  ctxFull.fillRect(0, 0, AVATAR_FULL_SIZE, AVATAR_FULL_SIZE);
+  ctxFull.drawImage(img, sx, sy, side, side, 0, 0, AVATAR_FULL_SIZE, AVATAR_FULL_SIZE);
+  const avatarBase64 = compressCanvasJpeg(
+    cFull,
+    AVATAR_FULL_MAX_CHARS,
+    [0.88, 0.82, 0.76, 0.70, 0.64, 0.56, 0.48],
+    256
+  );
 
   const cThumb = document.createElement('canvas');
-  cThumb.width = 88;
-  cThumb.height = 88;
+  cThumb.width = AVATAR_THUMB_SIZE;
+  cThumb.height = AVATAR_THUMB_SIZE;
   const ctxThumb = cThumb.getContext('2d');
   ctxThumb.fillStyle = '#FFFFFF';
-  ctxThumb.fillRect(0, 0, 88, 88);
-  ctxThumb.drawImage(cFull, 0, 0, 88, 88);
-  const avatarThumbBase64 = compressCanvasJpeg(cThumb, 32000, 0.72);
+  ctxThumb.fillRect(0, 0, AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE);
+  ctxThumb.drawImage(cFull, 0, 0, AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE);
+  const avatarThumbBase64 = compressCanvasJpeg(
+    cThumb,
+    AVATAR_THUMB_MAX_CHARS,
+    [0.86, 0.80, 0.74, 0.68, 0.60, 0.52, 0.44],
+    128
+  );
   return { avatarBase64, avatarThumbBase64 };
+}
+
+export async function compressAvatarThumbFromDataUrl(dataUrl) {
+  const safe = safeImgSrc(dataUrl);
+  if (!safe) return '';
+  if (safe.length <= AVATAR_THUMB_MAX_CHARS) return safe;
+  try {
+    const img = await loadImg(safe);
+    const side = Math.min(img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1);
+    const sx = Math.max(0, Math.floor(((img.naturalWidth || img.width) - side) / 2));
+    const sy = Math.max(0, Math.floor(((img.naturalHeight || img.height) - side) / 2));
+    const cThumb = document.createElement('canvas');
+    cThumb.width = AVATAR_THUMB_SIZE;
+    cThumb.height = AVATAR_THUMB_SIZE;
+    const ctxThumb = cThumb.getContext('2d');
+    ctxThumb.fillStyle = '#FFFFFF';
+    ctxThumb.fillRect(0, 0, AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE);
+    ctxThumb.drawImage(img, sx, sy, side, side, 0, 0, AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE);
+    return compressCanvasJpeg(
+      cThumb,
+      AVATAR_THUMB_MAX_CHARS,
+      [0.86, 0.80, 0.74, 0.68, 0.60, 0.52, 0.44],
+      128
+    );
+  } catch {
+    return '';
+  }
 }
 
 export async function compressGarmentPhotoForCloud(dataUrl, maxSide = 680, maxChars = 195000) {
@@ -548,6 +601,24 @@ export async function fetchPublicProfileHeaderCached(idToken, uid) {
     return cached.profile;
   }
   return fetchPublicProfileHeader(idToken, uid);
+}
+
+export async function fetchFullAvatarForUid(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !UID_REGEX.test(cleanUid)) return '';
+  if (cleanUid === getStoredUid()) {
+    const localFull = loadLocalProfile()?.avatarBase64 || '';
+    if (isSafeImageDataUrl(localFull, 90000)) return localFull;
+  }
+  try {
+    const auth = await ensureFirebaseAuth();
+    if (!auth?.idToken) return '';
+    const header = await fetchPublicProfileHeaderCached(auth.idToken, cleanUid);
+    const full = header?.avatarBase64 || '';
+    return isSafeImageDataUrl(full, 90000) ? full : '';
+  } catch {
+    return '';
+  }
 }
 
 function parsePublicProfileDoc(doc) {

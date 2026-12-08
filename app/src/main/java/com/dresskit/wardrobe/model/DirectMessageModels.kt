@@ -54,8 +54,17 @@ data class DmConversation(
             lastMessageSenderUid != myUid &&
             lastMessageAtMs > myLastReadAtMs(myUid)
 
+    fun remainingRequestMessages(myUid: String): Int =
+        if (status == "request" && requesterUid == myUid) {
+            (MAX_REQUEST_MESSAGES - requestMessageCount).coerceIn(0, MAX_REQUEST_MESSAGES)
+        } else 0
+
     fun isRequestLockReached(myUid: String): Boolean =
-        status == "request" && requesterUid == myUid && requestMessageCount >= 1
+        status == "request" && requesterUid == myUid && requestMessageCount >= MAX_REQUEST_MESSAGES
+
+    companion object {
+        const val MAX_REQUEST_MESSAGES = 3
+    }
 }
 
 data class DmThreadSummary(
@@ -105,6 +114,10 @@ data class DmMessage(
     companion object {
         const val DM_EDIT_WINDOW_MS = 15L * 60_000L
         const val REQ_FIRST_MSG_ID = "req_first"
+        val REQ_MSG_IDS = listOf("req_first", "req_second", "req_third")
+
+        fun requestMessageIdForCount(sentCount: Int): String =
+            REQ_MSG_IDS[sentCount.coerceIn(0, REQ_MSG_IDS.lastIndex)]
     }
 }
 

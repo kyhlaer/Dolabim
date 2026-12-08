@@ -6,11 +6,12 @@ import { ensureFirebaseAuth, getStoredUid, trackFeature } from './analytics.js';
 import { isSafeGifDataUrl, isSafeExternalGifUrl } from './gif-library.js';
 import { cleanGarmentTitleForName } from './recommendation-engine.js';
 import { isSafeImageDataUrl } from './security.js';
-import { fetchPublicProfileHeaderCached } from './social.js';
+import { compressAvatarThumbFromDataUrl, fetchPublicProfileHeaderCached } from './social.js';
 
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const PROFILE_STORAGE_KEY = 'dolabim_profile_v1';
+const SAVED_POSTS_STORAGE_KEY = 'dolabim_saved_posts_v1';
 const SHARE_BASE_URL = 'https://kyhlaer.github.io/Dolabim/';
 const UID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
 const POST_ID_REGEX = /^[A-Za-z0-9_-]{8,48}$/;
@@ -194,7 +195,8 @@ function parsePostDoc(doc, isPrivatePost = false) {
     attachedProductUrl: fsStr(f, 'attachedProductUrl'),
     createdAtMs: fsInt(f, 'createdAtMs'),
     editedAtMs: fsInt(f, 'editedAtMs'),
-    isPrivatePost
+    isPrivatePost,
+    commentCount: Math.max(0, fsInt(f, 'commentCount'))
   };
 }
 
@@ -238,7 +240,13 @@ export function buildSharePostUrl(post) {
   return post.isPrivatePost && post.ownerUid ? `${base}&owner=${encodeURIComponent(post.ownerUid)}` : base;
 }
 
-export async function compressDataUrlForCloud(dataUrl, maxChars = 205000, maxSide = 960, { forceJpeg = false } = {}) {
+export function getPostPhotoEncodingSpec(photoCount = 1) {
+  return Number(photoCount) >= 3
+    ? { maxSide: 1200, maxChars: 175000 }
+    : { maxSide: 1440, maxChars: 205000 };
+}
+
+export async function compressDataUrlForCloud(dataUrl, maxChars = 205000, maxSide = 1440, { forceJpeg = false } = {}) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return '';
   if (!forceJpeg && dataUrl.length <= maxChars) return dataUrl;
   return new Promise((resolve) => {
@@ -249,18 +257,28 @@ export async function compressDataUrlForCloud(dataUrl, maxChars = 205000, maxSid
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d');
         let scale = Math.min(1, maxSide / longest);
+        const primaryQualities = [0.88, 0.82, 0.76, 0.70, 0.64, 0.56, 0.48];
+        const downscaleQualities = [0.78, 0.70, 0.62, 0.54, 0.46];
         for (let attempt = 0; attempt < 5; attempt += 1) {
           canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
           canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          context.fillStyle = '#FFFFFF';
+          context.fillRect(0, 0, canvas.width, canvas.height);
           context.drawImage(img, 0, 0, canvas.width, canvas.height);
-          for (const quality of [0.84, 0.72, 0.60, 0.48, 0.36]) {
+          const qualities = attempt === 0 ? primaryQualities : downscaleQualities;
+          for (const quality of qualities) {
             const candidate = canvas.toDataURL('image/jpeg', quality);
             if (candidate.length <= maxChars && candidate.startsWith('data:image/jpeg;')) {
               resolve(candidate);
               return;
             }
           }
-          scale *= 0.75;
+          scale *= 0.82;
+        }
+        const fallback = canvas.toDataURL('image/jpeg', 0.40);
+        if (fallback.length <= maxChars && fallback.startsWith('data:image/jpeg;')) {
+          resolve(fallback);
+          return;
         }
       } catch {}
       resolve('');
@@ -411,7 +429,15 @@ export async function createSocialPost({
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı', 'Connection failed'));
   const { uid: myUid, idToken } = auth;
-  const { cleanUser, cleanDisplay, cleanAvatar, isPrivate } = cleanOwnerMeta(profile);
+  const ownerMeta = cleanOwnerMeta(profile);
+  const effProfile = profile && (profile.username || profile.displayName) ? profile : readLocalProfileFallback();
+  const cleanUser = ownerMeta.cleanUser;
+  const cleanDisplay = ownerMeta.cleanDisplay;
+  const isPrivate = ownerMeta.isPrivate;
+  let cleanAvatar = ownerMeta.cleanAvatar;
+  if (!cleanAvatar && isSafeImageDataUrl(effProfile?.avatarBase64 || '', 90000)) {
+    cleanAvatar = await compressAvatarThumbFromDataUrl(effProfile.avatarBase64);
+  }
   if (!isValidFeedUsername(cleanUser)) {
     throwFeedUsernameRequired('Gönderi paylaşmak için önce bir kullanıcı adı oluşturmalısın');
   }
@@ -422,8 +448,10 @@ export async function createSocialPost({
 
   let cleanPhotos = [];
   if (mediaType === 'photo') {
-    for (const raw of (photoDataUrls || []).slice(0, 4)) {
-      const comp = await compressDataUrlForCloud(raw, 205000, 960);
+    const rawList = (photoDataUrls || []).slice(0, 4);
+    const { maxSide, maxChars } = getPostPhotoEncodingSpec(rawList.length);
+    for (const raw of rawList) {
+      const comp = await compressDataUrlForCloud(raw, maxChars, maxSide);
       if (comp) cleanPhotos.push(comp);
     }
     if (!cleanPhotos.length) throw new Error('En az 1 fotoğraf gerekli');
@@ -697,6 +725,22 @@ export async function togglePostLike(post, myProfile) {
   return true;
 }
 
+export function resolveCommentCount(storedCount = 0, fetchedCount = null) {
+  const base = fetchedCount === null || fetchedCount === undefined ? storedCount : fetchedCount;
+  const n = Number(base);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+export function adjustCommentCount(currentCount = 0, delta = 0) {
+  const n = (Number(currentCount) || 0) + (Number(delta) || 0);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+export async function fetchPostCommentCount(post) {
+  const comments = await fetchPostComments(post);
+  return comments.length;
+}
+
 export async function fetchPostComments(post) {
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
@@ -730,7 +774,14 @@ export async function addPostComment({ post, myProfile, text = '', mediaType = '
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
-  const { cleanUser, cleanDisplay, cleanAvatar } = cleanOwnerMeta(myProfile);
+  const ownerMeta = cleanOwnerMeta(myProfile);
+  const effProfile = myProfile && (myProfile.username || myProfile.displayName) ? myProfile : readLocalProfileFallback();
+  const cleanUser = ownerMeta.cleanUser;
+  const cleanDisplay = ownerMeta.cleanDisplay;
+  let cleanAvatar = ownerMeta.cleanAvatar;
+  if (!cleanAvatar && isSafeImageDataUrl(effProfile?.avatarBase64 || '', 90000)) {
+    cleanAvatar = await compressAvatarThumbFromDataUrl(effProfile.avatarBase64);
+  }
   if (!isValidFeedUsername(cleanUser)) {
     throwFeedUsernameRequired('Yorum yapmak için önce bir kullanıcı adı oluşturmalısın');
   }
@@ -940,4 +991,119 @@ export async function markAllNotificationsRead(list) {
   for (const n of (list || []).filter((x) => !x.read).slice(0, 30)) {
     await markNotificationRead(n);
   }
+}
+
+// ==================== Local Saved Posts (Bookmarks, 0 Firestore writes) ====================
+
+function sanitizeSavedPostRef(item) {
+  if (!item || typeof item !== 'object') return null;
+  const postId = String(item.postId || '').trim();
+  if (!POST_ID_REGEX.test(postId)) return null;
+  const ownerUid = String(item.ownerUid || '').trim().slice(0, 128);
+  const isPrivate = Boolean(item.isPrivate);
+  const savedAtMs = Math.max(0, Math.trunc(Number(item.savedAtMs) || 0));
+  return { postId, ownerUid, isPrivate, savedAtMs };
+}
+
+export function loadSavedPostRefs() {
+  try {
+    const raw = localStorage.getItem(SAVED_POSTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const row of parsed) {
+      const clean = sanitizeSavedPostRef(row);
+      if (!clean || seen.has(clean.postId)) continue;
+      seen.add(clean.postId);
+      out.push(clean);
+    }
+    return out.sort((a, b) => b.savedAtMs - a.savedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export function saveSavedPostRefs(refs) {
+  try {
+    const seen = new Set();
+    const cleanList = [];
+    for (const row of (Array.isArray(refs) ? refs : [])) {
+      const clean = sanitizeSavedPostRef(row);
+      if (!clean || seen.has(clean.postId)) continue;
+      seen.add(clean.postId);
+      cleanList.push(clean);
+    }
+    cleanList.sort((a, b) => b.savedAtMs - a.savedAtMs);
+    localStorage.setItem(SAVED_POSTS_STORAGE_KEY, JSON.stringify(cleanList));
+    return cleanList;
+  } catch {
+    return [];
+  }
+}
+
+export function isPostSaved(postId) {
+  if (!postId) return false;
+  return loadSavedPostRefs().some((r) => r.postId === postId);
+}
+
+export function toggleSavedPost(post) {
+  if (!post?.postId || !POST_ID_REGEX.test(post.postId)) return false;
+  const current = loadSavedPostRefs();
+  const exists = current.some((r) => r.postId === post.postId);
+  if (exists) {
+    saveSavedPostRefs(current.filter((r) => r.postId !== post.postId));
+    return false;
+  }
+  const next = [
+    {
+      postId: post.postId,
+      ownerUid: String(post.ownerUid || ''),
+      isPrivate: Boolean(post.isPrivatePost),
+      savedAtMs: Date.now()
+    },
+    ...current
+  ];
+  saveSavedPostRefs(next);
+  return true;
+}
+
+export function removeSavedPostRef(postId) {
+  if (!postId) return loadSavedPostRefs();
+  return saveSavedPostRefs(loadSavedPostRefs().filter((r) => r.postId !== postId));
+}
+
+export async function fetchSavedPostsFresh(cachedPosts = []) {
+  const refs = loadSavedPostRefs();
+  if (!refs.length) return [];
+  const cacheMap = new Map((cachedPosts || []).map((p) => [p.postId, p]));
+  const staleIds = new Set();
+  const resolved = new Map();
+
+  await Promise.all(
+    refs.map(async (ref) => {
+      try {
+        const live = await fetchSinglePost(ref.postId, ref.ownerUid);
+        if (live) {
+          resolved.set(ref.postId, live);
+        } else {
+          staleIds.add(ref.postId);
+        }
+      } catch {
+        const cached = cacheMap.get(ref.postId);
+        if (cached) resolved.set(ref.postId, cached);
+      }
+    })
+  );
+
+  if (staleIds.size > 0) {
+    saveSavedPostRefs(refs.filter((r) => !staleIds.has(r.postId)));
+  }
+
+  return refs
+    .slice()
+    .sort((a, b) => b.savedAtMs - a.savedAtMs)
+    .map((r) => resolved.get(r.postId))
+    .filter(Boolean);
 }

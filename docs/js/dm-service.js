@@ -16,6 +16,19 @@ const MAX_CHUNKS = 16;
 const DM_EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 export const DM_CHAT_STATES = ['idle', 'typing', 'capturing_photo', 'uploading_photo', 'recording_audio'];
+export const DM_MAX_REQUEST_MESSAGES = 3;
+export const DM_REQUEST_MSG_IDS = ['req_first', 'req_second', 'req_third'];
+
+export function requestMessageIdForCount(sentCount = 0) {
+  const idx = Math.max(0, Math.min(DM_REQUEST_MSG_IDS.length - 1, Math.trunc(Number(sentCount) || 0)));
+  return DM_REQUEST_MSG_IDS[idx];
+}
+
+export function remainingRequestMessages(conv, myUid) {
+  if (!conv || conv.status !== 'request' || conv.requesterUid !== myUid) return 0;
+  const sent = Math.max(0, Math.trunc(Number(conv.requestMessageCount) || 0));
+  return Math.max(0, Math.min(DM_MAX_REQUEST_MESSAGES, DM_MAX_REQUEST_MESSAGES - sent));
+}
 
 export function pairConvId(uidA, uidB) {
   const a = String(uidA || '').trim();
@@ -237,7 +250,7 @@ export function convHasUnread(conv, myUid) {
 }
 
 export function isConvRequestLocked(conv, myUid) {
-  return conv.status === 'request' && conv.requesterUid === myUid && conv.requestMessageCount >= 1;
+  return conv?.status === 'request' && conv?.requesterUid === myUid && (Number(conv?.requestMessageCount) || 0) >= DM_MAX_REQUEST_MESSAGES;
 }
 
 async function fetchProfileHeaderRaw(token, uid) {
@@ -614,7 +627,7 @@ export async function sendMessage({
   const latest = (await refreshConversation(conv.convId)) || conv;
   if (latest.status === 'declined') throw new Error('Bu mesaj isteği reddedilmiş.');
   if (isConvRequestLocked(latest, myUid)) {
-    throw new Error('Karşı taraf isteğini kabul edene kadar yalnızca 1 mesaj gönderebilirsin.');
+    throw new Error(`Karşı taraf isteğini kabul edene kadar en fazla ${DM_MAX_REQUEST_MESSAGES} mesaj gönderebilirsin.`);
   }
   const partnerUid = convPartnerUid(latest, myUid);
   const blocked = await fetchBlockedSets(token, myUid);
@@ -623,7 +636,7 @@ export async function sendMessage({
   }
 
   const now = Date.now();
-  const msgId = latest.status === 'request' ? 'req_first' : genId('m');
+  const msgId = latest.status === 'request' ? requestMessageIdForCount(latest.requestMessageCount) : genId('m');
   let finalChunkCount = 0;
   let finalMediaB64 = mediaBase64 || '';
   let finalMime = mediaMime || '';
@@ -701,7 +714,9 @@ export async function sendMessage({
 
   const updatedConv = {
     ...latest,
-    requestMessageCount: latest.status === 'request' ? 1 : latest.requestMessageCount,
+    requestMessageCount: latest.status === 'request'
+      ? Math.min(DM_MAX_REQUEST_MESSAGES, (Number(latest.requestMessageCount) || 0) + 1)
+      : latest.requestMessageCount,
     lastMessageText: preview.slice(0, 200),
     lastMessageType: msgType,
     lastMessageSenderUid: myUid,

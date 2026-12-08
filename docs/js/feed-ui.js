@@ -22,6 +22,7 @@ import {
 } from './social.js';
 import {
   addPostComment,
+  adjustCommentCount,
   buildSharePostUrl,
   canEditPostCaption,
   compressDataUrlForCloud,
@@ -32,17 +33,25 @@ import {
   editRemainingMinutes,
   fetchFeedPosts,
   fetchMyNotifications,
+  fetchPostCommentCount,
   fetchPostComments,
   fetchPostLikeState,
   fetchPostLikers,
+  fetchSavedPostsFresh,
   fetchSinglePost,
+  isPostSaved,
   loadPostVideoBlobUrl,
+  loadSavedPostRefs,
   markAllNotificationsRead,
   markNotificationRead,
+  removeSavedPostRef,
+  resolveCommentCount,
   resolveNotificationRoute,
   SOCIAL_POST_KINDS,
-  togglePostLike
+  togglePostLike,
+  toggleSavedPost
 } from './social-feed.js';
+import { openZoomablePhotoLightbox } from './photo-lightbox.js';
 import {
   avatarCircleHtml,
   bindLongPressElement,
@@ -54,6 +63,7 @@ import {
 const FEED_FILTERS = [
   { id: 'ALL', tr: 'Tümü', en: 'All' },
   { id: 'FOLLOWING', tr: 'Takip', en: 'Following' },
+  { id: 'SAVED', tr: 'Kaydedilenler', en: 'Saved' },
   { id: 'outfit', tr: 'Kombin', en: 'Outfits' },
   { id: 'new_piece', tr: 'Yeni Parça', en: 'New Pieces' },
   { id: 'look', tr: 'Look', en: 'Looks' },
@@ -70,18 +80,32 @@ const PHOTO_EDITOR_FILTERS = [
 ];
 
 let feedPostsCache = [];
+let savedPostsCache = [];
+let savedLoadedOnce = false;
+let savedRequest = 0;
 let feedLoadError = '';
 let feedRequest = 0;
 let feedLoadedOnce = false;
 let feedActiveFilter = 'ALL';
 const feedLikesCache = new Map();
+const feedCommentsCountCache = new Map();
+
+function getResolvedCommentCount(post) {
+  if (!post) return 0;
+  const cached = feedCommentsCountCache.has(post.postId) ? feedCommentsCountCache.get(post.postId) : null;
+  return resolveCommentCount(post.commentCount, cached);
+}
 
 export function resetSocialFeedCaches() {
   feedPostsCache = [];
+  savedPostsCache = [];
+  savedLoadedOnce = false;
+  savedRequest += 1;
   feedLoadError = '';
   feedRequest += 1;
   feedLoadedOnce = false;
   feedLikesCache.clear();
+  feedCommentsCountCache.clear();
 }
 
 function fmtSocialRel(ms) {
@@ -394,7 +418,7 @@ export function openPostPhotoEditorModal({ sourceDataUrl, openModal, lang = 'TR'
             cropH = Math.max(1, Math.round(rw / targetRatio));
           }
         }
-        const maxSide = 960;
+        const maxSide = 1440;
         const scale = Math.min(1, maxSide / Math.max(cropW, cropH));
         canvas.width = Math.max(64, Math.round(cropW * scale));
         canvas.height = Math.max(64, Math.round(cropH * scale));
@@ -431,7 +455,7 @@ export function openPostPhotoEditorModal({ sourceDataUrl, openModal, lang = 'TR'
       modalEl.querySelector('#peCancelBtn')?.addEventListener('click', close);
       modalEl.querySelector('#peApplyBtn')?.addEventListener('click', () => {
         if (!srcImg.complete || !srcImg.naturalWidth) return;
-        const edited = canvas.toDataURL('image/jpeg', 0.86);
+        const edited = canvas.toDataURL('image/jpeg', 0.90);
         close();
         onSave(edited);
       });
@@ -554,8 +578,8 @@ export function openCreatePostModal({
         const files = await pickFilesFromInput('socialPostCamInput');
         if (!files[0]) return;
         try {
-          const oriented = await fileToOrientedDataUrl(files[0], 960);
-          const dataUrl = await compressDataUrlForCloud(oriented, 210000, 960);
+          const oriented = await fileToOrientedDataUrl(files[0], 1440);
+          const dataUrl = await compressDataUrlForCloud(oriented, 205000, 1440);
           if (dataUrl) { selectedVideoFile = null; photoDataUrls = [...photoDataUrls, dataUrl].slice(0, 4); renderPreviews(); }
         } catch (err) {
           showToast(sanitizeErrorMessage(err, localizedText(lang, 'Fotoğraf açılamadı', 'Could not open image')));
@@ -566,8 +590,8 @@ export function openCreatePostModal({
         let failedCount = 0;
         for (const f of files.slice(0, 4)) {
           try {
-            const oriented = await fileToOrientedDataUrl(f, 960);
-            const dataUrl = await compressDataUrlForCloud(oriented, 210000, 960);
+            const oriented = await fileToOrientedDataUrl(f, 1440);
+            const dataUrl = await compressDataUrlForCloud(oriented, 205000, 1440);
             if (dataUrl) photoDataUrls.push(dataUrl);
           } catch {
             failedCount += 1;
@@ -618,6 +642,7 @@ export function openCreatePostModal({
             lang
           });
           feedPostsCache = [created, ...feedPostsCache];
+          feedCommentsCountCache.set(created.postId, 0);
           close();
           showToast(localizedText(lang, 'Gönderi paylaşıldı!', 'Post published!'));
           onCreated?.(created);
@@ -659,6 +684,7 @@ export function openPostCommentsModal({
   const authorLabel = post.ownerUsername ? `@${post.ownerUsername}` : (post.ownerDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
   const authorDisplay = post.ownerDisplayName || authorLabel;
   const likeState = feedLikesCache.get(post.postId) || { count: Number(post.likeCount) || 0, liked: false };
+  let currentCommentCount = getResolvedCommentCount(post);
 
   openModal({
     title: '',
@@ -681,6 +707,9 @@ export function openPostCommentsModal({
                 <button type="button" class="social-action-btn ${likeState.liked ? 'liked' : ''}" id="cmPostLikeBtn" aria-pressed="${Boolean(likeState.liked)}">
                   ${svgIcon(likeState.liked ? 'favoriteFilled' : 'favoriteBorder', 18)} <span id="cmPostLikeCount">${likeState.count || 0}</span>
                 </button>
+                <span class="social-action-btn comments-preview-count" id="cmPostCommentStat" aria-label="${localizedText(lang, 'Yorumlar', 'Comments')}, ${currentCommentCount}">
+                  ${svgIcon('chatBubble', 17)} <span id="cmPostCommentCount">${currentCommentCount}</span>
+                </span>
               </div>
             </div>
             ${coverSrc ? `
@@ -768,14 +797,13 @@ export function openPostCommentsModal({
       modalEl.querySelector('#cmCompactAuthorBtn')?.addEventListener('click', () => openProfile(post.ownerUid));
 
       const openPostPhotoZoom = () => {
-        const currentSrc = postPhotos[activePhotoIdx] || coverSrc;
-        if (!currentSrc) return;
-        openModal({
+        const list = postPhotos.length ? postPhotos : (coverSrc ? [coverSrc] : []);
+        if (!list.length) return;
+        openZoomablePhotoLightbox({
+          photos: list,
+          initialIndex: activePhotoIdx,
           title: authorDisplay,
-          fullscreen: true,
-          bodyHtml: `<div style="display:flex; align-items:center; justify-content:center; height:100%;"><img src="${escHtml(safeImgSrc(currentSrc))}" style="max-width:100%; max-height:100%; object-fit:contain;" /></div>`,
-          footerHtml: `<button type="button" class="btn-primary" id="cmFsCloseBtn" style="width:100%;">${escHtml(localizedText(lang, 'Kapat', 'Close'))}</button>`,
-          onMount: (c, m) => m.querySelector('#cmFsCloseBtn')?.addEventListener('click', c)
+          lang
         });
       };
 
@@ -902,9 +930,24 @@ export function openPostCommentsModal({
         });
       };
 
-      const renderComments = (comments) => {
+      const syncCommentCountUi = (nextCount, refreshFeed = false) => {
+        currentCommentCount = Math.max(0, Math.trunc(Number(nextCount) || 0));
+        feedCommentsCountCache.set(post.postId, currentCommentCount);
         if (titleEl) {
-          titleEl.textContent = localizedText(lang, `Yorumlar (${comments.length})`, `Comments (${comments.length})`);
+          titleEl.textContent = localizedText(lang, `Yorumlar (${currentCommentCount})`, `Comments (${currentCommentCount})`);
+        }
+        const previewCntEl = modalEl.querySelector('#cmPostCommentCount');
+        if (previewCntEl) previewCntEl.textContent = String(currentCommentCount);
+        const previewStatEl = modalEl.querySelector('#cmPostCommentStat');
+        if (previewStatEl) previewStatEl.setAttribute('aria-label', `${localizedText(lang, 'Yorumlar', 'Comments')}, ${currentCommentCount}`);
+        if (refreshFeed) onRefreshPosts?.();
+      };
+
+      const renderComments = (comments, { syncCount = false, refreshFeed = false } = {}) => {
+        if (syncCount) {
+          syncCommentCountUi(comments.length, refreshFeed);
+        } else if (titleEl) {
+          titleEl.textContent = localizedText(lang, `Yorumlar (${currentCommentCount})`, `Comments (${currentCommentCount})`);
         }
         if (!comments.length) {
           listEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'İlk yorumu sen yap, fotoğraf veya GIF gönder!', 'Write the first comment or send a photo/GIF!')}</div>`;
@@ -942,6 +985,7 @@ export function openPostCommentsModal({
                 avatarSrc: commentObj?.authorAvatar || '',
                 displayName: commentObj?.authorDisplayName || '',
                 username: commentObj?.authorUsername || '',
+                uid: commentObj?.authorUid || uid || '',
                 lang
               }),
               () => { wrappedClose(); onOpenPublicProfile?.(uid, false); }
@@ -952,6 +996,14 @@ export function openPostCommentsModal({
               onOpenPublicProfile?.(uid, false);
             });
           }
+        });
+        listEl.querySelectorAll('.comment-media-img').forEach((imgEl) => {
+          imgEl.style.cursor = 'zoom-in';
+          imgEl.addEventListener('click', () => {
+            const src = imgEl.getAttribute('src') || '';
+            if (!src || src.startsWith('data:image/gif;')) return;
+            openZoomablePhotoLightbox({ photos: [src], initialIndex: 0, lang });
+          });
         });
         listEl.querySelectorAll('[data-cm-reply]').forEach((btn) => btn.addEventListener('click', () => {
           const handle = btn.dataset.cmReply || '';
@@ -966,6 +1018,7 @@ export function openPostCommentsModal({
           try {
             await deletePostComment(post, btn.dataset.cmDel);
             comments = comments.filter((x) => x.commentId !== btn.dataset.cmDel);
+            syncCommentCountUi(adjustCommentCount(currentCommentCount, -1), true);
             renderComments(comments);
           } catch (err) {
             showToast(sanitizeErrorMessage(err));
@@ -974,12 +1027,14 @@ export function openPostCommentsModal({
       };
 
       let comments = [];
+      let commentsLoadedOk = false;
       try {
         comments = await fetchPostComments(post);
+        commentsLoadedOk = true;
       } catch {
         comments = [];
       }
-      renderComments(comments);
+      renderComments(comments, { syncCount: commentsLoadedOk, refreshFeed: commentsLoadedOk });
 
       modalEl.querySelector('#cmGifBtn')?.addEventListener('click', () => {
         showGifs = !showGifs;
@@ -1055,6 +1110,7 @@ export function openPostCommentsModal({
             mediaUrl
           });
           comments = [...comments, added];
+          syncCommentCountUi(adjustCommentCount(currentCommentCount, +1), true);
           renderComments(comments);
           if (textInputEl) textInputEl.value = '';
           mediaType = 'none'; mediaBase64 = ''; mediaUrl = '';
@@ -1138,11 +1194,13 @@ function openPostLikersModal(openModal, postId, lang, trigger, onOpenPublicProfi
   });
 }
 
-function buildPostCardHtml(post, myUid, likeState, lang) {
+function buildPostCardHtml(post, myUid, likeState, commentCount, lang, savedState = isPostSaved(post.postId)) {
   const kindMeta = SOCIAL_POST_KINDS.find((k) => k.key === post.postKind) || SOCIAL_POST_KINDS[0];
   const authorLabel = post.ownerDisplayName || post.ownerUsername || 'Dolabım Kullanıcısı';
   const isMine = myUid && post.ownerUid === myUid;
   const canEdit = isMine && canEditPostCaption(post);
+  const safeCommentCount = Math.max(0, Math.trunc(Number(commentCount) || 0));
+  const isSaved = Boolean(savedState);
 
   return `
     <article class="card social-post-card" data-post-card="${escHtml(post.postId)}">
@@ -1175,14 +1233,20 @@ function buildPostCardHtml(post, myUid, likeState, lang) {
         </div>
       </div>
 
-      ${post.mediaType === 'photo' && post.photos?.length ? `
-        <div class="social-media-stage">
-          <div class="social-carousel" data-carousel="${escHtml(post.postId)}">
-            ${post.photos.map((url) => `<div class="social-carousel-slide"><img src="${escHtml(safeImgSrc(url))}" data-post-zoom="${escHtml(safeImgSrc(url))}" alt="" /></div>`).join('')}
+      ${post.mediaType === 'photo' && post.photos?.length ? (
+        post.photos.length === 1 ? `
+          <div class="social-media-stage social-single-photo">
+            <img src="${escHtml(safeImgSrc(post.photos[0]))}" data-post-zoom-post="${escHtml(post.postId)}" data-post-zoom-idx="0" alt="" draggable="false" />
           </div>
-          ${post.photos.length > 1 ? `<span class="social-carousel-counter" data-carousel-cnt="${escHtml(post.postId)}">1/${post.photos.length}</span>` : ''}
-        </div>
-      ` : post.mediaType === 'video' ? `
+        ` : `
+          <div class="social-media-stage">
+            <div class="social-carousel" data-carousel="${escHtml(post.postId)}">
+              ${post.photos.map((url, idx) => `<div class="social-carousel-slide"><img src="${escHtml(safeImgSrc(url))}" data-post-zoom-post="${escHtml(post.postId)}" data-post-zoom-idx="${idx}" alt="" draggable="false" /></div>`).join('')}
+            </div>
+            <span class="social-carousel-counter" data-carousel-cnt="${escHtml(post.postId)}">1/${post.photos.length}</span>
+          </div>
+        `
+      ) : post.mediaType === 'video' ? `
         <div class="social-media-stage social-video-poster" data-video-box="${escHtml(post.postId)}">
           ${post.posterBase64 ? `<img src="${escHtml(safeImgSrc(post.posterBase64))}" alt="Video" />` : ''}
           <button type="button" class="social-play-btn" data-post-play="${escHtml(post.postId)}">${svgIcon('playArrow', 30)}</button>
@@ -1210,11 +1274,14 @@ function buildPostCardHtml(post, myUid, likeState, lang) {
           <button type="button" class="social-action-btn ${likeState.liked ? 'liked' : ''}" data-post-like="${escHtml(post.postId)}" aria-pressed="${Boolean(likeState.liked)}" aria-label="${localizedText(lang, 'Beğen', 'Like')}, ${Number(likeState.count) || 0}">
             ${svgIcon(likeState.liked ? 'favoriteFilled' : 'favoriteBorder', 20)} <span>${likeState.count || 0}</span>
           </button>
-          <button type="button" class="social-action-btn" data-post-comments="${escHtml(post.postId)}">
-            ${svgIcon('chatBubble', 19)} <span>${localizedText(lang, 'Yorum', 'Comment')}</span>
+          <button type="button" class="social-action-btn" data-post-comments="${escHtml(post.postId)}" aria-label="${localizedText(lang, 'Yorumlar', 'Comments')}, ${safeCommentCount}">
+            ${svgIcon('chatBubble', 19)} <span data-post-comment-count="${escHtml(post.postId)}">${safeCommentCount}</span>
           </button>
         </div>
-        <button type="button" class="btn-icon-ghost" data-post-share="${escHtml(post.postId)}" title="${localizedText(lang, 'Paylaş', 'Share')}">${svgIcon('share', 18)}</button>
+        <div class="social-actions-right">
+          <button type="button" class="btn-icon-ghost" data-post-share="${escHtml(post.postId)}" title="${localizedText(lang, 'Paylaş', 'Share')}" aria-label="${localizedText(lang, 'Paylaş', 'Share')}">${svgIcon('share', 18)}</button>
+          <button type="button" class="btn-icon-ghost social-bookmark-btn ${isSaved ? 'saved' : ''}" data-post-save="${escHtml(post.postId)}" aria-pressed="${isSaved}" title="${isSaved ? localizedText(lang, 'Kaydedilenlerden çıkar', 'Remove from saved') : localizedText(lang, 'Kaydet', 'Save post')}" aria-label="${isSaved ? localizedText(lang, 'Kaydedilenlerden çıkar', 'Remove from saved') : localizedText(lang, 'Kaydet', 'Save post')}">${svgIcon(isSaved ? 'bookmarkFilled' : 'bookmarkBorder', 19)}</button>
+        </div>
       </div>
     </article>
   `;
@@ -1260,6 +1327,7 @@ function wirePostCardListeners(container, posts, ctx) {
         avatarSrc: post.ownerAvatar || '',
         displayName: post.ownerDisplayName || '',
         username: post.ownerUsername || '',
+        uid: post.ownerUid || '',
         lang
       }),
       () => onOpenPublicProfile?.(post.ownerUid, false)
@@ -1296,13 +1364,15 @@ function wirePostCardListeners(container, posts, ctx) {
     const post = posts.find((p) => p.postId === btn.dataset.postDmForward);
     if (post) onForwardPostInDm?.(post);
   }));
-  container.querySelectorAll('[data-post-zoom]').forEach((img) => img.addEventListener('click', () => {
-    openModal({
-      title: '',
-      fullscreen: true,
-      bodyHtml: `<div style="display:flex; align-items:center; justify-content:center; min-height:70vh;"><img src="${escHtml(img.dataset.postZoom)}" style="max-width:100%; max-height:80vh; border-radius:12px;" /></div>`,
-      footerHtml: `<button type="button" class="btn-secondary" id="pzClose" style="width:100%;">${escHtml(S().close)}</button>`,
-      onMount: (close, m) => m.querySelector('#pzClose')?.addEventListener('click', close)
+  container.querySelectorAll('[data-post-zoom-post]').forEach((img) => img.addEventListener('click', () => {
+    const post = posts.find((p) => p.postId === img.dataset.postZoomPost);
+    if (!post?.photos?.length) return;
+    const idx = Math.max(0, Math.min(post.photos.length - 1, Number(img.dataset.postZoomIdx) || 0));
+    openZoomablePhotoLightbox({
+      photos: post.photos,
+      initialIndex: idx,
+      title: post.ownerDisplayName || post.ownerUsername || '',
+      lang
     });
   }));
   container.querySelectorAll('[data-post-play]').forEach((btn) => btn.addEventListener('click', async () => {
@@ -1371,6 +1441,28 @@ function wirePostCardListeners(container, posts, ctx) {
     else await navigator.clipboard?.writeText(url).catch(() => {});
     showToast(localizedText(lang, 'Gönderi linki kopyalandı', 'Post link copied'));
   }));
+  container.querySelectorAll('[data-post-save]').forEach((btn) => btn.addEventListener('click', () => {
+    const post = posts.find((p) => p.postId === btn.dataset.postSave);
+    if (!post) return;
+    const savedNow = toggleSavedPost(post);
+    if (savedNow) {
+      savedPostsCache = [post, ...savedPostsCache.filter((x) => x.postId !== post.postId)];
+    } else {
+      savedPostsCache = savedPostsCache.filter((x) => x.postId !== post.postId);
+    }
+    btn.classList.toggle('saved', savedNow);
+    btn.setAttribute('aria-pressed', String(savedNow));
+    btn.innerHTML = svgIcon(savedNow ? 'bookmarkFilled' : 'bookmarkBorder', 19);
+    btn.classList.remove('bookmark-pop');
+    void btn.offsetWidth;
+    btn.classList.add('bookmark-pop');
+    showToast(savedNow
+      ? localizedText(lang, 'Gönderi kaydedildi', 'Post saved')
+      : localizedText(lang, 'Kaydedilenlerden çıkarıldı', 'Removed from saved'));
+    if (feedActiveFilter === 'SAVED' && !savedNow) {
+      onRefreshPosts?.();
+    }
+  }));
   container.querySelectorAll('[data-post-edit]').forEach((btn) => btn.addEventListener('click', () => {
     closeAllDropdowns();
     const post = posts.find((p) => p.postId === btn.dataset.postEdit);
@@ -1390,6 +1482,7 @@ function wirePostCardListeners(container, posts, ctx) {
           try {
             const updated = await editPostCaption(post, m.querySelector('#epCapInput').value);
             feedPostsCache = feedPostsCache.map((x) => (x.postId === updated.postId ? updated : x));
+            savedPostsCache = savedPostsCache.map((x) => (x.postId === updated.postId ? updated : x));
             close();
             showToast(localizedText(lang, 'Yazı güncellendi', 'Caption updated'));
             onRefreshPosts?.();
@@ -1411,6 +1504,8 @@ function wirePostCardListeners(container, posts, ctx) {
     try {
       await deleteSocialPost(post);
       feedPostsCache = feedPostsCache.filter((x) => x.postId !== post.postId);
+      savedPostsCache = savedPostsCache.filter((x) => x.postId !== post.postId);
+      removeSavedPostRef(post.postId);
       showToast(localizedText(lang, 'Gönderi silindi', 'Post deleted'));
       onRefreshPosts?.();
     } catch (err) {
@@ -1472,11 +1567,23 @@ export function renderSocialFeedTab(ctx) {
 
   const drawFeed = () => {
     const myUid = getStoredUid();
-    const list = feedPostsCache.filter((p) => {
-      if (feedActiveFilter === 'ALL' || feedActiveFilter === 'FOLLOWING') return true;
-      if (feedActiveFilter === 'video') return p.mediaType === 'video';
-      return p.postKind === feedActiveFilter;
-    });
+    const isSavedTab = feedActiveFilter === 'SAVED';
+    let list;
+    if (isSavedTab) {
+      const savedRefs = loadSavedPostRefs();
+      const cacheById = new Map([
+        ...feedPostsCache.map((p) => [p.postId, p]),
+        ...savedPostsCache.map((p) => [p.postId, p])
+      ]);
+      list = savedRefs.map((r) => cacheById.get(r.postId)).filter(Boolean);
+    } else {
+      list = feedPostsCache.filter((p) => {
+        if (feedActiveFilter === 'ALL' || feedActiveFilter === 'FOLLOWING') return true;
+        if (feedActiveFilter === 'video') return p.mediaType === 'video';
+        return p.postKind === feedActiveFilter;
+      });
+    }
+    const isInitialLoading = isSavedTab ? (!savedLoadedOnce && !list.length) : !feedLoadedOnce;
 
     mainContent.innerHTML = `
       <div class="screen-pad">
@@ -1502,16 +1609,24 @@ export function renderSocialFeedTab(ctx) {
       </div>
 
       <div class="stack" id="fPostsMount">
-        ${feedLoadError ? `<div class="card muted-note" role="alert">${escHtml(feedLoadError)}</div>` : ''}
-        ${!feedLoadedOnce ? `
-          <div class="card muted-note" style="text-align:center; padding:28px;">${localizedText(lang, 'Sosyal akış yükleniyor...', 'Loading feed...')}</div>
-        ` : feedLoadError && !list.length ? '' : list.length === 0 ? `
-          <div class="card" style="text-align:center; padding:26px; display:flex; flex-direction:column; gap:10px; align-items:center;">
-            <strong>${localizedText(lang, 'Bu akışta henüz gönderi yok', 'No posts yet')}</strong>
-            <span class="muted-note">${localizedText(lang, 'İlk kombini, fotoğrafı veya videoyu sen paylaş!', 'Share the first outfit, photo or video!')}</span>
-            <button type="button" class="btn-primary btn-sm" id="fEmptyCreateBtn">${localizedText(lang, 'İlk Gönderini Paylaş', 'Share First Post')}</button>
-          </div>
-        ` : list.map((p) => buildPostCardHtml(p, myUid, feedLikesCache.get(p.postId) || { count: 0, liked: false }, lang)).join('')}
+        ${!isSavedTab && feedLoadError ? `<div class="card muted-note" role="alert">${escHtml(feedLoadError)}</div>` : ''}
+        ${isInitialLoading ? `
+          <div class="card muted-note" style="text-align:center; padding:28px;">${localizedText(lang, isSavedTab ? 'Kaydedilenler yükleniyor...' : 'Sosyal akış yükleniyor...', isSavedTab ? 'Loading saved posts...' : 'Loading feed...')}</div>
+        ` : !isSavedTab && feedLoadError && !list.length ? '' : list.length === 0 ? (
+          isSavedTab ? `
+            <div class="card" id="fSavedEmptyState" style="text-align:center; padding:28px 22px; display:flex; flex-direction:column; gap:10px; align-items:center;">
+              <span style="color:var(--ink-muted); display:inline-flex;">${svgIcon('bookmarkBorder', 32)}</span>
+              <strong>${localizedText(lang, 'Henüz kaydettiğin bir gönderi yok', 'No saved posts yet')}</strong>
+              <span class="muted-note">${localizedText(lang, 'Beğendiğin kombin ve gönderileri yer imi ikonuyla kaydedip buradan kolayca bulabilirsin.', 'Tap the bookmark icon on posts to save and revisit them here.')}</span>
+            </div>
+          ` : `
+            <div class="card" style="text-align:center; padding:26px; display:flex; flex-direction:column; gap:10px; align-items:center;">
+              <strong>${localizedText(lang, 'Bu akışta henüz gönderi yok', 'No posts yet')}</strong>
+              <span class="muted-note">${localizedText(lang, 'İlk kombini, fotoğrafı veya videoyu sen paylaş!', 'Share the first outfit, photo or video!')}</span>
+              <button type="button" class="btn-primary btn-sm" id="fEmptyCreateBtn">${localizedText(lang, 'İlk Gönderini Paylaş', 'Share First Post')}</button>
+            </div>
+          `
+        ) : list.map((p) => buildPostCardHtml(p, myUid, feedLikesCache.get(p.postId) || { count: 0, liked: false }, getResolvedCommentCount(p), lang, isPostSaved(p.postId))).join('')}
       </div>
     `;
 
@@ -1520,18 +1635,49 @@ export function renderSocialFeedTab(ctx) {
     document.getElementById('fActivityBtn')?.addEventListener('click', onOpenActivity);
     document.getElementById('fChatBtn')?.addEventListener('click', () => onOpenDmInbox?.());
     document.getElementById('fProfileBtn')?.addEventListener('click', () => onOpenProfile?.('preview'));
-    document.getElementById('fRefreshBtn')?.addEventListener('click', () => reloadCloud());
+    document.getElementById('fRefreshBtn')?.addEventListener('click', () => {
+      if (feedActiveFilter === 'SAVED') reloadSavedCloud();
+      else reloadCloud();
+    });
     document.querySelectorAll('#fFilterChips [data-ff]').forEach((b) => b.addEventListener('click', () => {
       const prevFollowing = feedActiveFilter === 'FOLLOWING';
       feedActiveFilter = b.dataset.ff;
-      if ((feedActiveFilter === 'FOLLOWING') !== prevFollowing) reloadCloud();
-      else drawFeed();
+      if (feedActiveFilter === 'SAVED') {
+        drawFeed();
+        reloadSavedCloud();
+      } else if ((feedActiveFilter === 'FOLLOWING') !== prevFollowing) {
+        reloadCloud();
+      } else {
+        drawFeed();
+      }
     }));
 
     const postsMount = document.getElementById('fPostsMount');
     if (postsMount && list.length) {
       wirePostCardListeners(postsMount, list, { ...ctx, onRefreshPosts: drawFeed });
     }
+  };
+
+  const reloadSavedCloud = async () => {
+    const req = ++savedRequest;
+    try {
+      const loaded = await fetchSavedPostsFresh(feedPostsCache);
+      if (req !== savedRequest) return;
+      savedPostsCache = loaded;
+      savedLoadedOnce = true;
+      await Promise.all(loaded.slice(0, 20).map(async (p) => {
+        const [stLike, cCount] = await Promise.all([
+          fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false })),
+          fetchPostCommentCount(p).catch(() => null)
+        ]);
+        feedLikesCache.set(p.postId, stLike);
+        if (cCount !== null) feedCommentsCountCache.set(p.postId, cCount);
+      }));
+    } catch {
+      if (req !== savedRequest) return;
+      savedLoadedOnce = true;
+    }
+    if (req === savedRequest && mainContent.querySelector('#fPostsMount')) drawFeed();
   };
 
   const openCreator = async () => {
@@ -1560,8 +1706,12 @@ export function renderSocialFeedTab(ctx) {
       feedPostsCache = loaded;
       feedLoadedOnce = true;
       await Promise.all(loaded.slice(0, 20).map(async (p) => {
-        const stLike = await fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false }));
+        const [stLike, cCount] = await Promise.all([
+          fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false })),
+          fetchPostCommentCount(p).catch(() => null)
+        ]);
         feedLikesCache.set(p.postId, stLike);
+        if (cCount !== null) feedCommentsCountCache.set(p.postId, cCount);
       }));
     } catch (err) {
       if (request !== feedRequest) return;
@@ -1572,7 +1722,8 @@ export function renderSocialFeedTab(ctx) {
   };
 
   drawFeed();
-  if (!feedLoadedOnce) reloadCloud();
+  if (feedActiveFilter === 'SAVED') reloadSavedCloud();
+  else if (!feedLoadedOnce) reloadCloud();
 }
 
 export function openSinglePostModal(ctx) {
@@ -1591,10 +1742,14 @@ export function openSinglePostModal(ctx) {
           mount.innerHTML = `<div class="card muted-note" style="text-align:center; padding:26px;">${localizedText(lang, 'Bu gönderi bulunamadı veya gizli bir hesaba ait.', 'Post not found or private.')}</div>`;
           return;
         }
-        const stLike = await fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false }));
+        const [stLike, cCount] = await Promise.all([
+          fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false })),
+          fetchPostCommentCount(p).catch(() => null)
+        ]);
         feedLikesCache.set(p.postId, stLike);
+        if (cCount !== null) feedCommentsCountCache.set(p.postId, cCount);
         const renderSingle = () => {
-          mount.innerHTML = buildPostCardHtml(p, getStoredUid(), feedLikesCache.get(p.postId) || stLike, lang);
+          mount.innerHTML = buildPostCardHtml(p, getStoredUid(), feedLikesCache.get(p.postId) || stLike, getResolvedCommentCount(p), lang);
           wirePostCardListeners(mount, [p], {
             ...ctx,
             onOpenPublicProfile: (u, fl) => { close(); onOpenPublicProfile?.(u, fl); },

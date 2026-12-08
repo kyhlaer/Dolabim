@@ -19,6 +19,7 @@ import {
   sanitizeHexColor
 } from './security.js';
 import { svgIcon } from './icons.js';
+import { openZoomablePhotoLightbox } from './photo-lightbox.js';
 import { preloadFirebaseAuthSdk } from './oauth-auth.js';
 import {
   ensureFirebaseAuth,
@@ -90,28 +91,20 @@ export function avatarCircleHtml(avatarSrc, label = 'D', size = 36) {
   return `<span class="user-avatar-circle user-avatar-fallback" style="width:${size}px; height:${size}px; font-size:${Math.max(12, Math.round(size * 0.42))}px;">${initial}</span>`;
 }
 
-export function openAvatarZoomModal({ avatarSrc = '', displayName = '', username = '', lang = 'TR' }) {
-  document.querySelector('.avatar-lightbox-backdrop')?.remove();
-  const safe = safeImgSrc(avatarSrc || '');
+export function openAvatarZoomModal({ avatarSrc = '', displayName = '', username = '', uid = '', lang = 'TR' }) {
   const title = displayName || (username ? `@${username}` : localizedText(lang, 'Profil Fotoğrafı', 'Profile Photo'));
-  const initial = esc((String(title || 'D').replace(/^@/, '').trim()[0] || 'D').toUpperCase());
-  const overlay = document.createElement('div');
-  overlay.className = 'avatar-lightbox-backdrop';
-  overlay.innerHTML = `
-    <button type="button" class="btn-icon-ghost" aria-label="${localizedText(lang, 'Kapat', 'Close')}" style="position:fixed; top:16px; right:16px; width:40px; height:40px; border-radius:50%; background:rgba(255,255,255,0.16); color:#fff; border:none;">
-      ${svgIcon('close', 20)}
-    </button>
-    <div class="avatar-lightbox-ring">
-      ${safe ? `<img src="${safe}" alt="${esc(title)}" />` : `<span style="font-size:84px; font-weight:800; color:var(--accent);">${initial}</span>`}
-    </div>
-    <div style="text-align:center; color:#fff;">
-      <strong style="display:block; font-size:17px;">${esc(title)}</strong>
-      ${username ? `<span style="font-size:13px; color:rgba(255,255,255,0.72);">@${esc(username)}</span>` : ''}
-    </div>
-  `;
-  const closeBox = () => overlay.remove();
-  overlay.addEventListener('click', closeBox);
-  document.body.appendChild(overlay);
+  const subtitle = (username && displayName) ? `@${username}` : '';
+  const initial = (String(title || 'D').replace(/^@/, '').trim()[0] || 'D').toUpperCase();
+  return openZoomablePhotoLightbox({
+    photos: avatarSrc ? [avatarSrc] : [],
+    initialIndex: 0,
+    title,
+    subtitle,
+    isAvatar: true,
+    avatarUid: uid || '',
+    fallbackInitial: initial,
+    lang
+  });
 }
 
 export function bindLongPressElement(el, onLongPress, onShortTap) {
@@ -2121,7 +2114,7 @@ export function openPublicProfileModal(ctx) {
           drawShowcase();
 
           mountEl.querySelector('#ppAvatarZoomBtn')?.addEventListener('click', () => {
-            openAvatarZoomModal({ avatarSrc: header.avatarBase64, displayName: header.displayName, username: header.username, lang });
+            openAvatarZoomModal({ avatarSrc: header.avatarBase64, displayName: header.displayName, username: header.username, uid: header.uid, lang });
           });
           mountEl.querySelector('#ppShareProfileBtn')?.addEventListener('click', triggerShare);
           mountEl.querySelector('#ppFollowersBtn')?.addEventListener('click', () => {
@@ -2723,7 +2716,7 @@ export function openProfileHubModal(ctx) {
         drawSelfShowcase();
 
         mountEl.querySelector('#phAvatarZoomBtn')?.addEventListener('click', () => {
-          openAvatarZoomModal({ avatarSrc: draft.avatarBase64 || draft.avatarThumbBase64, displayName: draft.displayName, username: draft.username, lang });
+          openAvatarZoomModal({ avatarSrc: draft.avatarBase64 || draft.avatarThumbBase64, displayName: draft.displayName, username: draft.username, uid: uid || getStoredUid(), lang });
         });
         mountEl.querySelector('#phGoEditBtn')?.addEventListener('click', () => {
           activeSubTab = 'edit';

@@ -662,47 +662,37 @@ fun WhatsNewDialog(
         if (isTr) {
             listOf(
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Security,
-                    title = "Tüm Cihazlardan Hesap Girişi & Şifre Sıfırlama",
-                    description = "Kullanıcı adı veya e-posta ve şifreyle PC, Web ve Android'den aynı hesabına giriş yap; mevcut hesabına şifre ekle veya şifreni kolayca sıfırla."
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = "Gönderi Kaydetme & Kaydedilenler",
+                    description = "Beğendiğin gönderileri Paylaş tuşunun yanındaki yer imi ikonuyla kaydet; Takip sekmesinin yanındaki Kaydedilenler bölümünden anında ulaş."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.NewReleases,
-                    title = "Profil Açılma & Bildirim İyileştirmeleri",
-                    description = "Profil ziyaretlerinde açılma dayanıklılığı artırıldı; beğeni, yorum ve mesaj bildirimleri seni doğrudan ilgili içeriğe götürür."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.AcUnit,
-                    title = "Masaüstü & Mobil Kış Işık Uyumu",
-                    description = "Üst yılbaşı ışıkları geniş ekranlarda uygulama sütununa tam hizalandı; tüm ekranda kar yağışı ve alt menüdeki kar birikimi pürüzsüz çalışıyor."
+                    title = "Yüksek Çözünürlüklü Fotoğraflar & 1x–8x Zoom",
+                    description = "Sosyal gönderi ve profil fotoğrafları çok daha net yüklenir; büyütme ekranında çift dokunuş, parmakla yakınlaştırma ve serbest kaydırma eklendi."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.Explore,
-                    title = "112 Kombinlik İlham & Moduna Göre Kombin",
-                    description = "6 modern tarz, tüm mevsim seçenekleri, ten uyumu rozetleri ve Kombinler sekmesinin en üstünde açılıp kapanabilen Moduna Göre Kombin."
+                    title = "Akıcı Fotoğraf Kaydırma & Hassas Sekme Geçişi",
+                    description = "Sosyal akışta fotoğrafların tam ortasından dikey kaydırma pürüzsüz çalışır; dikey veya hafif çapraz hareketlerde sayfa artık yanlışlıkla kaymaz."
                 )
             )
         } else {
             listOf(
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Security,
-                    title = "Cross-Device Sign-In & Password Reset",
-                    description = "Sign in to the same account from PC, Web, and Android using username or email and password, add a password to an existing account, or reset it anytime."
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = "Post Bookmarks & Saved Tab",
+                    description = "Save favorite posts with the bookmark icon next to Share and browse them anytime from the new Saved category right next to Following."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.NewReleases,
-                    title = "Profile Resilience & Notification Routing",
-                    description = "Improved profile loading resilience and direct notification routing to the exact post, comment, or conversation."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.AcUnit,
-                    title = "Desktop & Mobile Winter Lights Alignment",
-                    description = "Top holiday lights align cleanly to the app column on desktop screens while full-screen snowfall and dock snow remain smooth across devices."
+                    title = "High-Resolution Photos & 1x–8x Zoom",
+                    description = "Sharper social posts and profile photos with smooth pinch-to-zoom, double-tap toggle, and full panning inside the photo viewer."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.Explore,
-                    title = "112-Look Catalog & Outfit by Mood",
-                    description = "6 modern styles, all seasons, live skin-tone match badges, and the collapsible Outfit by Mood builder at the top of Outfits."
+                    title = "Smooth Photo Scrolling & Swipe Lock",
+                    description = "Scroll vertically right from the center of social photos while accidental diagonal tab switches are cleanly prevented."
                 )
             )
         }

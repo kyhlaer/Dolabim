@@ -2,6 +2,7 @@
 import { APP_VERSION } from './constants.js';
 import { loadAppState, saveAppState, savePhotoDataUrl } from './storage.js';
 import { loadLocalProfile, saveLocalProfile } from './social.js';
+import { loadSavedPostRefs, saveSavedPostRefs } from './social-feed.js';
 import { isSafeImageDataUrl, isSafePhotoKey } from './security.js';
 
 export const BACKUP_FORMAT = 'dolabim_backup_v1';
@@ -78,7 +79,8 @@ export async function buildWebBackupObject({ includeAccount = false } = {}) {
       cityId: state.selectedCityId || 'ISTANBUL',
       likedLookIds: Array.isArray(state.likedLookIds) ? state.likedLookIds : [],
       dislikedLookIds: Array.isArray(state.dislikedLookIds) ? state.dislikedLookIds : [],
-      mutedPartnerUids: muted
+      mutedPartnerUids: muted,
+      savedSocialPosts: loadSavedPostRefs()
     },
     wardrobe: {
       items: Array.isArray(state.items) ? state.items : [],
@@ -202,6 +204,9 @@ export async function restoreWebBackupObject(raw, { restoreAccount = false } = {
     try {
       localStorage.setItem(DM_MUTED_KEY, JSON.stringify(s.mutedPartnerUids.filter((x) => typeof x === 'string' && x)));
     } catch {}
+  }
+  if (Array.isArray(s.savedSocialPosts)) {
+    saveSavedPostRefs(s.savedSocialPosts);
   }
 
   let photoCount = 0;

@@ -1788,7 +1788,11 @@ fun DirectMessageChatDialog(
                         Surface(color = DressKitStyle.cardSurface(), modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = if (isDeclined) localizedText(lang, "Mesaj isteği reddedildi.", "Message request declined.")
-                                else localizedText(lang, "Mesaj isteğin gönderildi. Karşı taraf kabul edene kadar başka mesaj gönderemezsin.", "Message request sent. Wait for acceptance before sending another message."),
+                                else localizedText(
+                                    lang,
+                                    "3 mesaj isteği hakkını doldurdun. Karşı taraf isteği kabul edene kadar yeni mesaj gönderemezsin.",
+                                    "You've used all 3 message requests. Wait for acceptance before sending more."
+                                ),
                                 color = secondaryInk,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(14.dp)
@@ -1883,8 +1887,13 @@ fun DirectMessageChatDialog(
                         ) {
                             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (activeConv.status == "request" && activeConv.requesterUid == myUid) {
+                                    val remaining = activeConv.remainingRequestMessages(myUid)
                                     Text(
-                                        text = localizedText(lang, "Takip etmediğin birine onaylayana kadar 1 mesaj isteği atabilirsin.", "Non-follower chat: you can send 1 request message."),
+                                        text = localizedText(
+                                            lang,
+                                            "Takip etmediğin kişiye onaylayana kadar en fazla 3 mesaj gönderebilirsin (Kalan hak: $remaining/3).",
+                                            "Non-follower chat: up to 3 request messages until accepted ($remaining/3 left)."
+                                        ),
                                         color = DressKitStyle.accentColor(),
                                         fontSize = 11.sp,
                                         modifier = Modifier.padding(horizontal = 6.dp)
