@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "El ile Arka Plan Düzenleme Fırçası: Arka planı kaldırdıktan sonra Arka Planı Düzenle tuşuyla fazlalıkları sil, yanlışlıkla silinen yerleri orijinal fotoğraftan geri getir, yakınlaştır ve geri/ileri al.",
-        "Kırpma ekranı alt buton düzeltmesi: Ürün fotoğrafı kırparken alttaki Kırpmadan Kullan ve Kırp & Ekle butonları her telefon boyutunda kesilmeden eksiksiz görünür.",
-        "Daha sade fotoğraf büyütme & kış ışıkları dengesi: Sosyal ve profil fotoğrafı büyütme ekranından alt zoom tuşları kaldırıldı; yılbaşı ışıkları ile Dolabım başlığı arası nefes boşluğu eklendi."
+        "Daha akıcı yatay sekme geçişi: Sekmeler arasında sağa ve sola kaydırma hissi çok daha doğal, hafif ve pürüzsüz hale getirildi; dikey kaydırma ve filtre şeridi korumaları aynen korundu.",
+        "Masaüstü sol menüde sekmeye özel hızlı eylemler (Web): Kombin İlhamı sekmesinde parıltı ikonuyla Stil Keşfi, Kombinler sekmesinde ise doğrudan Kombin Oluştur tek tıkla açılır.",
+        "Kademeli biriken tam opak kış teması: Alt kar örtüsü sıfırdan yumuşakça yükselip birikir; mini yılbaşı süslemeleri, üst ışıklar ve tablet/masaüstü düzeni tüm ekranlarda birebir dengelendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Manual Background Brush Editor: after removing background, use Edit Background to erase leftover spots, restore from the original photo, zoom in, and undo/redo.",
-        "Cropper bottom button fix: Use Full and Crop & Add buttons now stay completely visible with comfortable bottom breathing room across all screen sizes and nav modes.",
-        "Cleaner photo lightbox & winter spacing: removed bottom zoom buttons while keeping pinch/double-tap zoom, and added subtle breathing room below top winter lights."
+        "Smoother horizontal tab swiping: switching tabs with a natural thumb swipe now feels effortless and fluid while keeping accidental vertical and filter-strip protections intact.",
+        "Context-aware desktop sidebar actions (Web): Inspiration shows Style Discovery with a sparkle icon to open the swipe deck directly, and Outfits launches Create Outfit in one click.",
+        "Gradual, fully opaque winter snow & layout polish: bottom snow builds smoothly from zero across mobile and desktop with aligned holiday ornaments, twinkling lights, and refined tablet spacing."
     )
 
     /**

@@ -93,38 +93,39 @@ class UxPolishResponsiveUnitTest {
         )
     }
 
-    // (c) Hardened horizontal swipe axis lock (2.8x ratio, 56dp threshold, 10dp vertical lock)
+    // (c) Balanced horizontal swipe axis lock (1.75x ratio, 18dp threshold, 10dp vertical lead lock)
     @Test
     fun hardenedSwipeAxisLockRejectsDiagonalAndVerticalDrifts() {
         val minHoriz = SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP
         val vertLock = SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP
 
-        assertEquals(2.8f, SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO, 0.001f)
-        assertEquals(56f, minHoriz, 0.001f)
+        assertEquals(1.75f, SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO, 0.001f)
+        assertEquals(18f, minHoriz, 0.001f)
         assertEquals(10f, vertLock, 0.001f)
-        assertEquals(0.48f, SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD, 0.001f)
+        assertTrue(SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD in 0.28f..0.32f)
+        assertTrue(SwipeAxisLock.MIN_FLING_VELOCITY_DP_PER_SEC in 420f..500f)
 
-        // Vertical drift past 10dp locks vertically even if horizontal movement is large
+        // Vertical lead past 10dp with |dy| >= |dx| locks vertically
         assertEquals(
             SwipeAxis.VERTICAL,
-            SwipeAxisLock.resolveAxis(totalDx = 80f, totalDy = 11f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
+            SwipeAxisLock.resolveAxis(totalDx = 12f, totalDy = 14f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        // Diagonal 2.5:1 ratio fails 2.8x guard
+        // Diagonal 1.5:1 ratio fails 1.75x guard
         assertFalse(
-            SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 75f, totalDy = 30f, minHorizontalPx = minHoriz)
+            SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 30f, totalDy = 20f, minHorizontalPx = minHoriz)
         )
-        // Horizontal below 56dp stays undecided
+        // Horizontal below 18dp stays undecided
         assertEquals(
             SwipeAxis.UNDECIDED,
-            SwipeAxisLock.resolveAxis(totalDx = 55f, totalDy = 2f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
+            SwipeAxisLock.resolveAxis(totalDx = 17f, totalDy = 2f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        // Crisp horizontal swipe >= 56dp and |dy| <= 10dp with ratio > 2.8 commits
+        // Natural horizontal thumb swipe >= 18dp with ratio > 1.75 commits (even with natural thumb arc |dy| > 10dp)
         assertEquals(
             SwipeAxis.HORIZONTAL,
-            SwipeAxisLock.resolveAxis(totalDx = 90f, totalDy = 8f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
+            SwipeAxisLock.resolveAxis(totalDx = 28f, totalDy = 12f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
         assertTrue(
-            SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 90f, totalDy = 8f, minHorizontalPx = minHoriz)
+            SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 28f, totalDy = 12f, minHorizontalPx = minHoriz)
         )
     }
 

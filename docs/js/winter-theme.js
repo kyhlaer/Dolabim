@@ -1,13 +1,20 @@
 const SNOW_CANVAS_ID = 'winterSnowCanvas';
 const DOCK_SNOW_CANVAS_ID = 'winterDockSnowCanvas';
+const DOCK_ORNAMENTS_CANVAS_ID = 'winterDockOrnamentsCanvas';
+const DESKTOP_BOTTOM_HOST_ID = 'winterDesktopBottomHost';
+const DESKTOP_SNOW_CANVAS_ID = 'winterDesktopSnowCanvas';
+const DESKTOP_ORNAMENTS_CANVAS_ID = 'winterDesktopOrnamentsCanvas';
 const TOP_GARLAND_ID = 'winterTopGarland';
-const DOCK_ORNAMENTS_ID = 'winterDockOrnaments';
 
+// 1:1 constants with Android WinterThemeEffects.kt (DockSnowSimulation & SnowFieldState)
 const DOCK_BINS = 56;
 const DEPOSIT_KERNEL = [0.14, 0.38, 0.72, 1.0, 0.72, 0.38, 0.14];
 const SLOPE_THRESHOLD = 1.45;
 const DOCK_CORNER_INSET = 18;
 const MAX_DOCK_SNOW_PX = 12.5;
+const TOP_GARLAND_HEIGHT_PX = 20;
+const ORNAMENTS_HEIGHT_PX = 22;
+const SNOW_CANVAS_HEIGHT_PX = 20;
 
 let winterEnabled = false;
 let rafId = null;
@@ -20,7 +27,11 @@ let lastTickMs = 0;
 let elapsedSec = 0;
 let listenersBound = false;
 let shakeTimeoutId = null;
-let lastDockSpan = null; // { left, right, top, width }
+let lastActiveSpan = null; // { left, right, top, width, mode: 'dock' | 'desktop' }
+let lastGarlandLeftPx = -1;
+let lastGarlandWidthPx = -1;
+let lastDesktopLeftPx = -1;
+let lastDesktopWidthPx = -1;
 
 function prefersReducedMotion() {
   return typeof window !== 'undefined'
@@ -35,7 +46,7 @@ function isDarkActiveTheme() {
 
 function dockMaxCapAt(u) {
   const clamped = Math.max(0, Math.min(1, u));
-  const envelope = Math.pow(Math.sin(clamped * Math.PI), 0.42);
+  const envelope = Math.pow(Math.max(0, Math.sin(clamped * Math.PI)), 0.42);
   return MAX_DOCK_SNOW_PX * envelope;
 }
 
@@ -50,7 +61,7 @@ function initDockHeights(initialScale = 0) {
     const u = i / (DOCK_BINS - 1);
     const cap = dockMaxCapAt(u);
     const wave = 0.72 + 0.28 * Math.sin(u * Math.PI * 5.2 + 0.6);
-    const val = Math.min(cap, cap * initialScale * wave);
+    const val = Math.max(0, Math.min(cap, cap * initialScale * wave));
     targetDockHeights[i] = val;
     displayDockHeights[i] = val;
   }
@@ -64,7 +75,7 @@ function initDockHeights(initialScale = 0) {
 function sampleDockSnow(u) {
   const clamped = Math.max(0, Math.min(1, u));
   const f = clamped * (DOCK_BINS - 1);
-  const i0 = Math.floor(f);
+  const i0 = Math.max(0, Math.min(DOCK_BINS - 1, Math.floor(f)));
   const i1 = Math.min(DOCK_BINS - 1, i0 + 1);
   const frac = f - i0;
   return displayDockHeights[i0] * (1 - frac) + displayDockHeights[i1] * frac;
@@ -113,42 +124,106 @@ function relaxDockAvalanche() {
 
 function stepDisplayDockHeights(dt) {
   if (dt <= 0) return;
-  const alpha = 1 - Math.exp(-dt * 2.6);
+  const factor = 1 - Math.exp(-dt * 2.6);
   for (let i = 1; i < DOCK_BINS - 1; i++) {
     const diff = targetDockHeights[i] - displayDockHeights[i];
     if (Math.abs(diff) < 0.002) {
       displayDockHeights[i] = targetDockHeights[i];
     } else {
-      displayDockHeights[i] += diff * alpha;
+      displayDockHeights[i] += diff * factor;
     }
   }
   displayDockHeights[0] = 0;
   displayDockHeights[DOCK_BINS - 1] = 0;
 }
 
-function getDockSnowSpan(canvasRect = null) {
+function getMainContentBounds() {
+  const vw = Math.max(320, Math.round(window.innerWidth || 390));
+  const isDesktop = vw >= 1024;
+  const target = isDesktop
+    ? (document.getElementById('mainContent') || document.querySelector('.app-shell'))
+    : (document.querySelector('.app-shell') || document.getElementById('mainContent'));
+  if (target) {
+    const r = target.getBoundingClientRect();
+    if (r.width >= 200) {
+      const left = Math.max(0, Math.round(r.left));
+      const maxWidth = Math.max(200, vw - left);
+      return {
+        left,
+        width: Math.min(maxWidth, Math.max(240, Math.round(r.width)))
+      };
+    }
+  }
+  const width = Math.min(vw, 480);
+  return {
+    left: Math.max(0, Math.round((vw - width) * 0.5)),
+    width
+  };
+}
+
+function isDockVisible() {
   const dock = document.getElementById('bottomDock');
-  if (!dock) return null;
+  if (!dock) return false;
   const r = dock.getBoundingClientRect();
-  if (r.width <= DOCK_CORNER_INSET * 2 + 20 || r.height <= 0) return null;
+  return r.width > DOCK_CORNER_INSET * 2 + 20 && r.height > 0;
+}
+
+function syncDesktopBottomHostBounds() {
+  const host = document.getElementById(DESKTOP_BOTTOM_HOST_ID);
+  if (!host) return null;
+  const dockShown = isDockVisible();
+  if (dockShown || (window.innerWidth || 0) < 1024) {
+    if (host.style.display !== 'none') host.style.display = 'none';
+    return null;
+  }
+  if (host.style.display !== 'block') host.style.display = 'block';
+  const bounds = getMainContentBounds();
+  if (lastDesktopLeftPx !== bounds.left || lastDesktopWidthPx !== bounds.width) {
+    lastDesktopLeftPx = bounds.left;
+    lastDesktopWidthPx = bounds.width;
+    host.style.left = `${bounds.left}px`;
+    host.style.width = `${bounds.width}px`;
+  }
+  return bounds;
+}
+
+function getActiveSnowSpan(canvasRect = null, canvasHeight = 844) {
   const offX = canvasRect ? canvasRect.left : 0;
   const offY = canvasRect ? canvasRect.top : 0;
-  const left = (r.left - offX) + DOCK_CORNER_INSET;
-  const right = (r.right - offX) - DOCK_CORNER_INSET;
-  const top = (r.top - offY) + 1.0; // flush on upper dock rim in snow-canvas coords
-  lastDockSpan = { left, right, top, width: right - left };
-  return lastDockSpan;
+
+  const dock = document.getElementById('bottomDock');
+  if (dock) {
+    const r = dock.getBoundingClientRect();
+    if (r.width > DOCK_CORNER_INSET * 2 + 20 && r.height > 0) {
+      const left = (r.left - offX) + DOCK_CORNER_INSET;
+      const right = (r.right - offX) - DOCK_CORNER_INSET;
+      const top = (r.top - offY) + 1.0; // 1:1 with Android: localTop + 1.0.dp
+      lastActiveSpan = { left, right, top, width: right - left, mode: 'dock' };
+      return lastActiveSpan;
+    }
+  }
+
+  // Desktop (>= 1024px, #bottomDock hidden): align cleanly to #mainContent bottom edge
+  const bounds = syncDesktopBottomHostBounds();
+  if (bounds && bounds.width > DOCK_CORNER_INSET * 2 + 20) {
+    const left = (bounds.left - offX) + DOCK_CORNER_INSET;
+    const right = (bounds.left + bounds.width - offX) - DOCK_CORNER_INSET;
+    const top = Math.max(40, canvasHeight - 2.0);
+    lastActiveSpan = { left, right, top, width: right - left, mode: 'desktop' };
+    return lastActiveSpan;
+  }
+
+  return null;
 }
 
 function createFlakePool(width, height) {
-  const count = width <= 520 ? 44 : 54;
+  // 1:1 with Android SNOWFLAKE_COUNT = 44 on mobile, scaled proportionally on wider screens
+  const count = width <= 520 ? 44 : Math.min(72, Math.max(44, Math.round((width / 390) * 32)));
   const arr = [];
+  const l0End = Math.round(count * (16 / 44));
+  const l1End = Math.round(count * (33 / 44));
   for (let i = 0; i < count; i++) {
-    const layer = i < Math.floor(count * 0.36)
-      ? 0
-      : i < Math.floor(count * 0.74)
-        ? 1
-        : 2;
+    const layer = i < l0End ? 0 : i < l1End ? 1 : 2;
     const speedPx = layer === 0
       ? 24 + Math.random() * 14
       : layer === 1
@@ -159,11 +234,21 @@ function createFlakePool(width, height) {
       : layer === 1
         ? 2.1 + Math.random() * 1.0
         : 2.9 + Math.random() * 1.2;
-    const amp = layer === 0 ? 6 + Math.random() * 6 : layer === 1 ? 10 + Math.random() * 8 : 14 + Math.random() * 9;
-    const alpha = layer === 0 ? 0.28 + Math.random() * 0.16 : layer === 1 ? 0.44 + Math.random() * 0.18 : 0.58 + Math.random() * 0.18;
+    const amp = layer === 0
+      ? 6 + Math.random() * 6
+      : layer === 1
+        ? 10 + Math.random() * 8
+        : 14 + Math.random() * 9;
+    const alpha = layer === 0
+      ? 0.28 + Math.random() * 0.16
+      : layer === 1
+        ? 0.44 + Math.random() * 0.18
+        : 0.58 + Math.random() * 0.18;
+    // Stratified vertical distribution guarantees smooth steady flake arrival from t=0 onward
+    const y = ((i + Math.random()) / count) * height;
     arr.push({
       baseXNorm: Math.random(),
-      y: Math.random() * height,
+      y,
       layer,
       speedPx,
       radius,
@@ -188,39 +273,10 @@ function sizeCanvasToViewport(canvas) {
   return { w, h, dpr, rect };
 }
 
-function drawDockSnowCanvas(dark) {
-  const dockCanvas = document.getElementById(DOCK_SNOW_CANVAS_ID);
-  if (!dockCanvas) return;
-  const rect = dockCanvas.getBoundingClientRect();
-  const cssW = Math.round(rect.width);
-  const cssH = Math.round(rect.height || 20);
-  if (cssW <= DOCK_CORNER_INSET * 2 + 20 || cssH <= 0) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const targetW = Math.round(cssW * dpr);
-  const targetH = Math.round(cssH * dpr);
-  if (dockCanvas.width !== targetW || dockCanvas.height !== targetH) {
-    dockCanvas.width = targetW;
-    dockCanvas.height = targetH;
-  }
-  const dCtx = dockCanvas.getContext('2d');
-  if (!dCtx) return;
-  dCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  dCtx.clearRect(0, 0, cssW, cssH);
-
-  // Local dock-top coordinates: canvas bottom sits 3px inside dock top edge, so baseY = cssH - 3
-  const localSpan = {
-    left: DOCK_CORNER_INSET,
-    right: cssW - DOCK_CORNER_INSET,
-    top: cssH - 3,
-    width: cssW - DOCK_CORNER_INSET * 2
-  };
-  drawDockSnowBlanket(dCtx, localSpan, dark);
-}
-
-function traceDockSnowCurve(ctx, span, offsetY, lipScale = 1) {
+function traceDockSnowCurve(ctx, span, offsetY, smoothT) {
   const stepX = span.width / (DOCK_BINS - 1);
   const yAt = (idx) => span.top - Math.max(0, displayDockHeights[idx] + offsetY);
-  const lipY = span.top + 1.2 * lipScale;
+  const lipY = span.top + 1.2 * smoothT;
   ctx.beginPath();
   ctx.moveTo(span.left, lipY);
   for (let i = 0; i < DOCK_BINS - 1; i++) {
@@ -234,81 +290,299 @@ function traceDockSnowCurve(ctx, span, offsetY, lipScale = 1) {
 }
 
 function drawDockSnowBlanket(ctx, span, dark) {
-  let maxH = 0;
+  let peakDp = 0;
   for (let i = 0; i < DOCK_BINS; i++) {
-    if (displayDockHeights[i] > maxH) maxH = displayDockHeights[i];
+    if (displayDockHeights[i] > peakDp) peakDp = displayDockHeights[i];
   }
-  if (maxH < 0.04) return;
+  if (peakDp < 0.04) return;
 
-  // Smooth vertical lip growth (0 -> 1) while keeping snow fill 100% opaque (alpha = 1)
-  const rawT = Math.max(0, Math.min(1, (maxH - 0.04) / 1.45));
-  const lipScale = rawT * rawT * (3 - 2 * rawT);
+  // 1:1 with Android WinterSnowfallOverlay smoothstep lip growth, 100% opaque main snow fill
+  const rawT = Math.max(0, Math.min(1, (peakDp - 0.04) / 1.45));
+  const smoothT = rawT * rawT * (3 - 2 * rawT);
+  const lipY = span.top + 1.2 * smoothT;
 
   ctx.save();
   ctx.globalAlpha = 1;
 
-  // 1) Crisp icy shadow bevel right behind the crest for depth
-  traceDockSnowCurve(ctx, span, 0.75 * lipScale, lipScale);
-  ctx.lineTo(span.right, span.top + 1.6 * lipScale);
-  ctx.lineTo(span.left, span.top + 1.6 * lipScale);
-  ctx.closePath();
-  ctx.fillStyle = dark ? '#8AAAD0' : '#88ACD2';
-  ctx.fill();
-
-  // 2) Main smooth organic snow cushion hugging dock upper rim (100% opaque solid gradient)
-  traceDockSnowCurve(ctx, span, 0, lipScale);
-  ctx.lineTo(span.right, span.top + 1.5 * lipScale);
+  // 1) Shadow rim behind crest (Android: 0xFFAAC8EA@0.30 dark, 0xFF88ACD2@0.36 light)
+  traceDockSnowCurve(ctx, span, 0.75 * smoothT, smoothT);
   ctx.quadraticCurveTo(
     span.left + span.width * 0.5,
-    span.top + 2.4 * lipScale,
+    span.top + 2.3 * smoothT,
     span.left,
-    span.top + 1.5 * lipScale
+    lipY
   );
   ctx.closePath();
-  const grad = ctx.createLinearGradient(0, span.top - maxH - 1, 0, span.top + 2.5);
+  ctx.fillStyle = dark
+    ? `rgba(170, 200, 234, ${(0.30 * smoothT).toFixed(3)})`
+    : `rgba(136, 172, 210, ${(0.36 * smoothT).toFixed(3)})`;
+  ctx.fill();
+
+  // 2) Main smooth organic snow cushion (100% opaque theme colors matching Android stops 0.0 / 0.60 / 1.0)
+  traceDockSnowCurve(ctx, span, 0, smoothT);
+  ctx.quadraticCurveTo(
+    span.left + span.width * 0.5,
+    span.top + 2.3 * smoothT,
+    span.left,
+    lipY
+  );
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, span.top - (peakDp + 1), 0, span.top + 2.5);
   if (dark) {
-    grad.addColorStop(0, '#FCFEFF');
-    grad.addColorStop(0.58, '#E8F2FE');
-    grad.addColorStop(1, '#C4D8F0');
+    grad.addColorStop(0.0, '#FCFEFF');
+    grad.addColorStop(0.60, '#E8F2FE');
+    grad.addColorStop(1.0, '#C4D8F0');
   } else {
-    grad.addColorStop(0, '#FFFFFF');
-    grad.addColorStop(0.62, '#EEF6FF');
-    grad.addColorStop(1, '#CADFF4');
+    grad.addColorStop(0.0, '#FFFFFF');
+    grad.addColorStop(0.60, '#EEF6FF');
+    grad.addColorStop(1.0, '#CADFF4');
   }
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // 3) Clean upper edge frost highlight contour
-  traceDockSnowCurve(ctx, span, 0, lipScale);
-  ctx.strokeStyle = dark ? '#FFFFFF' : '#9ABCE0';
-  ctx.lineWidth = 1.0;
+  // 3) Upper edge frost highlight contour (Android: 0.95.dp round stroke)
+  traceDockSnowCurve(ctx, span, 0, smoothT);
+  ctx.strokeStyle = dark
+    ? `rgba(255, 255, 255, ${(0.72 * smoothT).toFixed(3)})`
+    : `rgba(154, 188, 224, ${(0.65 * smoothT).toFixed(3)})`;
+  ctx.lineWidth = 0.95;
   ctx.lineCap = 'round';
   ctx.stroke();
 
-  // 4) Subtle twinkling ice glints along the snow peak
-  if (maxH > 2.4) {
-    for (let g = 0; g < 5; g++) {
-      const idx = Math.floor(((g + 0.6) / 5.2) * (DOCK_BINS - 2)) + 1;
-      const gh = displayDockHeights[idx];
-      if (gh < 2.0) continue;
-      const gx = span.left + (idx / (DOCK_BINS - 1)) * span.width;
-      const gy = span.top - gh + 1.8;
-      const pulse = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(elapsedSec * 2.6 + g * 1.9));
-      ctx.fillStyle = dark ? `rgba(255,255,255,${pulse.toFixed(2)})` : `rgba(180,214,248,${pulse.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.arc(gx, gy, 1.05, 0, Math.PI * 2);
-      ctx.fill();
+  ctx.restore();
+}
+
+function renderSnowCanvasElement(canvasEl, dark, baseOffsetFromBottomPx) {
+  if (!canvasEl) return;
+  const rect = canvasEl.getBoundingClientRect();
+  const cssW = Math.round(rect.width);
+  const cssH = Math.round(rect.height || SNOW_CANVAS_HEIGHT_PX);
+  if (cssW <= DOCK_CORNER_INSET * 2 + 20 || cssH <= 0) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+    canvasEl.width = targetW;
+    canvasEl.height = targetH;
+  }
+  const dCtx = canvasEl.getContext('2d');
+  if (!dCtx) return;
+  dCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  dCtx.clearRect(0, 0, cssW, cssH);
+
+  const localSpan = {
+    left: DOCK_CORNER_INSET,
+    right: cssW - DOCK_CORNER_INSET,
+    top: cssH - baseOffsetFromBottomPx,
+    width: cssW - DOCK_CORNER_INSET * 2
+  };
+  drawDockSnowBlanket(dCtx, localSpan, dark);
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+// 1:1 port of Android WinterDockMiniOrnamentsOverlay (WinterThemeEffects.kt lines 597-705)
+function drawMiniOrnamentsCanvas(canvasEl, dark) {
+  if (!canvasEl) return;
+  const rect = canvasEl.getBoundingClientRect();
+  const w = Math.round(rect.width);
+  const h = Math.round(rect.height || ORNAMENTS_HEIGHT_PX);
+  if (w <= 40 || h <= 0) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+    canvasEl.width = targetW;
+    canvasEl.height = targetH;
+  }
+  const ctx = canvasEl.getContext('2d');
+  if (!ctx) return;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const pineColor = dark ? '#4CA86B' : '#2B6F4B';
+  const trunkColor = dark ? '#7B5335' : '#5D3A22';
+  const deerColor = dark ? '#D2A97E' : '#835834';
+  const giftRed = '#D64545';
+  const ribbonGold = '#F3C55E';
+  const snowWhite = '#F6FAFF';
+
+  const sy = h / 22;
+  const base = h - 1.5 * sy;
+
+  // 1) Left (~11%): Snow-dusted mini pine tree with star & micro lights
+  const tx = w * 0.11;
+  drawRoundedRectPath(ctx, tx - 1.4 * sy, base - 3 * sy, 2.8 * sy, 3.2 * sy, 1 * sy);
+  ctx.fillStyle = trunkColor;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(tx, base - 16.5 * sy);
+  ctx.lineTo(tx - 4.8 * sy, base - 9.2 * sy);
+  ctx.lineTo(tx - 2.6 * sy, base - 9.2 * sy);
+  ctx.lineTo(tx - 7.0 * sy, base - 2.6 * sy);
+  ctx.lineTo(tx + 7.0 * sy, base - 2.6 * sy);
+  ctx.lineTo(tx + 2.6 * sy, base - 9.2 * sy);
+  ctx.lineTo(tx + 4.8 * sy, base - 9.2 * sy);
+  ctx.closePath();
+  ctx.fillStyle = pineColor;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(tx, base - 16.2 * sy);
+  ctx.lineTo(tx - 2.9 * sy, base - 12.1 * sy);
+  ctx.quadraticCurveTo(tx, base - 13.0 * sy, tx + 2.9 * sy, base - 12.1 * sy);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(246, 250, 255, 0.92)';
+  ctx.fill();
+
+  ctx.fillStyle = ribbonGold;
+  ctx.beginPath();
+  ctx.arc(tx, base - 17.5 * sy, 1.7 * sy, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#E5484D';
+  ctx.beginPath();
+  ctx.arc(tx - 1.8 * sy, base - 7.2 * sy, 1.0 * sy, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = ribbonGold;
+  ctx.beginPath();
+  ctx.arc(tx + 2.1 * sy, base - 5.4 * sy, 1.0 * sy, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2) Mid-left (~34%): Playful miniature Santa cap + tiny snowball
+  const hx = w * 0.34;
+  ctx.save();
+  ctx.translate(hx, base - 3 * sy);
+  ctx.rotate((-12 * Math.PI) / 180);
+  ctx.translate(-hx, -(base - 3 * sy));
+
+  ctx.beginPath();
+  ctx.moveTo(hx - 5.2 * sy, base - 2.8 * sy);
+  ctx.bezierCurveTo(
+    hx - 3.6 * sy, base - 8.8 * sy,
+    hx + 1.0 * sy, base - 10.8 * sy,
+    hx + 6.0 * sy, base - 8.4 * sy
+  );
+  ctx.bezierCurveTo(
+    hx + 4.2 * sy, base - 6.6 * sy,
+    hx + 3.4 * sy, base - 4.6 * sy,
+    hx + 4.2 * sy, base - 2.8 * sy
+  );
+  ctx.closePath();
+  ctx.fillStyle = '#D9383A';
+  ctx.fill();
+
+  drawRoundedRectPath(ctx, hx - 6.0 * sy, base - 3.6 * sy, 11.2 * sy, 3.0 * sy, 1.5 * sy);
+  ctx.fillStyle = snowWhite;
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(hx + 6.5 * sy, base - 8.0 * sy, 1.65 * sy, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = snowWhite;
+  ctx.beginPath();
+  ctx.arc(hx + 9.2 * sy, base - 2.0 * sy, 2.0 * sy, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3) Mid-right (~74%): Cute mini reindeer with delicate antlers & tiny red Rudolph nose
+  const dx = w * 0.74;
+  ctx.beginPath();
+  ctx.moveTo(dx - 5.2 * sy, base);
+  ctx.lineTo(dx - 4.6 * sy, base - 5.4 * sy);
+  ctx.lineTo(dx + 1.8 * sy, base - 5.8 * sy);
+  ctx.lineTo(dx + 3.4 * sy, base - 11.4 * sy);
+  ctx.lineTo(dx + 6.8 * sy, base - 11.8 * sy);
+  ctx.lineTo(dx + 5.8 * sy, base - 9.6 * sy);
+  ctx.lineTo(dx + 3.8 * sy, base - 9.0 * sy);
+  ctx.lineTo(dx + 3.6 * sy, base - 4.5 * sy);
+  ctx.lineTo(dx + 4.0 * sy, base);
+  ctx.lineTo(dx + 2.4 * sy, base);
+  ctx.lineTo(dx + 1.8 * sy, base - 3.4 * sy);
+  ctx.lineTo(dx - 2.6 * sy, base - 3.4 * sy);
+  ctx.lineTo(dx - 3.4 * sy, base);
+  ctx.closePath();
+  ctx.fillStyle = deerColor;
+  ctx.fill();
+
+  ctx.strokeStyle = deerColor;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 1.1 * sy;
+  ctx.beginPath();
+  ctx.moveTo(dx + 3.6 * sy, base - 11.4 * sy);
+  ctx.lineTo(dx + 1.4 * sy, base - 15.6 * sy);
+  ctx.stroke();
+
+  ctx.lineWidth = 1.0 * sy;
+  ctx.beginPath();
+  ctx.moveTo(dx + 2.5 * sy, base - 13.5 * sy);
+  ctx.lineTo(dx + 4.2 * sy, base - 15.0 * sy);
+  ctx.stroke();
+
+  ctx.fillStyle = '#E53935';
+  ctx.beginPath();
+  ctx.arc(dx + 7.1 * sy, base - 11.1 * sy, 1.15 * sy, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4) Right (~88%): Wrapped mini gift box with ribbon & double-loop bow
+  const gx = w * 0.88;
+  const gw = 11.2 * sy;
+  const gh = 9.6 * sy;
+  drawRoundedRectPath(ctx, gx - gw * 0.5, base - gh, gw, gh, 2.0 * sy);
+  ctx.fillStyle = giftRed;
+  ctx.fill();
+
+  ctx.fillStyle = ribbonGold;
+  ctx.fillRect(gx - 0.9 * sy, base - gh, 1.8 * sy, gh);
+  ctx.fillRect(gx - gw * 0.5, base - gh * 0.56, gw, 1.7 * sy);
+
+  ctx.strokeStyle = ribbonGold;
+  ctx.lineWidth = 1.1 * sy;
+  ctx.beginPath();
+  ctx.arc(gx - 1.8 * sy, base - gh - 1.2 * sy, 1.6 * sy, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(gx + 1.8 * sy, base - gh - 1.2 * sy, 1.6 * sy, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function drawActiveBottomSnowAndOrnaments(dark) {
+  if (isDockVisible()) {
+    const host = document.getElementById(DESKTOP_BOTTOM_HOST_ID);
+    if (host && host.style.display !== 'none') host.style.display = 'none';
+    drawMiniOrnamentsCanvas(document.getElementById(DOCK_ORNAMENTS_CANVAS_ID), dark);
+    renderSnowCanvasElement(document.getElementById(DOCK_SNOW_CANVAS_ID), dark, 3);
+  } else {
+    const bounds = syncDesktopBottomHostBounds();
+    if (bounds) {
+      drawMiniOrnamentsCanvas(document.getElementById(DESKTOP_ORNAMENTS_CANVAS_ID), dark);
+      renderSnowCanvasElement(document.getElementById(DESKTOP_SNOW_CANVAS_ID), dark, 2.5);
     }
   }
-
-  ctx.restore();
 }
 
 function updateAndDrawShedClumps(ctx, dt, h, dark) {
   if (shedClumps.length === 0) return;
   const next = [];
   const baseRgb = dark ? '242,248,255' : '195,218,242';
-  const coreRgb = dark ? '255,255,255' : '255,255,255';
   for (let i = 0; i < shedClumps.length; i++) {
     const c = shedClumps[i];
     if (dt > 0) {
@@ -324,7 +598,7 @@ function updateAndDrawShedClumps(ctx, dt, h, dark) {
     ctx.beginPath();
     ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = `rgba(${coreRgb},${(a * 0.7).toFixed(3)})`;
+    ctx.fillStyle = `rgba(255,255,255,${Math.min(0.9, a * 0.7).toFixed(3)})`;
     ctx.beginPath();
     ctx.arc(c.x - c.r * 0.22, c.y - c.r * 0.22, c.r * 0.48, 0, Math.PI * 2);
     ctx.fill();
@@ -343,9 +617,9 @@ function drawSnowFrame(dt, animate) {
     flakes = createFlakePool(w, h);
   }
   if (!snowInitialized) {
-    initDockHeights(animate ? 0.24 : 0.65);
+    initDockHeights(animate ? 0 : 0.65);
   }
-  const span = getDockSnowSpan(rect);
+  const span = getActiveSnowSpan(rect, h);
 
   if (animate && dt > 0) {
     stepDisplayDockHeights(dt);
@@ -369,9 +643,9 @@ function drawSnowFrame(dt, animate) {
     const sway = Math.sin(elapsedSec * f.freq + f.phase) * f.amp;
     const px = ((f.baseXNorm * w + sway) % w + w) % w;
 
-    // Collide & accumulate on top of the Floating Dock
-    if (animate && span && px >= span.left && px <= span.right) {
-      const u = (px - span.left) / span.width;
+    // Collide & accumulate on top of active surface (mobile dock or desktop #mainContent bottom)
+    if (animate && dt > 0 && span && px >= span.left && px <= span.right) {
+      const u = Math.max(0, Math.min(1, (px - span.left) / span.width));
       const surfaceY = span.top - sampleDockSnow(u);
       if (prevY <= span.top + 8 && f.y + f.radius >= surfaceY) {
         depositOnDock(u, f.radius);
@@ -381,7 +655,7 @@ function drawSnowFrame(dt, animate) {
       }
     }
 
-    if (animate && f.y - f.radius > h + 10) {
+    if (animate && dt > 0 && f.y - f.radius > h + 10) {
       f.y = -f.radius - (4 + Math.random() * 24);
       f.baseXNorm = Math.random();
       continue;
@@ -406,38 +680,12 @@ function drawSnowFrame(dt, animate) {
   }
 
   drawTopGarlandCanvas(dark, animate);
-  drawDockSnowCanvas(dark);
+  drawActiveBottomSnowAndOrnaments(dark);
   updateAndDrawShedClumps(ctx, animate ? dt : 0, h, dark);
 }
 
-const TOP_GARLAND_HEIGHT_PX = 20;
-let lastGarlandLeftPx = -1;
-let lastGarlandWidthPx = -1;
-
-function getAppShellGarlandBounds() {
-  const vw = Math.max(320, Math.round(window.innerWidth || 390));
-  const isDesktop = vw >= 1024;
-  const target = isDesktop
-    ? (document.getElementById('mainContent') || document.querySelector('.app-shell'))
-    : (document.querySelector('.app-shell') || document.getElementById('mainContent'));
-  if (target) {
-    const r = target.getBoundingClientRect();
-    if (r.width >= 200) {
-      return {
-        left: Math.max(0, Math.round(r.left)),
-        width: Math.max(240, Math.round(r.width))
-      };
-    }
-  }
-  const width = Math.min(vw, 480);
-  return {
-    left: Math.max(0, Math.round((vw - width) * 0.5)),
-    width
-  };
-}
-
 function syncTopGarlandBounds(canvas) {
-  const bounds = getAppShellGarlandBounds();
+  const bounds = getMainContentBounds();
   if (lastGarlandLeftPx !== bounds.left || lastGarlandWidthPx !== bounds.width) {
     lastGarlandLeftPx = bounds.left;
     lastGarlandWidthPx = bounds.width;
@@ -448,6 +696,7 @@ function syncTopGarlandBounds(canvas) {
   return bounds;
 }
 
+// 1:1 port of Android WinterTopGarlandOverlay (WinterThemeEffects.kt lines 711-788)
 function drawTopGarlandCanvas(dark, animate = true) {
   const canvas = document.getElementById(TOP_GARLAND_ID);
   if (!canvas || !winterEnabled) return;
@@ -466,9 +715,8 @@ function drawTopGarlandCanvas(dark, animate = true) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  // 1:1 with Android WinterTopGarlandOverlay: proportional arches & fixed ~38px bulb spacing
-  const segs = Math.max(5, Math.round(w / 78));
   const bulbCount = Math.max(11, Math.round(w / 38));
+  const segs = Math.max(5, Math.round(w / 78));
   const sag = 6.2;
   const topY = 2.5;
   const segW = w / segs;
@@ -481,28 +729,25 @@ function drawTopGarlandCanvas(dark, animate = true) {
     const x1 = (s + 1) * segW;
     ctx.quadraticCurveTo((x0 + x1) * 0.5, topY + sag, x1, topY);
   }
-  ctx.strokeStyle = dark ? 'rgba(159, 181, 207, 0.28)' : 'rgba(86, 107, 130, 0.24)';
+  ctx.strokeStyle = dark ? 'rgba(159, 181, 207, 0.28)' : 'rgba(86, 107, 130, 0.22)';
   ctx.lineWidth = 1;
   ctx.lineCap = 'round';
   ctx.stroke();
 
-  // Palette matching Android reference (Image 1) in both dark & light themes
+  // Exact Android colors: goldBulb #F3C55E, iceBulb (#DDF0FF dark / #83B8E8 light), redBulb #E05252
   const palette = dark
     ? [
-      [243, 197, 94],  // warm gold (#F3C55E)
-      [221, 240, 255], // ice white-blue (#DDF0FF)
-      [224, 82, 82]    // soft red (#E05252)
+      [243, 197, 94],
+      [221, 240, 255],
+      [224, 82, 82]
     ]
     : [
-      [234, 178, 56],  // crisp warm gold on light canvas
-      [115, 172, 224], // crisp ice blue on light canvas
-      [224, 82, 82]    // soft red (#E05252)
+      [243, 197, 94],
+      [131, 184, 232],
+      [224, 82, 82]
     ];
 
-  const haloRadius = 6.2;
-  const coreRadius = 2.15;
   const t = elapsedSec;
-
   for (let i = 0; i < bulbCount; i++) {
     const u = (i + 0.5) / bulbCount;
     const bx = u * w;
@@ -512,74 +757,18 @@ function drawTopGarlandCanvas(dark, animate = true) {
     const pulse = animate ? (0.55 + 0.45 * Math.sin(t * 2.1 + i * 0.95)) : 0.82;
     const [r, g, b] = palette[i % 3];
 
-    // 1) Soft circular radial halo (always 1:1 round at any viewport width)
-    const haloAlphaInner = dark ? (0.20 + 0.16 * pulse) : (0.17 + 0.13 * pulse);
-    const haloAlphaMid = dark ? (0.09 + 0.08 * pulse) : (0.07 + 0.06 * pulse);
-    const haloGrad = ctx.createRadialGradient(bx, by, coreRadius * 0.5, bx, by, haloRadius);
-    haloGrad.addColorStop(0, `rgba(${r},${g},${b},${haloAlphaInner.toFixed(3)})`);
-    haloGrad.addColorStop(0.55, `rgba(${r},${g},${b},${haloAlphaMid.toFixed(3)})`);
-    haloGrad.addColorStop(1, `rgba(${r},${g},${b},0)`);
-    ctx.fillStyle = haloGrad;
+    // Outer glow halo (Android: radius 4.8.dp, alpha 0.14 + 0.14 * pulse)
+    ctx.fillStyle = `rgba(${r},${g},${b},${(0.14 + 0.14 * pulse).toFixed(3)})`;
     ctx.beginPath();
-    ctx.arc(bx, by, haloRadius, 0, Math.PI * 2);
+    ctx.arc(bx, by, 4.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2) Crisp small round bulb core
-    const coreAlpha = dark ? (0.62 + 0.34 * pulse) : (0.76 + 0.22 * pulse);
-    ctx.fillStyle = `rgba(${r},${g},${b},${coreAlpha.toFixed(3)})`;
+    // Inner bulb core (Android: radius 2.0.dp, alpha 0.58 + 0.36 * pulse)
+    ctx.fillStyle = `rgba(${r},${g},${b},${(0.58 + 0.36 * pulse).toFixed(3)})`;
     ctx.beginPath();
-    ctx.arc(bx, by, coreRadius, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 3) Tiny specular highlight dot inside core for jewel-like finish
-    ctx.fillStyle = `rgba(255,255,255,${(dark ? 0.36 * pulse : 0.42 * pulse).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(bx - 0.45, by - 0.45, 0.85, 0, Math.PI * 2);
+    ctx.arc(bx, by, 2.0, 0, Math.PI * 2);
     ctx.fill();
   }
-}
-
-function buildDockMiniOrnamentsSvg() {
-  // 4 warm, softly rounded miniature holiday ornaments resting gently on the dock top edge
-  return `
-    <svg class="winter-dock-ornaments-svg" viewBox="0 0 380 22" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
-      <!-- 1. Left (11%): Snow-dusted mini pine tree with tiny star & micro ornaments -->
-      <g class="winter-orn-item" transform="translate(34, 1)">
-        <rect class="winter-orn-trunk" x="8.6" y="16.8" width="2.8" height="3.2" rx="1"/>
-        <path class="winter-orn-pine" d="M10,3.2 C8.5,6.8 6.2,9.2 4.6,10.6 C4.1,11.1 4.5,11.8 5.2,11.8 L7.0,11.8 C5.4,13.6 3.6,15.2 2.4,16.4 C1.9,16.9 2.3,17.6 3.0,17.6 L17.0,17.6 C17.7,17.6 18.1,16.9 17.6,16.4 C16.4,15.2 14.6,13.6 13.0,11.8 L14.8,11.8 C15.5,11.8 15.9,11.1 15.4,10.6 C13.8,9.2 11.5,6.8 10,3.2 Z"/>
-        <path class="winter-orn-snowtip" d="M10,3.5 C9.2,5.4 8.0,6.8 6.8,7.9 Q10,6.8 13.2,7.9 C12.0,6.8 10.8,5.4 10,3.5 Z"/>
-        <circle class="winter-orn-star" cx="10" cy="2.2" r="1.75"/>
-        <circle class="winter-orn-red" cx="8.2" cy="12.8" r="1.05"/>
-        <circle class="winter-orn-gold" cx="12.2" cy="14.5" r="1.05"/>
-      </g>
-
-      <!-- 2. Mid-left (34%): Playful miniature Santa cap & soft mini snowball -->
-      <g class="winter-orn-item" transform="translate(124, 7)">
-        <g transform="rotate(-12 8 10)">
-          <path d="M2.2,10.2 C3.8,4.0 8.5,1.8 13.8,4.2 C11.8,6.2 11.0,8.2 11.8,10.2 Z" fill="#D9383A"/>
-          <rect x="1.2" y="9.4" width="11.4" height="3.1" rx="1.55" fill="#F8FAFD" stroke="#D5DFEC" stroke-width="0.45"/>
-          <circle cx="14.3" cy="4.6" r="1.7" fill="#FFFFFF" stroke="#DCE5F0" stroke-width="0.4"/>
-        </g>
-        <circle cx="17.8" cy="11.2" r="2.1" fill="#F2F7FE" stroke="#D2E0F0" stroke-width="0.45"/>
-      </g>
-
-      <!-- 3. Mid-right (74%): Cute mini reindeer with delicate antlers & tiny red Rudolph nose -->
-      <g class="winter-orn-item" transform="translate(274, 2)">
-        <path class="winter-orn-deer" d="M3.4,18.2 C3.4,15.6 3.7,13.6 4.4,12.4 C5.2,11.6 9.8,11.4 11.2,11.2 C11.8,9.4 12.4,7.4 13.2,6.4 C14.0,5.6 15.8,5.6 16.5,6.5 C16.9,7.1 16.4,8.0 15.4,8.3 L13.8,8.7 C13.5,10.2 13.3,11.8 13.4,13.5 L13.8,18.2 C13.8,18.8 12.4,18.8 12.2,18.2 L11.5,14.6 L6.4,14.6 L5.6,18.2 C5.4,18.8 3.4,18.8 3.4,18.2 Z"/>
-        <path class="winter-orn-antler" d="M13.2,6.4 C12.4,4.8 11.6,3.4 10.8,2.2 M12.2,4.4 L13.8,3.0 M13.7,6.2 C14.2,4.6 14.9,3.5 15.6,2.6" fill="none" stroke-width="1.15" stroke-linecap="round"/>
-        <circle cx="16.6" cy="6.8" r="1.15" fill="#E53935"/>
-      </g>
-
-      <!-- 4. Right (88%): Soft rounded gift box with golden ribbon & bow -->
-      <g class="winter-orn-item" transform="translate(328, 7)">
-        <rect class="winter-orn-gift" x="0.8" y="3.2" width="11.4" height="9.8" rx="2.1"/>
-        <rect class="winter-orn-ribbon" x="5.6" y="3.2" width="1.8" height="9.8"/>
-        <rect class="winter-orn-ribbon" x="0.8" y="7.2" width="11.4" height="1.7"/>
-        <ellipse class="winter-orn-bow" cx="4.6" cy="2.1" rx="2.0" ry="1.35" fill="none" stroke-width="1.15"/>
-        <ellipse class="winter-orn-bow" cx="8.4" cy="2.1" rx="2.0" ry="1.35" fill="none" stroke-width="1.15"/>
-      </g>
-    </svg>
-  `;
 }
 
 function ensureOverlayNodes() {
@@ -601,13 +790,12 @@ function ensureOverlayNodes() {
     document.body.appendChild(canvas);
   }
   const dock = document.getElementById('bottomDock');
-  if (dock && !document.getElementById(DOCK_ORNAMENTS_ID)) {
-    const orn = document.createElement('div');
-    orn.id = DOCK_ORNAMENTS_ID;
-    orn.className = 'winter-dock-ornaments';
-    orn.setAttribute('aria-hidden', 'true');
-    orn.innerHTML = buildDockMiniOrnamentsSvg();
-    dock.appendChild(orn);
+  if (dock && !document.getElementById(DOCK_ORNAMENTS_CANVAS_ID)) {
+    const ornCanvas = document.createElement('canvas');
+    ornCanvas.id = DOCK_ORNAMENTS_CANVAS_ID;
+    ornCanvas.className = 'winter-dock-ornaments';
+    ornCanvas.setAttribute('aria-hidden', 'true');
+    dock.appendChild(ornCanvas);
   }
   if (dock && !document.getElementById(DOCK_SNOW_CANVAS_ID)) {
     const dockSnow = document.createElement('canvas');
@@ -616,19 +804,48 @@ function ensureOverlayNodes() {
     dockSnow.setAttribute('aria-hidden', 'true');
     dock.appendChild(dockSnow);
   }
+  if (!document.getElementById(DESKTOP_BOTTOM_HOST_ID)) {
+    const host = document.createElement('div');
+    host.id = DESKTOP_BOTTOM_HOST_ID;
+    host.className = 'winter-desktop-bottom-host';
+    host.setAttribute('aria-hidden', 'true');
+
+    const desktopOrn = document.createElement('canvas');
+    desktopOrn.id = DESKTOP_ORNAMENTS_CANVAS_ID;
+    desktopOrn.className = 'winter-desktop-ornaments';
+    desktopOrn.setAttribute('aria-hidden', 'true');
+
+    const desktopSnow = document.createElement('canvas');
+    desktopSnow.id = DESKTOP_SNOW_CANVAS_ID;
+    desktopSnow.className = 'winter-desktop-snow-canvas';
+    desktopSnow.setAttribute('aria-hidden', 'true');
+
+    host.appendChild(desktopOrn);
+    host.appendChild(desktopSnow);
+    document.body.appendChild(host);
+    lastDesktopLeftPx = -1;
+    lastDesktopWidthPx = -1;
+    syncDesktopBottomHostBounds();
+  }
 }
 
 function removeOverlayNodes() {
   document.getElementById(SNOW_CANVAS_ID)?.remove();
   document.getElementById(DOCK_SNOW_CANVAS_ID)?.remove();
+  document.getElementById(DOCK_ORNAMENTS_CANVAS_ID)?.remove();
+  document.getElementById(DESKTOP_BOTTOM_HOST_ID)?.remove();
   document.getElementById(TOP_GARLAND_ID)?.remove();
-  document.getElementById(DOCK_ORNAMENTS_ID)?.remove();
   document.getElementById('bottomDock')?.classList.remove('dock-winter-shake');
   document.querySelectorAll('.winter-title-hat').forEach((el) => el.remove());
+  targetDockHeights.fill(0);
+  displayDockHeights.fill(0);
   snowInitialized = false;
   shedClumps = [];
+  lastActiveSpan = null;
   lastGarlandLeftPx = -1;
   lastGarlandWidthPx = -1;
+  lastDesktopLeftPx = -1;
+  lastDesktopWidthPx = -1;
 }
 
 function startSnowLoop() {
@@ -639,7 +856,7 @@ function startSnowLoop() {
     drawSnowFrame(0, false);
     return;
   }
-  if (!snowInitialized) initDockHeights(0.24);
+  if (!snowInitialized) initDockHeights(0);
   lastTickMs = performance.now();
   const tick = (nowMs) => {
     if (!winterEnabled || document.hidden) {
@@ -662,6 +879,17 @@ function stopSnowLoop() {
   }
 }
 
+function syncAllLayoutBounds() {
+  if (!winterEnabled) return;
+  lastGarlandLeftPx = -1;
+  lastGarlandWidthPx = -1;
+  lastDesktopLeftPx = -1;
+  lastDesktopWidthPx = -1;
+  const dark = isDarkActiveTheme();
+  drawTopGarlandCanvas(dark, !prefersReducedMotion());
+  drawActiveBottomSnowAndOrnaments(dark);
+}
+
 function bindGlobalLifecycleListeners() {
   if (listenersBound) return;
   listenersBound = true;
@@ -672,31 +900,22 @@ function bindGlobalLifecycleListeners() {
   });
   window.addEventListener('resize', () => {
     if (!winterEnabled) return;
-    lastGarlandLeftPx = -1;
-    lastGarlandWidthPx = -1;
     flakes = createFlakePool(window.innerWidth || 390, window.innerHeight || 844);
-    drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
+    syncAllLayoutBounds();
     drawSnowFrame(0, !prefersReducedMotion());
   });
   window.addEventListener('dolabim:sidebar-toggled', () => {
     if (!winterEnabled) return;
-    const syncNow = () => {
-      lastGarlandLeftPx = -1;
-      lastGarlandWidthPx = -1;
-      drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
-    };
-    syncNow();
-    setTimeout(syncNow, 120);
-    setTimeout(syncNow, 260);
+    syncAllLayoutBounds();
+    setTimeout(syncAllLayoutBounds, 120);
+    setTimeout(syncAllLayoutBounds, 260);
   });
   if (typeof ResizeObserver === 'function') {
     const mc = document.getElementById('mainContent');
     if (mc) {
       const ro = new ResizeObserver(() => {
         if (!winterEnabled) return;
-        lastGarlandLeftPx = -1;
-        lastGarlandWidthPx = -1;
-        drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
+        syncAllLayoutBounds();
       });
       ro.observe(mc);
     }
@@ -714,7 +933,7 @@ function bindGlobalLifecycleListeners() {
 export function triggerDockSnowShake() {
   if (!winterEnabled || prefersReducedMotion()) return;
   const dock = document.getElementById('bottomDock');
-  if (dock) {
+  if (dock && isDockVisible()) {
     dock.classList.remove('dock-winter-shake');
     void dock.offsetWidth;
     dock.classList.add('dock-winter-shake');
@@ -724,8 +943,10 @@ export function triggerDockSnowShake() {
     }, 210);
   }
 
-  const snowCanvasRect = document.getElementById(SNOW_CANVAS_ID)?.getBoundingClientRect() || null;
-  const span = getDockSnowSpan(snowCanvasRect) || lastDockSpan;
+  const snowCanvas = document.getElementById(SNOW_CANVAS_ID);
+  const snowCanvasRect = snowCanvas?.getBoundingClientRect() || null;
+  const snowH = snowCanvasRect ? Math.round(snowCanvasRect.height || window.innerHeight || 844) : (window.innerHeight || 844);
+  const span = getActiveSnowSpan(snowCanvasRect, snowH) || lastActiveSpan;
   if (span) {
     const stepX = span.width / (DOCK_BINS - 1);
     for (let i = 1; i < DOCK_BINS - 1; i++) {
@@ -748,6 +969,7 @@ export function triggerDockSnowShake() {
   }
   targetDockHeights.fill(0);
   displayDockHeights.fill(0);
+  drawActiveBottomSnowAndOrnaments(isDarkActiveTheme());
 }
 
 export function getWinterDockSnowDebugState() {
@@ -759,17 +981,25 @@ export function getWinterDockSnowDebugState() {
     if (targetDockHeights[i] > maxTarget) maxTarget = targetDockHeights[i];
     sumDisp += displayDockHeights[i];
   }
+  const desktopHost = document.getElementById(DESKTOP_BOTTOM_HOST_ID);
+  const isDesktopMode = !isDockVisible() && Boolean(desktopHost && desktopHost.style.display !== 'none');
   return {
+    enabled: winterEnabled,
+    mode: isDesktopMode ? 'desktop' : 'dock',
     maxHeightPx: Number(maxDisp.toFixed(2)),
     targetMaxHeightPx: Number(maxTarget.toFixed(2)),
     avgHeightPx: Number((sumDisp / DOCK_BINS).toFixed(2)),
     activeClumps: shedClumps.length,
-    hasOrnaments: Boolean(document.getElementById(DOCK_ORNAMENTS_ID))
+    spanLeft: lastActiveSpan ? Number(lastActiveSpan.left.toFixed(1)) : 0,
+    spanWidth: lastActiveSpan ? Number(lastActiveSpan.width.toFixed(1)) : 0,
+    hasOrnaments: Boolean(document.getElementById(isDesktopMode ? DESKTOP_ORNAMENTS_CANVAS_ID : DOCK_ORNAMENTS_CANVAS_ID))
   };
 }
 
 export function setWinterThemeEnabled(enabled) {
-  winterEnabled = Boolean(enabled);
+  const next = Boolean(enabled);
+  const wasEnabled = winterEnabled;
+  winterEnabled = next;
   document.body?.classList.toggle('winter-theme-on', winterEnabled);
   if (!winterEnabled) {
     stopSnowLoop();
@@ -778,8 +1008,19 @@ export function setWinterThemeEnabled(enabled) {
   }
   bindGlobalLifecycleListeners();
   ensureOverlayNodes();
-  drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
-  startSnowLoop();
+  if (!wasEnabled) {
+    // Always start from 0 on fresh enable so snow accumulates gradually without sudden full-height spawn
+    snowInitialized = false;
+    initDockHeights(prefersReducedMotion() ? 0.65 : 0);
+    shedClumps = [];
+    flakes = [];
+  }
+  const dark = isDarkActiveTheme();
+  drawTopGarlandCanvas(dark, !prefersReducedMotion());
+  drawActiveBottomSnowAndOrnaments(dark);
+  if (!wasEnabled || rafId === null) {
+    startSnowLoop();
+  }
 }
 
 export function isWinterThemeEnabled() {
@@ -789,7 +1030,9 @@ export function isWinterThemeEnabled() {
 export function refreshWinterThemeColors() {
   if (!winterEnabled) return;
   ensureOverlayNodes();
-  drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
+  const dark = isDarkActiveTheme();
+  drawTopGarlandCanvas(dark, !prefersReducedMotion());
+  drawActiveBottomSnowAndOrnaments(dark);
   if (prefersReducedMotion()) drawSnowFrame(0, false);
 }
 

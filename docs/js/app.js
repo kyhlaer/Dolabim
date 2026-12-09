@@ -691,8 +691,10 @@ function syncDesktopSidebar() {
 
   const ctaBtn = document.getElementById('desktopPrimaryCta');
   const ctaLbl = document.getElementById('desktopPrimaryCtaLabel');
+  const ctaIcon = document.getElementById('desktopPrimaryCtaIcon');
   if (ctaBtn && ctaLbl) {
     let action = 'garment';
+    let iconName = 'add';
     let text = localizedText(lang, 'Kıyafet Ekle', 'Add Garment');
     if (currentTab === 1) {
       action = 'outfit';
@@ -700,9 +702,17 @@ function syncDesktopSidebar() {
     } else if (currentTab === 2) {
       action = 'social';
       text = localizedText(lang, 'Paylaş', 'Post');
+    } else if (currentTab === 3) {
+      action = 'discovery';
+      iconName = 'autoAwesome';
+      text = localizedText(lang, 'Stil Keşfi', 'Style Discovery', 'Style Discovery', 'Découverte Style', 'Descubre Estilo', '风格发现');
     }
     ctaLbl.textContent = text;
     ctaBtn.dataset.action = action;
+    if (ctaIcon && ctaBtn.dataset.icon !== iconName) {
+      ctaIcon.innerHTML = svgIcon(iconName, 18);
+      ctaBtn.dataset.icon = iconName;
+    }
     ctaBtn.setAttribute('data-tooltip', text);
     ctaBtn.setAttribute('aria-label', text);
     ctaBtn.title = isCol ? '' : text;
@@ -6189,6 +6199,7 @@ async function bootstrap() {
   document.getElementById('desktopPrimaryCta')?.addEventListener('click', () => {
     if (currentTab === 1) triggerCreateOutfitFlow();
     else if (currentTab === 2) openSocialPostComposer();
+    else if (currentTab === 3) openSwipeDiscoveryModal();
     else triggerNewGarmentPick('gallery');
   });
   document.getElementById('desktopProfileBtn')?.addEventListener('click', () => openProfileHub('preview'));

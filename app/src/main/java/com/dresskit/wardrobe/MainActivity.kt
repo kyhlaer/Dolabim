@@ -1876,8 +1876,7 @@ private fun DressKitApp(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = if (winterThemeEnabled) 10.dp else 0.dp),
-                        beyondViewportPageCount = 1,
-                        snapDurationMs = 360
+                        beyondViewportPageCount = 1
                     ) { page ->
                         when (page) {
                             0 -> WardrobeScreen(
@@ -3649,11 +3648,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.291",
+        version = "v1.43.292",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.291",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "El ile Arka Plan Düzenleme Fırçası: Arka planı kaldırdıktan sonra Arka Planı Düzenle tuşuyla fazlalıkları sil, yanlışlıkla silinen yerleri orijinal fotoğraftan geri getir, yakınlaştır ve geri/ileri al.",
+            "Kırpma ekranı alt buton düzeltmesi: Ürün fotoğrafı kırparken alttaki Kırpmadan Kullan ve Kırp & Ekle butonları her telefon boyutunda kesilmeden eksiksiz görünür.",
+            "Daha sade fotoğraf büyütme & kış ışıkları dengesi: Sosyal ve profil fotoğrafı büyütme ekranından alt zoom tuşları kaldırıldı; yılbaşı ışıkları ile Dolabım başlığı arası nefes boşluğu eklendi."
+        ),
+        bulletsEn = listOf(
+            "Manual Background Brush Editor: after removing background, use Edit Background to erase leftover spots, restore from the original photo, zoom in, and undo/redo.",
+            "Cropper bottom button fix: Use Full and Crop & Add buttons now stay completely visible with comfortable bottom breathing room across all screen sizes and nav modes.",
+            "Cleaner photo lightbox & winter spacing: removed bottom zoom buttons while keeping pinch/double-tap zoom, and added subtle breathing room below top winter lights."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.290",

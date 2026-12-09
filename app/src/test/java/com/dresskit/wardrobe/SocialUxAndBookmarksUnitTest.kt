@@ -15,36 +15,37 @@ import org.junit.Test
 
 class SocialUxAndBookmarksUnitTest {
 
-    // (a) Hardened horizontal swipe axis lock tests
+    // (a) Balanced horizontal swipe axis lock tests
     @Test
     fun hardenedSwipeAxisLockBlocksDiagonalAndVerticalEarly() {
-        assertEquals(56f, SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP, 0.001f)
-        assertEquals(2.8f, SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO, 0.001f)
+        assertEquals(18f, SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP, 0.001f)
+        assertEquals(1.75f, SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO, 0.001f)
         assertEquals(10f, SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP, 0.001f)
-        assertEquals(0.48f, SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD, 0.001f)
+        assertTrue(SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD in 0.28f..0.32f)
+        assertTrue(SwipeAxisLock.MIN_FLING_VELOCITY_DP_PER_SEC in 420f..500f)
 
         val minHoriz = SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP
         val vertLock = SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP
 
-        // Even slight vertical lead (> 10dp) locks vertical before horizontal reaches threshold
+        // Vertical lead (|dy| > 10dp and |dy| >= |dx|) locks vertical before horizontal can activate
         assertEquals(
             SwipeAxis.VERTICAL,
-            SwipeAxisLock.resolveAxis(totalDx = 26f, totalDy = 11f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
+            SwipeAxisLock.resolveAxis(totalDx = 9f, totalDy = 11f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
 
-        // Diagonal drag at exact boundary (|dx| == |dy| * 2.8) locks vertical
+        // Diagonal drag at exact boundary (|dx| == |dy| * 1.75) locks vertical
         assertEquals(
             SwipeAxis.VERTICAL,
-            SwipeAxisLock.resolveAxis(totalDx = 70f, totalDy = 25f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
+            SwipeAxisLock.resolveAxis(totalDx = 35f, totalDy = 20f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        assertFalse(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 70f, totalDy = 25f, minHorizontalPx = minHoriz))
+        assertFalse(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 35f, totalDy = 20f, minHorizontalPx = minHoriz))
 
-        // Deliberate clean horizontal drag commits
+        // Deliberate natural horizontal drag commits fluidly
         assertEquals(
             SwipeAxis.HORIZONTAL,
-            SwipeAxisLock.resolveAxis(totalDx = 72f, totalDy = 8f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
+            SwipeAxisLock.resolveAxis(totalDx = 24f, totalDy = 10f, minHorizontalPx = minHoriz, verticalSlopPx = vertLock)
         )
-        assertTrue(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 72f, totalDy = 8f, minHorizontalPx = minHoriz))
+        assertTrue(SwipeAxisLock.shouldCommitHorizontalSwipe(totalDx = 24f, totalDy = 10f, minHorizontalPx = minHoriz))
     }
 
     // (b) High-resolution post & avatar compression budget tests

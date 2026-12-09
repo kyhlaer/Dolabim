@@ -1,10 +1,9 @@
 package com.dresskit.wardrobe.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -49,11 +48,11 @@ enum class SwipeAxis {
 }
 
 object SwipeAxisLock {
-    const val HORIZONTAL_TO_VERTICAL_RATIO = 2.8f
-    const val MIN_HORIZONTAL_THRESHOLD_DP = 56f
+    const val HORIZONTAL_TO_VERTICAL_RATIO = 1.75f
+    const val MIN_HORIZONTAL_THRESHOLD_DP = 18f
     const val VERTICAL_LOCK_THRESHOLD_DP = 10f
-    const val PAGER_SNAP_POSITIONAL_THRESHOLD = 0.48f
-    const val MIN_FLING_VELOCITY_DP_PER_SEC = 1200f
+    const val PAGER_SNAP_POSITIONAL_THRESHOLD = 0.30f
+    const val MIN_FLING_VELOCITY_DP_PER_SEC = 450f
 
     fun resolveAxis(
         totalDx: Float,
@@ -64,7 +63,7 @@ object SwipeAxisLock {
     ): SwipeAxis {
         val absX = abs(totalDx)
         val absY = abs(totalDy)
-        if (absY > verticalSlopPx) {
+        if (absY > verticalSlopPx && absY >= absX) {
             return SwipeAxis.VERTICAL
         }
         if (absX >= minHorizontalPx && absX > absY * ratio) {
@@ -152,7 +151,10 @@ fun BalancedHorizontalPager(
     verticalLockThreshold: Dp = SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP.dp,
     ratio: Float = SwipeAxisLock.HORIZONTAL_TO_VERTICAL_RATIO,
     snapPositionalThreshold: Float = SwipeAxisLock.PAGER_SNAP_POSITIONAL_THRESHOLD,
-    snapDurationMs: Int = 360,
+    snapAnimationSpec: AnimationSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    ),
     pageContent: @Composable PagerScope.(page: Int) -> Unit
 ) {
     val originalViewConfig = LocalViewConfiguration.current
@@ -200,10 +202,7 @@ fun BalancedHorizontalPager(
         state = state,
         pagerSnapDistance = PagerSnapDistance.atMost(1),
         snapPositionalThreshold = snapPositionalThreshold,
-        snapAnimationSpec = tween(
-            durationMillis = snapDurationMs,
-            easing = FastOutSlowInEasing
-        )
+        snapAnimationSpec = snapAnimationSpec
     )
     val flingBehavior = remember(baseFlingBehavior, minFlingVelocityPx) {
         HighVelocityGateFlingBehavior(baseFlingBehavior, minFlingVelocityPx)
