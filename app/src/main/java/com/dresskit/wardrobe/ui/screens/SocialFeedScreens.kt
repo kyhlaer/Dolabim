@@ -181,10 +181,14 @@ import com.dresskit.wardrobe.model.localizedText
 import com.dresskit.wardrobe.ui.components.FilterChipPill
 import com.dresskit.wardrobe.ui.components.WinterTitleWithSantaHat
 import com.dresskit.wardrobe.ui.components.bouncyOverscroll
+import com.dresskit.wardrobe.ui.components.consumeRemainingHorizontalScroll
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import com.dresskit.wardrobe.ui.theme.appStrings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -676,12 +680,13 @@ fun SocialFeedScreen(
     val secondaryInk = DressKitStyle.secondaryInk()
 
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
-    var posts by remember { mutableStateOf<List<SocialPostData>>(emptyList()) }
+    val initialCachedPosts = remember { SocialFeedService.getCachedFeedPosts(followingOnly = false).orEmpty() }
+    var posts by remember { mutableStateOf(initialCachedPosts) }
     var savedPosts by remember { mutableStateOf<List<SocialPostData>>(emptyList()) }
     var savedPostIds by remember {
         mutableStateOf(SocialFeedService.loadSavedPostRefs(context).map { it.postId }.toSet())
     }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(initialCachedPosts.isEmpty()) }
     var savedLoading by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(PostFilterMode.ALL) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -692,65 +697,120 @@ fun SocialFeedScreen(
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
     val myUid = remember(accountSessionNonce, myProfile) { AnalyticsService.getCurrentUid(context) }
 
-    val likeCounts = remember { mutableStateMapOf<String, Int>() }
-    val likedByMe = remember { mutableStateMapOf<String, Boolean>() }
-    val commentCounts = remember { mutableStateMapOf<String, Int>() }
+    val likeCounts = remember {
+        mutableStateMapOf<String, Int>().apply {
+            initialCachedPosts.forEach { p ->
+                SocialFeedService.getCachedPostLikeState(p.postId)?.let { (cnt, _) -> put(p.postId, cnt) }
+            }
+        }
+    }
+    val likedByMe = remember {
+        mutableStateMapOf<String, Boolean>().apply {
+            initialCachedPosts.forEach { p ->
+                SocialFeedService.getCachedPostLikeState(p.postId)?.let { (_, mine) -> put(p.postId, mine) }
+            }
+        }
+    }
+    val commentCounts = remember {
+        mutableStateMapOf<String, Int>().apply {
+            initialCachedPosts.forEach { p ->
+                val cachedC = SocialFeedService.getCachedPostCommentCount(p.postId)
+                if (cachedC != null) {
+                    put(p.postId, cachedC)
+                } else if (p.commentCount > 0) {
+                    put(p.postId, p.commentCount)
+                }
+            }
+        }
+    }
 
     var feedError by remember { mutableStateOf("") }
 
     suspend fun hydratePostStats(list: List<SocialPostData>) {
         list.forEach { p ->
-            if (p.commentCount > 0 && !commentCounts.containsKey(p.postId)) {
+            SocialFeedService.getCachedPostLikeState(p.postId)?.let { (cnt, mine) ->
+                if (!likeCounts.containsKey(p.postId)) {
+                    likeCounts[p.postId] = cnt
+                    likedByMe[p.postId] = mine
+                }
+            }
+            val cachedC = SocialFeedService.getCachedPostCommentCount(p.postId)
+            if (cachedC != null) {
+                if (!commentCounts.containsKey(p.postId)) {
+                    commentCounts[p.postId] = cachedC
+                }
+            } else if (p.commentCount > 0 && !commentCounts.containsKey(p.postId)) {
                 commentCounts[p.postId] = p.commentCount
             }
         }
-        list.take(24).forEach { p ->
-            SocialFeedService.fetchPostLikeState(context, p.postId).onSuccess { (cnt, mine) ->
-                likeCounts[p.postId] = cnt
-                likedByMe[p.postId] = mine
-            }
-            SocialFeedService.fetchPostCommentCount(context, p).onSuccess { cnt ->
-                commentCounts[p.postId] = cnt
-            }
+        coroutineScope {
+            list.take(24).map { p ->
+                async {
+                    val likeDef = async { SocialFeedService.fetchPostLikeState(context, p.postId) }
+                    val commentDef = async { SocialFeedService.fetchPostCommentCount(context, p) }
+                    likeDef.await().onSuccess { (cnt, mine) ->
+                        likeCounts[p.postId] = cnt
+                        likedByMe[p.postId] = mine
+                    }.onFailure {
+                        if (!likeCounts.containsKey(p.postId)) likeCounts[p.postId] = 0
+                    }
+                    commentDef.await().onSuccess { cnt ->
+                        commentCounts[p.postId] = cnt
+                    }.onFailure {
+                        if (!commentCounts.containsKey(p.postId)) commentCounts[p.postId] = p.commentCount.coerceAtLeast(0)
+                    }
+                }
+            }.awaitAll()
         }
     }
 
     suspend fun reloadSavedPosts() {
-        savedLoading = true
+        savedLoading = savedPosts.isEmpty()
         val refs = SocialFeedService.loadSavedPostRefs(context)
         savedPostIds = refs.map { it.postId }.toSet()
         val res = SocialFeedService.fetchSavedPostsFresh(context, posts)
         res.onSuccess { fetched ->
             savedPosts = fetched
             savedPostIds = SocialFeedService.loadSavedPostRefs(context).map { it.postId }.toSet()
+            savedLoading = false
             hydratePostStats(fetched)
         }.onFailure {
             val cacheById = posts.associateBy { it.postId }
             savedPosts = refs.sortedByDescending { it.savedAtMs }.mapNotNull { cacheById[it.postId] }
+            savedLoading = false
         }
-        savedLoading = false
     }
 
     suspend fun reloadFeed() {
         feedError = ""
-        loading = true
+        val followingOnly = filterMode == PostFilterMode.FOLLOWING
+        val cached = SocialFeedService.getCachedFeedPosts(followingOnly)
+        if (!cached.isNullOrEmpty() && posts.isEmpty()) {
+            posts = cached
+            loading = false
+        } else if (posts.isEmpty()) {
+            loading = true
+        }
         val res = SocialFeedService.fetchFeedPosts(
             context = context,
-            followingOnly = filterMode == PostFilterMode.FOLLOWING,
+            followingOnly = followingOnly,
             myIsPrivate = currentProfile.isPrivate
         )
         res.onSuccess { fetched ->
+            SocialFeedService.cacheFeedPosts(followingOnly, fetched)
             posts = fetched
+            loading = false
             hydratePostStats(fetched)
         }.onFailure { err ->
+            loading = false
             feedError = err.message ?: "Akış yüklenemedi"
             Toast.makeText(context, feedError, Toast.LENGTH_SHORT).show()
         }
-        loading = false
     }
 
     LaunchedEffect(accountSessionNonce) {
         if (accountSessionNonce > 0) {
+            SocialFeedService.clearSessionCaches()
             posts = emptyList()
             savedPosts = emptyList()
             likeCounts.clear()
@@ -905,11 +965,18 @@ fun SocialFeedScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val responsive = DressKitStyle.responsive()
+    val colLimitMod = if (responsive.singleColumnMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
+        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    } else {
+        Modifier
+    }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
+                .then(colLimitMod)
+                .padding(horizontal = responsive.horizontalPadding)
         ) {
             Spacer(modifier = Modifier.height(14.dp))
             Row(
@@ -973,6 +1040,7 @@ fun SocialFeedScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .consumeRemainingHorizontalScroll()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1074,7 +1142,7 @@ fun SocialFeedScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .bouncyOverscroll(),
-                    contentPadding = PaddingValues(bottom = 110.dp),
+                    contentPadding = PaddingValues(bottom = responsive.bottomClearanceWithFab),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(displayedPosts, key = { it.postId }) { post ->
@@ -1082,9 +1150,11 @@ fun SocialFeedScreen(
                             post = post,
                             isMine = post.ownerUid == myUid || post.ownerUid == AnalyticsService.getCurrentUid(context),
                             likeCount = likeCounts[post.postId] ?: 0,
+                            likeCountLoaded = likeCounts.containsKey(post.postId),
                             isLiked = likedByMe[post.postId] == true,
                             isSaved = post.postId in savedPostIds,
                             commentCount = SocialFeedService.resolveCommentCount(post.commentCount, commentCounts[post.postId]),
+                            commentCountLoaded = commentCounts.containsKey(post.postId) || post.commentCount > 0,
                             onOpenAuthor = { onOpenOtherProfile(post.ownerUid) },
                             onOpenProfileUid = onOpenOtherProfile,
                             onZoomAvatar = {
@@ -1102,12 +1172,15 @@ fun SocialFeedScreen(
                                 }
                                 val wasLiked = likedByMe[post.postId] == true
                                 val prevCnt = likeCounts[post.postId] ?: 0
+                                val nextCnt = (prevCnt + if (wasLiked) -1 else 1).coerceAtLeast(0)
                                 likedByMe[post.postId] = !wasLiked
-                                likeCounts[post.postId] = (prevCnt + if (wasLiked) -1 else 1).coerceAtLeast(0)
+                                likeCounts[post.postId] = nextCnt
+                                SocialFeedService.cachePostLikeState(post.postId, nextCnt, !wasLiked)
                                 scope.launch {
                                     SocialFeedService.togglePostLike(context, currentProfile, post).onFailure { err ->
                                         likedByMe[post.postId] = wasLiked
                                         likeCounts[post.postId] = prevCnt
+                                        SocialFeedService.cachePostLikeState(post.postId, prevCnt, wasLiked)
                                         if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
                                             usernameGateReason = localizedText(lang, "Beğenmek için önce kullanıcı adı oluşturmalısın.", "Create a username before liking posts.")
                                         }
@@ -1245,6 +1318,8 @@ fun SocialPostCard(
     isLiked: Boolean,
     isSaved: Boolean = false,
     commentCount: Int = post.commentCount,
+    likeCountLoaded: Boolean = true,
+    commentCountLoaded: Boolean = true,
     onOpenAuthor: () -> Unit,
     onOpenProfileUid: (String) -> Unit = {},
     onZoomAvatar: () -> Unit = {},
@@ -1423,7 +1498,12 @@ fun SocialPostCard(
                         }
                     } else {
                         val photoPager = rememberPagerState(pageCount = { post.photos.size })
-                        BalancedHorizontalPager(state = photoPager, modifier = Modifier.fillMaxWidth()) { page ->
+                        BalancedHorizontalPager(
+                            state = photoPager,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .consumeRemainingHorizontalScroll()
+                        ) { page ->
                             val url = post.photos[page]
                             val bmp = remember(url) { SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap() }
                             if (bmp != null) {
@@ -1596,7 +1676,11 @@ fun SocialPostCard(
                             tint = if (isLiked) Color(0xFFF43F5E) else primaryInk,
                             modifier = Modifier.size(21.dp)
                         )
-                        Text("$likeCount", color = primaryInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (!likeCountLoaded) {
+                            StatCountSkeleton(width = 18.dp, height = 13.dp)
+                        } else {
+                            Text("$likeCount", color = primaryInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     Row(
                         modifier = Modifier.clickable(role = Role.Button, onClick = onOpenComments),
@@ -1609,12 +1693,16 @@ fun SocialPostCard(
                             tint = primaryInk,
                             modifier = Modifier.size(20.dp)
                         )
-                        Text(
-                            text = "${commentCount.coerceAtLeast(0)}",
-                            color = primaryInk,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        if (!commentCountLoaded) {
+                            StatCountSkeleton(width = 18.dp, height = 13.dp)
+                        } else {
+                            Text(
+                                text = "${commentCount.coerceAtLeast(0)}",
+                                color = primaryInk,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
                 Row(

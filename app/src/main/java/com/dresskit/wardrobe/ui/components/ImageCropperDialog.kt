@@ -13,11 +13,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
@@ -29,9 +33,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -147,6 +151,38 @@ private fun cropBitmap(bitmap: Bitmap, crop: Rect, mode: CropAspectMode): Bitmap
     return Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
 }
 
+object CropperLayoutSpec {
+    const val TOP_BAR_HEIGHT_DP = 60
+    const val BOTTOM_CONTROLS_HEIGHT_DP = 114
+    const val MIN_BOTTOM_BREATHING_DP = 18
+    const val MIN_BUTTON_HEIGHT_DP = 44
+
+    fun computeAvailableCanvasHeightDp(
+        screenHeightDp: Int,
+        statusBarInsetDp: Int,
+        navBarInsetDp: Int
+    ): Int {
+        val safeHeight = (screenHeightDp - statusBarInsetDp.coerceAtLeast(0) - navBarInsetDp.coerceAtLeast(0))
+            .coerceAtLeast(0)
+        val chromeHeight = TOP_BAR_HEIGHT_DP + BOTTOM_CONTROLS_HEIGHT_DP + MIN_BOTTOM_BREATHING_DP
+        return (safeHeight - chromeHeight).coerceAtLeast(0)
+    }
+
+    fun isBottomActionRowFullyVisible(
+        screenHeightDp: Int,
+        statusBarInsetDp: Int,
+        navBarInsetDp: Int
+    ): Boolean {
+        val safeBottomY = screenHeightDp - navBarInsetDp.coerceAtLeast(0)
+        val bottomChromeBottomY = statusBarInsetDp.coerceAtLeast(0) +
+            TOP_BAR_HEIGHT_DP +
+            computeAvailableCanvasHeightDp(screenHeightDp, statusBarInsetDp, navBarInsetDp) +
+            BOTTOM_CONTROLS_HEIGHT_DP
+        return (safeBottomY - bottomChromeBottomY) >= MIN_BOTTOM_BREATHING_DP &&
+            MIN_BOTTOM_BREATHING_DP >= 16
+    }
+}
+
 @Composable
 fun ImageCropperDialog(
     sourceBitmap: Bitmap,
@@ -173,11 +209,21 @@ fun ImageCropperDialog(
 
     Dialog(
         onDismissRequest = { if (!saving) onCancel() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Scaffold(
-            containerColor = Color(0xFF141413),
-            topBar = {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF141413))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -225,100 +271,14 @@ fun ImageCropperDialog(
                         )
                     }
                 }
-            },
-            bottomBar = {
-                Surface(color = Color(0xFF1E1E1C)) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CropAspectMode.entries.forEach { mode ->
-                                val selected = aspectMode == mode
-                                Surface(
-                                    enabled = !saving,
-                                    onClick = {
-                                        if (selected) return@Surface
-                                        aspectMode = mode
-                                        mode.ratio?.let { targetAspect ->
-                                            val heightPerWidth = imageRatio / targetAspect
-                                            val width = min(crop.width.coerceIn(0.25f, 0.88f), 0.88f / heightPerWidth)
-                                            crop = cropRectAt(crop.center, width, width * heightPerWidth)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(DressKitStyle.chipCorner()),
-                                    color = if (selected) Color.White else Color(0xFF2D2D2A),
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                ) {
-                                    Text(
-                                        text = mode.label(lang),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) Color.Black else Color.White,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                enabled = !saving,
-                                onClick = {
-                                    if (!saving) {
-                                        saving = true
-                                        onUseFull(workingBitmap)
-                                    }
-                                },
-                                shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
-                                border = BorderStroke(1.dp, Color(0xFF555550)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (isEn) "Use Full" else "Kırpmadan Kullan", maxLines = 1)
-                            }
-                            Button(
-                                enabled = !saving,
-                                onClick = {
-                                    if (saving) return@Button
-                                    saving = true
-                                    onCropConfirmed(cropBitmap(workingBitmap, crop, aspectMode))
-                                },
-                                shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = Color.Black
-                                ),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isEn) "Crop & Add" else "Kırp & Ekle", maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
-        ) { innerPadding ->
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center
-            ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                 val containerW = constraints.maxWidth.toFloat()
                 val containerH = constraints.maxHeight.toFloat()
                 val boxRatio = containerW / containerH.coerceAtLeast(1f)
@@ -436,6 +396,113 @@ fun ImageCropperDialog(
                     }
                 }
             }
+
+            Surface(
+                color = Color(0xFF1E1E1C),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 12.dp,
+                            bottom = CropperLayoutSpec.MIN_BOTTOM_BREATHING_DP.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CropAspectMode.entries.forEach { mode ->
+                            val selected = aspectMode == mode
+                            Surface(
+                                enabled = !saving,
+                                onClick = {
+                                    if (selected) return@Surface
+                                    aspectMode = mode
+                                    mode.ratio?.let { targetAspect ->
+                                        val heightPerWidth = imageRatio / targetAspect
+                                        val width = min(crop.width.coerceIn(0.25f, 0.88f), 0.88f / heightPerWidth)
+                                        crop = cropRectAt(crop.center, width, width * heightPerWidth)
+                                    }
+                                },
+                                shape = RoundedCornerShape(DressKitStyle.chipCorner()),
+                                color = if (selected) Color.White else Color(0xFF2D2D2A),
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = mode.label(lang),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Color.Black else Color.White,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = !saving,
+                            onClick = {
+                                if (!saving) {
+                                    saving = true
+                                    onUseFull(workingBitmap)
+                                }
+                            },
+                            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                            border = BorderStroke(1.dp, Color(0xFF555550)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = CropperLayoutSpec.MIN_BUTTON_HEIGHT_DP.dp)
+                        ) {
+                            Text(
+                                text = if (isEn) "Use Full" else "Kırpmadan Kullan",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            enabled = !saving,
+                            onClick = {
+                                if (saving) return@Button
+                                saving = true
+                                onCropConfirmed(cropBitmap(workingBitmap, crop, aspectMode))
+                            },
+                            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = CropperLayoutSpec.MIN_BUTTON_HEIGHT_DP.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "Crop & Add" else "Kırp & Ekle",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
         }
     }
 }

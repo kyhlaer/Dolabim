@@ -2,6 +2,11 @@ package com.dresskit.wardrobe.ui.screens
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -129,9 +135,89 @@ import com.dresskit.wardrobe.ui.components.HarmonyScoreBadge
 import com.dresskit.wardrobe.ui.theme.DressKitColors
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+@Composable
+fun StatCountSkeleton(
+    width: Dp = 28.dp,
+    height: Dp = 18.dp,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "statSkeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 0.62f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 720),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "statSkeletonAlpha"
+    )
+    Box(
+        modifier = modifier
+            .width(width)
+            .height(height)
+            .clip(RoundedCornerShape(6.dp))
+            .background(DressKitStyle.secondaryInk().copy(alpha = alpha))
+    )
+}
+
+@Composable
+private fun ProfileLoadingSkeletonCard() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(DressKitStyle.cardCorner()),
+            color = DressKitStyle.cardSurface(),
+            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    StatCountSkeleton(width = 68.dp, height = 68.dp, modifier = Modifier.clip(CircleShape))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatCountSkeleton(width = 148.dp, height = 20.dp)
+                        StatCountSkeleton(width = 96.dp, height = 14.dp)
+                        StatCountSkeleton(width = 180.dp, height = 13.dp)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(2) {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = DressKitStyle.secondarySurface(),
+                            border = BorderStroke(1.dp, DressKitStyle.borderColor())
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StatCountSkeleton(width = 32.dp, height = 18.dp)
+                                StatCountSkeleton(width = 48.dp, height = 11.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun ProfileIconButton(
@@ -618,12 +704,16 @@ fun SharedItemViewerDialog(
     LaunchedEffect(shareId) {
         loading = true
         errText = null
-        val res = SocialProfileService.fetchSharedItem(context, shareId)
-        res.onSuccess { shared = it }
-            .onFailure { errText = it.message }
-        val (isL, cnt) = SocialProfileService.fetchLikeInfo(context, "item_$shareId")
-        liked = isL
-        likeCount = cnt
+        coroutineScope {
+            val itemDef = async { SocialProfileService.fetchSharedItem(context, shareId) }
+            val likeDef = async { SocialProfileService.fetchLikeInfo(context, "item_$shareId") }
+            val res = itemDef.await()
+            res.onSuccess { shared = it }
+                .onFailure { errText = it.message }
+            val (isL, cnt) = likeDef.await()
+            liked = isL
+            likeCount = cnt
+        }
         loading = false
     }
 
@@ -1172,8 +1262,11 @@ fun ProfileHubScreen(
 
     var subTab by remember { mutableIntStateOf(0) } // 0=Profilim, 1=Düzenle
     var myUid by remember { mutableStateOf(AnalyticsService.getCurrentUid(context)) }
-    var followersCount by remember { mutableIntStateOf(0) }
-    var followingCount by remember { mutableIntStateOf(0) }
+    val initialCachedSelfBundle = remember(myUid) {
+        if (myUid.isNotBlank()) SocialProfileService.getCachedProfileBundle(myUid, isUsername = false) else null
+    }
+    var followersCount by remember { mutableStateOf<Int?>(initialCachedSelfBundle?.followersCount) }
+    var followingCount by remember { mutableStateOf<Int?>(initialCachedSelfBundle?.followingCount) }
     var pendingRequests by remember { mutableStateOf<List<PublicProfileHeader>>(emptyList()) }
     var blockedAccounts by remember { mutableStateOf<List<PublicProfileHeader>>(emptyList()) }
     var activeShowcaseSection by remember { mutableStateOf("all") }
@@ -1199,7 +1292,7 @@ fun ProfileHubScreen(
     var usernameAvailability by remember { mutableStateOf<Boolean?>(null) }
     var isSavingProfile by remember { mutableStateOf(false) }
 
-    // Refresh social stats & pending requests
+    // Refresh social stats & pending requests in parallel (SWR)
     suspend fun refreshMySocialMeta() {
         val creds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             AnalyticsService.getOrCreateAuthCredentials(context)
@@ -1207,18 +1300,39 @@ fun ProfileHubScreen(
         val uid = creds?.first ?: AnalyticsService.getCurrentUid(context)
         myUid = uid
         if (uid.isNotBlank()) {
-            SocialProfileService.fetchProfileBundle(context, uid, isUsername = false).onSuccess { bundle ->
-                if (bundle != null) {
-                    followersCount = bundle.followersCount
-                    followingCount = bundle.followingCount
+            if (followersCount == null || followingCount == null) {
+                SocialProfileService.getCachedProfileBundle(uid, isUsername = false)?.let { cached ->
+                    followersCount = cached.followersCount
+                    followingCount = cached.followingCount
                 }
             }
-            SocialProfileService.fetchPendingFollowRequests(context).onSuccess { list ->
-                pendingRequests = list
+            coroutineScope {
+                val bundleDef = async { SocialProfileService.fetchProfileBundle(context, uid, isUsername = false) }
+                val pendingDef = async { SocialProfileService.fetchPendingFollowRequests(context) }
+                val blockedDef = async { SocialProfileService.fetchBlockedAccounts(context) }
+
+                bundleDef.await().onSuccess { bundle ->
+                    if (bundle != null) {
+                        followersCount = bundle.followersCount
+                        followingCount = bundle.followingCount
+                    } else if (followersCount == null) {
+                        followersCount = 0
+                        followingCount = 0
+                    }
+                }.onFailure {
+                    if (followersCount == null) followersCount = 0
+                    if (followingCount == null) followingCount = 0
+                }
+                pendingDef.await().onSuccess { list ->
+                    pendingRequests = list
+                }
+                blockedDef.await().onSuccess { list ->
+                    blockedAccounts = list
+                }
             }
-            SocialProfileService.fetchBlockedAccounts(context).onSuccess { list ->
-                blockedAccounts = list
-            }
+        } else {
+            if (followersCount == null) followersCount = 0
+            if (followingCount == null) followingCount = 0
         }
     }
 
@@ -1451,6 +1565,10 @@ fun ProfileHubScreen(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val responsive = DressKitStyle.responsive()
+        val profileColLimit = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
+            Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+        } else Modifier
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -1459,11 +1577,15 @@ fun ProfileHubScreen(
                 .imePadding(),
             color = DressKitStyle.canvasBg()
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(profileColLimit)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1507,6 +1629,7 @@ fun ProfileHubScreen(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(profileColLimit)
                         .padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(12.dp),
                     color = DressKitStyle.secondarySurface(),
@@ -1547,8 +1670,11 @@ fun ProfileHubScreen(
                             SocialProfileService.computeFilteredWardrobeSummary(items, outfits, myProfile.statsVisibility)
                         }
                         LazyColumn(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 30.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .then(profileColLimit),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 36.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             // Profile Header Card
@@ -1678,11 +1804,16 @@ fun ProfileHubScreen(
                                                     modifier = Modifier.padding(vertical = 11.dp, horizontal = 10.dp),
                                                     horizontalAlignment = Alignment.CenterHorizontally
                                                 ) {
-                                                    Text(
-                                                        "$followersCount",
-                                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold),
-                                                        color = primaryInk
-                                                    )
+                                                    val fCnt = followersCount
+                                                    if (fCnt == null) {
+                                                        StatCountSkeleton(width = 30.dp, height = 19.dp)
+                                                    } else {
+                                                        Text(
+                                                            "$fCnt",
+                                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold),
+                                                            color = primaryInk
+                                                        )
+                                                    }
                                                     Text(localizedText(lang, "Takipçi", "Followers"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = secondaryInk)
                                                 }
                                             }
@@ -1706,11 +1837,16 @@ fun ProfileHubScreen(
                                                     modifier = Modifier.padding(vertical = 11.dp, horizontal = 10.dp),
                                                     horizontalAlignment = Alignment.CenterHorizontally
                                                 ) {
-                                                    Text(
-                                                        "$followingCount",
-                                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold),
-                                                        color = primaryInk
-                                                    )
+                                                    val fgCnt = followingCount
+                                                    if (fgCnt == null) {
+                                                        StatCountSkeleton(width = 30.dp, height = 19.dp)
+                                                    } else {
+                                                        Text(
+                                                            "$fgCnt",
+                                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold),
+                                                            color = primaryInk
+                                                        )
+                                                    }
                                                     Text(localizedText(lang, "Takip", "Following"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = secondaryInk)
                                                 }
                                             }
@@ -2489,9 +2625,12 @@ fun OtherProfileDialog(
     val secondaryInk = DressKitStyle.secondaryInk()
     val dangerInk = DressKitStyle.dangerColor()
 
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var bundle by remember { mutableStateOf<LoadedProfileBundle?>(null) }
+    val initialCachedBundle = remember(targetUidOrUsername, isUsername) {
+        SocialProfileService.getCachedProfileBundle(targetUidOrUsername, isUsername)
+    }
+    var loading by remember(targetUidOrUsername, isUsername) { mutableStateOf(initialCachedBundle == null) }
+    var loadError by remember(targetUidOrUsername, isUsername) { mutableStateOf<String?>(null) }
+    var bundle by remember(targetUidOrUsername, isUsername) { mutableStateOf(initialCachedBundle) }
     var followBusy by remember { mutableStateOf(false) }
     var blockBusy by remember { mutableStateOf(false) }
     var showBlockConfirm by remember { mutableStateOf(false) }
@@ -2504,19 +2643,27 @@ fun OtherProfileDialog(
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
     val myUid = remember(currentProfile, bundle) { AnalyticsService.getCurrentUid(context) }
 
-    suspend fun reload() {
-        loading = true
+    suspend fun reload(silent: Boolean = false) {
+        if (!silent && bundle == null) {
+            loading = true
+        }
         loadError = null
         SocialProfileService.fetchProfileBundle(context, targetUidOrUsername, isUsername)
-            .onSuccess { bundle = it }
+            .onSuccess { fresh ->
+                if (fresh != null || bundle == null) {
+                    bundle = fresh
+                }
+            }
             .onFailure { err ->
-                loadError = err.message ?: localizedText(lang, "Profil yüklenemedi.", "Could not load profile.")
+                if (bundle == null) {
+                    loadError = err.message ?: localizedText(lang, "Profil yüklenemedi.", "Could not load profile.")
+                }
             }
         loading = false
     }
 
     LaunchedEffect(targetUidOrUsername, isUsername) {
-        reload()
+        reload(silent = initialCachedBundle != null)
     }
 
     if (showBlockConfirm) {
@@ -2644,6 +2791,10 @@ fun OtherProfileDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val responsive = DressKitStyle.responsive()
+        val otherColLimit = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
+            Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+        } else Modifier
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -2652,9 +2803,15 @@ fun OtherProfileDialog(
                 .imePadding(),
             color = DressKitStyle.canvasBg()
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(otherColLimit)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2680,10 +2837,8 @@ fun OtherProfileDialog(
                     }
                 }
 
-                if (loading) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = DressKitStyle.accentColor())
-                    }
+                if (loading && bundle == null) {
+                    ProfileLoadingSkeletonCard()
                 } else if (loadError != null && bundle == null) {
                     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                         Column(
@@ -2714,8 +2869,11 @@ fun OtherProfileDialog(
                         context.startActivity(Intent.createChooser(i, localizedText(lang, "Profili Paylaş", "Share Profile")))
                     }
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(otherColLimit),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
@@ -3241,7 +3399,7 @@ private fun ShowcaseInspectDialog(
     val secondaryInk = DressKitStyle.secondaryInk()
     val likeKey = "sc_${sc.ownerUid.take(18)}_${sc.itemId.take(40)}"
     var liked by remember { mutableStateOf(false) }
-    var likeCount by remember { mutableIntStateOf(0) }
+    var likeCount by remember { mutableStateOf<Int?>(null) }
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
     var showUsernameGate by remember { mutableStateOf(false) }
 
@@ -3305,7 +3463,12 @@ private fun ShowcaseInspectDialog(
                     ) {
                         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(if (liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (liked) DressKitStyle.accentColor() else primaryInk)
-                            Text("$likeCount", style = MaterialTheme.typography.labelSmall, color = primaryInk)
+                            val scLikeCnt = likeCount
+                            if (scLikeCnt == null) {
+                                StatCountSkeleton(width = 16.dp, height = 12.dp)
+                            } else {
+                                Text("$scLikeCnt", style = MaterialTheme.typography.labelSmall, color = primaryInk)
+                            }
                         }
                     }
                 }

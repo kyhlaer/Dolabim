@@ -94,6 +94,61 @@ object StudioCutoutProcessor {
     }
 
     /**
+     * Extracts a pixel-aligned foreground alpha mask (0..255) at (targetW x targetH)
+     * using U2-NetP segmentation for the interactive manual brush editor (initial mask & Reset).
+     */
+    fun extractGarmentAlphaMask(
+        context: Context,
+        source: Bitmap,
+        targetW: Int,
+        targetH: Int
+    ): ByteArray {
+        val tw = targetW.coerceAtLeast(16)
+        val th = targetH.coerceAtLeast(16)
+        val fullOpaque = { ByteArray(tw * th) { 0xFF.toByte() } }
+        return try {
+            val mask320 = inferMask(context, source, applyScreenshotCutoff = true)
+            val maskPixels320 = IntArray(MODEL_INPUT_SIZE * MODEL_INPUT_SIZE) { i ->
+                val a = (mask320[i] * 255f).toInt().coerceIn(0, 255)
+                Color.argb(a, 255, 255, 255)
+            }
+            val smallMaskBmp = Bitmap.createBitmap(
+                maskPixels320,
+                MODEL_INPUT_SIZE,
+                MODEL_INPUT_SIZE,
+                Bitmap.Config.ARGB_8888
+            )
+            val scaledMaskBmp = Bitmap.createScaledBitmap(smallMaskBmp, tw, th, true)
+            smallMaskBmp.recycle()
+
+            val scaledSrc = if (source.width == tw && source.height == th) {
+                source
+            } else {
+                Bitmap.createScaledBitmap(source, tw, th, true)
+            }
+            val srcPixels = IntArray(tw * th)
+            val maskPixels = IntArray(tw * th)
+            scaledSrc.getPixels(srcPixels, 0, tw, 0, 0, tw, th)
+            scaledMaskBmp.getPixels(maskPixels, 0, tw, 0, 0, tw, th)
+            scaledMaskBmp.recycle()
+            if (scaledSrc !== source) scaledSrc.recycle()
+
+            val alphaArray = IntArray(tw * th) { idx -> (maskPixels[idx] ushr 24) and 0xFF }
+            clearUniformBorderHalo(srcPixels, alphaArray, tw, th)
+            keepLargestForegroundComponent(alphaArray, tw, th)
+            val bbox = findForegroundBounds(alphaArray, tw, th) ?: return fullOpaque()
+            stripTopHangerHook(alphaArray, tw, th, bbox)
+
+            val fgCount = countForegroundPixels(alphaArray)
+            if (fgCount < (tw * th) * 0.015) return fullOpaque()
+
+            ByteArray(tw * th) { idx -> alphaArray[idx].coerceIn(0, 255).toByte() }
+        } catch (_: Throwable) {
+            fullOpaque()
+        }
+    }
+
+    /**
      * Generates person silhouette mask + normalized body anchor coordinates for 3D Kabin drape.
      */
     fun analyzeUserBodyFor3D(context: Context, bodyBitmap: Bitmap): BodySegmentationResult {

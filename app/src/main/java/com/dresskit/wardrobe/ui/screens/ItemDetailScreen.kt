@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.rememberPagerState
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -86,10 +88,16 @@ import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.Outfit
 import com.dresskit.wardrobe.model.localizedText
+import android.widget.Toast
+import com.dresskit.wardrobe.ui.components.BackgroundMaskEditorDialog
+import com.dresskit.wardrobe.ui.components.BgActionMode
 import com.dresskit.wardrobe.ui.components.ColorDot
 import com.dresskit.wardrobe.ui.components.FullscreenPhotoDialog
 import com.dresskit.wardrobe.ui.components.WearActionButton
 import com.dresskit.wardrobe.ui.components.WearCountEditorDialog
+import com.dresskit.wardrobe.ui.components.resolveBgActionMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.dresskit.wardrobe.ui.theme.DressKitColors
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
@@ -109,6 +117,7 @@ fun ItemDetailScreen(
     onToggleFavorite: () -> Unit,
     onToggleExcludeFromOutfits: () -> Unit = {},
     onSelectRemoveBg: (Int) -> Unit,
+    onManualBgEdited: (Int, String) -> Unit = { _, _ -> },
     onSelectOriginal: () -> Unit,
     onSelectOrCreateCatalog: (Int) -> Unit = {},
     onMarkWorn: () -> Unit,
@@ -135,6 +144,7 @@ fun ItemDetailScreen(
     var fullscreenPhoto by remember { mutableStateOf<String?>(null) }
     var showDeleteItemDialog by remember { mutableStateOf(false) }
     var showWearCountEditor by remember { mutableStateOf(false) }
+    var editingBgPhotoIndex by remember(item.id) { mutableStateOf<Int?>(null) }
     var photoIndexToDelete by remember { mutableStateOf<Int?>(null) }
 
     if (showWearCountEditor) {
@@ -282,12 +292,22 @@ fun ItemDetailScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        val responsive = DressKitStyle.responsive()
+        val colLimit = if (responsive.singleColumnMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
+            Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+        } else Modifier
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 32.dp),
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(colLimit)
+                .padding(bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (photos.isNotEmpty()) {
@@ -363,6 +383,11 @@ fun ItemDetailScreen(
                     ?.isNotBlank() == true
                 val isCatalogSelected = !item.useOriginalPhotos && item.useCatalogPhotos && hasCurrentCatalog
                 val isRemoveBgSelected = !item.useOriginalPhotos && !isCatalogSelected
+                val bgActionMode = resolveBgActionMode(
+                    useOriginalPhotos = item.useOriginalPhotos,
+                    useCatalogPhotos = item.useCatalogPhotos,
+                    hasCatalogForSlot = hasCurrentCatalog
+                )
 
                 if (hasOrigPairs) {
                     Row(
@@ -372,14 +397,21 @@ fun ItemDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         DetailModeChip(
-                            label = if (isRemovingBg) {
-                                localizedText(lang, "Temizleniyor...", "Removing BG...", "Wird entfernt...", "Suppression...", "Eliminando...", "去背景中...")
-                            } else {
-                                localizedText(lang, "Arka Planı Kaldır", "Remove BG", "Hintergrund", "Sans fond", "Sin fondo", "去背景")
+                            label = when {
+                                isRemovingBg -> localizedText(lang, "Temizleniyor...", "Removing BG...", "Wird entfernt...", "Suppression...", "Eliminando...", "去背景中...")
+                                bgActionMode == BgActionMode.EDIT_BACKGROUND -> localizedText(lang, "Arka Planı Düzenle", "Edit Background")
+                                else -> localizedText(lang, "Arka Planı Kaldır", "Remove Background")
                             },
-                            icon = Icons.Outlined.AutoFixHigh,
+                            icon = if (bgActionMode == BgActionMode.EDIT_BACKGROUND) Icons.Outlined.Brush else Icons.Outlined.AutoFixHigh,
                             selected = isRemoveBgSelected,
-                            onClick = { onSelectRemoveBg(pagerState.currentPage) },
+                            onClick = {
+                                if (isRemovingBg || isTransformingStudio) return@DetailModeChip
+                                if (bgActionMode == BgActionMode.EDIT_BACKGROUND) {
+                                    editingBgPhotoIndex = pagerState.currentPage
+                                } else {
+                                    onSelectRemoveBg(pagerState.currentPage)
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         DetailModeChip(
@@ -940,6 +972,41 @@ fun ItemDetailScreen(
                     }
                 }
             }
+        }
+        }
+    }
+
+    val targetBgIdx = editingBgPhotoIndex
+    if (targetBgIdx != null) {
+        val origName = item.originalPhotoFileNames.getOrNull(targetBgIdx)
+            ?: item.photoFileNames.getOrNull(targetBgIdx)
+        val cutName = item.photoFileNames.getOrNull(targetBgIdx)
+        if (origName != null) {
+            BackgroundMaskEditorDialog(
+                originalFileName = origName,
+                currentCutoutFileName = cutName,
+                onApply = { editedBmp ->
+                    editingBgPhotoIndex = null
+                    scope.launch {
+                        val savedName = withContext(Dispatchers.IO) {
+                            try {
+                                ImageStorage.saveNewCutoutPngVariant(context, editedBmp)
+                            } finally {
+                                if (!editedBmp.isRecycled) editedBmp.recycle()
+                            }
+                        }
+                        onManualBgEdited(targetBgIdx, savedName)
+                        Toast.makeText(
+                            context,
+                            localizedText(lang, "Arka plan düzenlemesi uygulandı", "Background edit applied"),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onCancel = { editingBgPhotoIndex = null }
+            )
+        } else {
+            editingBgPhotoIndex = null
         }
     }
 }

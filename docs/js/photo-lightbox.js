@@ -87,14 +87,6 @@ export function openZoomablePhotoLightbox({
         </div>
       ` : ''}
     </div>
-
-    ${cleanPhotos.length ? `
-      <div class="zoom-lightbox-controls" id="zlControls" role="toolbar" aria-label="${localizedText(lang, 'Yakınlaştırma', 'Zoom controls')}">
-        <button type="button" class="zoom-lightbox-ctrl-btn" id="zlZoomOutBtn" aria-label="${localizedText(lang, 'Uzaklaştır', 'Zoom out')}">${svgIcon('remove', 18)}</button>
-        <button type="button" class="zoom-lightbox-reset-btn" id="zlResetBtn" aria-label="${localizedText(lang, 'Sıfırla', 'Reset zoom')}">1x</button>
-        <button type="button" class="zoom-lightbox-ctrl-btn" id="zlZoomInBtn" aria-label="${localizedText(lang, 'Yakınlaştır', 'Zoom in')}">${svgIcon('add', 18)}</button>
-      </div>
-    ` : ''}
   `;
 
   const stage = overlay.querySelector('#zlStage');
@@ -102,9 +94,6 @@ export function openZoomablePhotoLightbox({
   let imgEl = overlay.querySelector('#zlImg');
   const counterEl = overlay.querySelector('#zlCounter');
   const captionEl = overlay.querySelector('#zlCaption');
-  const zoomOutBtn = overlay.querySelector('#zlZoomOutBtn');
-  const resetBtn = overlay.querySelector('#zlResetBtn');
-  const zoomInBtn = overlay.querySelector('#zlZoomInBtn');
   const prevBtn = overlay.querySelector('#zlPrevBtn');
   const nextBtn = overlay.querySelector('#zlNextBtn');
 
@@ -127,9 +116,6 @@ export function openZoomablePhotoLightbox({
     }
     if (prevBtn) prevBtn.style.display = (cleanPhotos.length > 1 && !zoomed) ? '' : 'none';
     if (nextBtn) nextBtn.style.display = (cleanPhotos.length > 1 && !zoomed) ? '' : 'none';
-    if (resetBtn) resetBtn.textContent = zoomed ? `${scale.toFixed(1)}x` : '1x';
-    if (zoomOutBtn) zoomOutBtn.disabled = scale <= PHOTO_ZOOM_MIN + 0.01;
-    if (zoomInBtn) zoomInBtn.disabled = scale >= PHOTO_ZOOM_MAX - 0.01;
     if (dismissDragY > 0) {
       const alpha = Math.max(0.45, 0.94 - (dismissDragY / 360));
       overlay.style.background = `rgba(0, 0, 0, ${alpha.toFixed(3)})`;
@@ -214,18 +200,6 @@ export function openZoomablePhotoLightbox({
   overlay.querySelector('#zlCloseBtn')?.addEventListener('click', (e) => {
     e.stopPropagation();
     closeBox();
-  });
-  zoomOutBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    applyScaleAt(scale - 0.75);
-  });
-  zoomInBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    applyScaleAt(scale + 0.75);
-  });
-  resetBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    applyScaleAt(PHOTO_ZOOM_MIN);
   });
   prevBtn?.addEventListener('click', (e) => {
     e.stopPropagation();

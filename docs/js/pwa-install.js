@@ -50,11 +50,17 @@ export function initPwaInstall({ onUpdateUi, getLang, openModal, showToast }) {
   installBtn?.addEventListener('click', () => triggerInstallFlow({ getLang, openModal, showToast, onUpdateUi }));
 }
 
+export function isDesktopViewport() {
+  if (typeof window === 'undefined') return false;
+  const w = window.innerWidth || document.documentElement?.clientWidth || 0;
+  return w >= 1024;
+}
+
 export function syncInstallBannerCopy(lang, strings) {
   const banner = document.getElementById('installBanner');
   if (!banner) return;
   const dismissed = sessionStorage.getItem('dolabim_install_dismissed') === '1';
-  if (isStandalonePwa() || dismissed) {
+  if (isStandalonePwa() || dismissed || isDesktopViewport()) {
     banner.classList.add('hidden');
     return;
   }

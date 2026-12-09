@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Gönderi kaydetme ve Kaydedilenler sekmesi: Sosyal akıştaki gönderileri Paylaş tuşunun yanındaki yer imi ikonuyla kaydet ve Takip sekmesinin yanındaki Kaydedilenler kategorisinden kolayca ulaş.",
-        "Serbest yakınlaştırma (1x–8x) & yüksek çözünürlüklü fotoğraflar: Sosyal gönderi ve profil fotoğrafları çok daha net yüklenir; büyütme ekranında çift dokunuş, iki parmakla zoom ve sürükleyerek detaylı inceleyebilirsin.",
-        "Pürüzsüz dikey kaydırma & yanlışlıkla sekme kayma koruması: Sosyal fotoğraf üstünden akıcı aşağı/yukarı kaydırma ve yalnızca kasıtlı yatay harekette sayfa geçişi."
+        "El ile Arka Plan Düzenleme Fırçası: Arka planı kaldırdıktan sonra Arka Planı Düzenle tuşuyla fazlalıkları sil, yanlışlıkla silinen yerleri orijinal fotoğraftan geri getir, yakınlaştır ve geri/ileri al.",
+        "Kırpma ekranı alt buton düzeltmesi: Ürün fotoğrafı kırparken alttaki Kırpmadan Kullan ve Kırp & Ekle butonları her telefon boyutunda kesilmeden eksiksiz görünür.",
+        "Daha sade fotoğraf büyütme & kış ışıkları dengesi: Sosyal ve profil fotoğrafı büyütme ekranından alt zoom tuşları kaldırıldı; yılbaşı ışıkları ile Dolabım başlığı arası nefes boşluğu eklendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Save posts & Saved category: bookmark any social post right next to the Share button and revisit your saved looks in the new Saved tab next to Following.",
-        "1x–8x free zoom & high-resolution photos: sharper social posts and profile photos with pinch-to-zoom, double-tap, smooth pan, and desktop wheel zoom.",
-        "Fluid vertical photo scrolling & accidental swipe protection: scroll smoothly from anywhere on post photos while tabs only switch on deliberate horizontal swipes."
+        "Manual Background Brush Editor: after removing background, use Edit Background to erase leftover spots, restore from the original photo, zoom in, and undo/redo.",
+        "Cropper bottom button fix: Use Full and Crop & Add buttons now stay completely visible with comfortable bottom breathing room across all screen sizes and nav modes.",
+        "Cleaner photo lightbox & winter spacing: removed bottom zoom buttons while keeping pinch/double-tap zoom, and added subtle breathing room below top winter lights."
     )
 
     /**

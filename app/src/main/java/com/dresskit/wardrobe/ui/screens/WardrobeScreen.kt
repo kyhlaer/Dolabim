@@ -94,6 +94,7 @@ import com.dresskit.wardrobe.ui.components.FilterChipPill
 import com.dresskit.wardrobe.ui.components.GarmentCard
 import com.dresskit.wardrobe.ui.components.WinterTitleWithSantaHat
 import com.dresskit.wardrobe.ui.components.bouncyOverscroll
+import com.dresskit.wardrobe.ui.components.consumeRemainingHorizontalScroll
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import com.dresskit.wardrobe.ui.theme.appStrings
@@ -118,6 +119,7 @@ fun WardrobeScreen(
     val strings = appStrings()
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
+    val responsive = DressKitStyle.responsive()
     val isEn = lang != AppLanguage.TR
 
     var selectedCategory by rememberSaveable { mutableStateOf<ClothingCategory?>(null) }
@@ -334,6 +336,7 @@ fun WardrobeScreen(
 
             // Primary chips row: All | Favorites | Wishlist | Categories
             LazyRow(
+                modifier = Modifier.consumeRemainingHorizontalScroll(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(end = 12.dp)
             ) {
@@ -396,6 +399,7 @@ fun WardrobeScreen(
 
             // Subcategory quick row
             LazyRow(
+                modifier = Modifier.consumeRemainingHorizontalScroll(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(end = 12.dp)
             ) {
@@ -634,7 +638,7 @@ fun WardrobeScreen(
 
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Fixed(responsive.gridColumns),
                         modifier = Modifier
                             .fillMaxSize()
                             .bouncyOverscroll()
@@ -675,10 +679,10 @@ fun WardrobeScreen(
                                 )
                             },
                         contentPadding = PaddingValues(
-                            start = 20.dp,
-                            end = 20.dp,
+                            start = responsive.horizontalPadding,
+                            end = responsive.horizontalPadding,
                             top = 4.dp,
-                            bottom = 114.dp
+                            bottom = responsive.bottomClearanceWithFab
                         ),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -995,6 +999,7 @@ private fun EmptyWardrobeBox(
 ) {
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
+    val responsive = DressKitStyle.responsive()
 
     Box(
         modifier = Modifier

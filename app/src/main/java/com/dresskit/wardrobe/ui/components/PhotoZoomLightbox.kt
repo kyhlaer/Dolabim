@@ -3,7 +3,6 @@ package com.dresskit.wardrobe.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -25,9 +24,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +58,6 @@ import com.dresskit.wardrobe.data.SocialProfileService
 import com.dresskit.wardrobe.model.localizedText
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
-import java.util.Locale
 import kotlin.math.abs
 
 object PhotoZoomMath {
@@ -421,59 +417,6 @@ fun ZoomablePhotoLightboxDialog(
                         contentDescription = localizedText(lang, "Kapat", "Close"),
                         tint = Color.White
                     )
-                }
-            }
-
-            // Bottom floating zoom controls (- / 1x / +)
-            if (safePhotos.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.Black.copy(alpha = 0.62f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 24.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        IconButton(
-                            onClick = { applyScale(PhotoZoomMath.stepZoomScale(scale, -0.75f)) },
-                            enabled = scale > PhotoZoomMath.MIN_SCALE + 0.01f,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Remove,
-                                contentDescription = localizedText(lang, "Uzaklaştır", "Zoom out"),
-                                tint = if (scale > PhotoZoomMath.MIN_SCALE + 0.01f) Color.White else Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            text = if (scale <= 1.02f) "1x" else String.format(Locale.US, "%.1fx", scale),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { applyScale(PhotoZoomMath.MIN_SCALE) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                        IconButton(
-                            onClick = { applyScale(PhotoZoomMath.stepZoomScale(scale, 0.75f)) },
-                            enabled = scale < PhotoZoomMath.MAX_SCALE - 0.01f,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = localizedText(lang, "Yakınlaştır", "Zoom in"),
-                                tint = if (scale < PhotoZoomMath.MAX_SCALE - 0.01f) Color.White else Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
                 }
             }
         }

@@ -663,36 +663,36 @@ fun WhatsNewDialog(
             listOf(
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.AutoAwesome,
-                    title = "Gönderi Kaydetme & Kaydedilenler",
-                    description = "Beğendiğin gönderileri Paylaş tuşunun yanındaki yer imi ikonuyla kaydet; Takip sekmesinin yanındaki Kaydedilenler bölümünden anında ulaş."
+                    title = "El ile Arka Plan Düzenleme Fırçası",
+                    description = "Arka planı kaldırdıktan sonra Arka Planı Düzenle tuşuyla fazlalıkları sil, yanlışlıkla silinen kısımları orijinal fotoğraftan geri getir ve ince kenarları yakınlaştırıp düzelt."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.NewReleases,
-                    title = "Yüksek Çözünürlüklü Fotoğraflar & 1x–8x Zoom",
-                    description = "Sosyal gönderi ve profil fotoğrafları çok daha net yüklenir; büyütme ekranında çift dokunuş, parmakla yakınlaştırma ve serbest kaydırma eklendi."
+                    title = "Kırpma Ekranı Alt Buton Düzeltmesi",
+                    description = "Ürün fotoğrafı kırparken alttaki Kırpmadan Kullan ve Kırp & Ekle butonları her telefon boyutunda kesilmeden eksiksiz görünür."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.Explore,
-                    title = "Akıcı Fotoğraf Kaydırma & Hassas Sekme Geçişi",
-                    description = "Sosyal akışta fotoğrafların tam ortasından dikey kaydırma pürüzsüz çalışır; dikey veya hafif çapraz hareketlerde sayfa artık yanlışlıkla kaymaz."
+                    title = "Daha Sade Büyütme & Kış Işıkları Dengesi",
+                    description = "Fotoğraf büyütme ekranındaki alt zoom tuşları kaldırıldı (parmakla/çift dokunuşla zoom sürer); üst yılbaşı ışıkları ile Dolabım başlığı arasına nefes boşluğu eklendi."
                 )
             )
         } else {
             listOf(
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.AutoAwesome,
-                    title = "Post Bookmarks & Saved Tab",
-                    description = "Save favorite posts with the bookmark icon next to Share and browse them anytime from the new Saved category right next to Following."
+                    title = "Manual Background Brush Editor",
+                    description = "After removing background, use Edit Background to erase leftover spots, restore fabric from the original photo, zoom in, and undo/redo."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.NewReleases,
-                    title = "High-Resolution Photos & 1x–8x Zoom",
-                    description = "Sharper social posts and profile photos with smooth pinch-to-zoom, double-tap toggle, and full panning inside the photo viewer."
+                    title = "Cropper Bottom Button Fix",
+                    description = "Use Full and Crop & Add buttons now stay completely visible with comfortable bottom spacing across all screen sizes."
                 ),
                 WhatsNewFeatureCard(
                     icon = Icons.Outlined.Explore,
-                    title = "Smooth Photo Scrolling & Swipe Lock",
-                    description = "Scroll vertically right from the center of social photos while accidental diagonal tab switches are cleanly prevented."
+                    title = "Cleaner Photo Viewer & Winter Spacing",
+                    description = "Removed bottom zoom buttons while keeping pinch and double-tap zoom, and added subtle breathing room below top winter lights."
                 )
             )
         }

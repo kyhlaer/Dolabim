@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -84,6 +85,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -114,6 +116,7 @@ import com.dresskit.wardrobe.ui.components.HarmonyScoreBadge
 import com.dresskit.wardrobe.ui.components.RemoteAdSlotBanner
 import com.dresskit.wardrobe.ui.components.WinterTitleWithSantaHat
 import com.dresskit.wardrobe.ui.components.bouncyOverscroll
+import com.dresskit.wardrobe.ui.components.consumeRemainingHorizontalScroll
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import com.dresskit.wardrobe.ui.theme.appStrings
@@ -151,6 +154,12 @@ fun InspirationScreen(
     val strings = appStrings()
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
+    val responsive = DressKitStyle.responsive()
+    val headerLimitMod = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    } else {
+        Modifier
+    }
     val closetItems = remember(items) { items.filter { !it.isWishlist } }
 
     var localGender by rememberSaveable {
@@ -284,12 +293,14 @@ fun InspirationScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DressKitStyle.canvasBg())
+            .background(DressKitStyle.canvasBg()),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .then(headerLimitMod)
+                .padding(horizontal = responsive.horizontalPadding)
         ) {
             Spacer(modifier = Modifier.height(18.dp))
             Row(
@@ -395,7 +406,12 @@ fun InspirationScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .bouncyOverscroll(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 112.dp),
+                contentPadding = PaddingValues(
+                    start = responsive.horizontalPadding,
+                    end = responsive.horizontalPadding,
+                    top = 0.dp,
+                    bottom = responsive.bottomClearanceNoFab
+                ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item(key = "inspiration_controls_stack") {
@@ -407,8 +423,11 @@ fun InspirationScreen(
                     }
                     val capsuleBg = DressKitStyle.secondarySurface()
 
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(headerLimitMod),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // 3. Yüz & Ten Rengi Uyum Analizi kartı (Stil Keşfi'nin hemen üstünde)
@@ -804,6 +823,7 @@ fun InspirationScreen(
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     LazyRow(
                                         state = catRowState,
+                                        modifier = Modifier.consumeRemainingHorizontalScroll(),
                                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                                         contentPadding = PaddingValues(start = 10.dp, end = 22.dp)
                                     ) {
@@ -837,6 +857,7 @@ fun InspirationScreen(
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     LazyRow(
                                         state = seasonRowState,
+                                        modifier = Modifier.consumeRemainingHorizontalScroll(),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         contentPadding = PaddingValues(start = 10.dp, end = 22.dp)
                                     ) {
@@ -870,6 +891,7 @@ fun InspirationScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 if (remoteConfig.isBannerVisible("lookbook_top")) {
@@ -882,146 +904,40 @@ fun InspirationScreen(
                     }
                 }
 
-                items(filtered, key = { it.id }) { look ->
-                    val skinMatch = remember(look.id, activePersonalProfile) {
-                        activePersonalProfile?.let { prof ->
-                            LookbookCatalog.computeLookSkinToneMatch(
-                                paletteColors = look.paletteColors,
-                                flatteringColors = prof.flatteringColors.toSet(),
-                                avoidColors = prof.avoidColors.toSet()
-                            )
-                        }
+                if (responsive.inspirationColumns <= 1) {
+                    items(filtered, key = { it.id }) { look ->
+                        InspirationLookCard(
+                            look = look,
+                            lang = lang,
+                            activePersonalProfile = activePersonalProfile,
+                            primaryInk = primaryInk,
+                            secondaryInk = secondaryInk,
+                            compact = false,
+                            onClick = { zoomedLook = look },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { zoomedLook = look },
-                        shape = RoundedCornerShape(DressKitStyle.cardCorner()),
-                        color = DressKitStyle.cardSurface(),
-                        border = BorderStroke(DressKitStyle.borderWidth(), DressKitStyle.borderColor()),
-                        shadowElevation = if (DressKitStyle.isStreet()) 0.dp else 1.dp
-                    ) {
-                        Column {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(256.dp)
-                                    .clip(
-                                        RoundedCornerShape(
-                                            topStart = DressKitStyle.cardCorner(),
-                                            topEnd = DressKitStyle.cardCorner()
-                                        )
-                                    )
-                                    .background(DressKitStyle.photoBoxSurface())
-                            ) {
-                                AsyncImage(
-                                    model = look.imageUrl,
-                                    contentDescription = if (lang == AppLanguage.TR) look.trTitle else look.enTitle,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                } else {
+                    val rows = filtered.chunked(responsive.inspirationColumns)
+                    items(rows, key = { row -> row.joinToString("_") { it.id } }) { rowLooks ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            rowLooks.forEach { look ->
+                                InspirationLookCard(
+                                    look = look,
+                                    lang = lang,
+                                    activePersonalProfile = activePersonalProfile,
+                                    primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk,
+                                    compact = true,
+                                    onClick = { zoomedLook = look },
+                                    modifier = Modifier.weight(1f)
                                 )
-
-                                Surface(
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(12.dp),
-                                    shape = RoundedCornerShape(DressKitStyle.chipCorner()),
-                                    color = DressKitStyle.cardSurface().copy(alpha = 0.92f)
-                                ) {
-                                    Text(
-                                        text = look.category.label(lang),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = primaryInk,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-
-                                HarmonyScoreBadge(
-                                    score = look.harmonyPercent,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(12.dp)
-                                )
-
-                                if (skinMatch != null) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(12.dp),
-                                        shape = RoundedCornerShape(DressKitStyle.chipCorner()),
-                                        color = Color(0xFF14161A).copy(alpha = 0.78f)
-                                    ) {
-                                        Text(
-                                            text = "${localizedText(lang, "Ten Uyumu", "Skin Match", "Hautton", "Teint", "Tono", "肤色匹配")} %$skinMatch",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
                             }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (lang == AppLanguage.TR) look.trTitle else look.enTitle,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = primaryInk,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        look.colorDots.forEach { dot ->
-                                            ColorDot(color = dot, size = 12.dp)
-                                        }
-                                    }
-                                }
-
-                                Text(
-                                    text = if (lang == AppLanguage.TR) look.trPalette else look.enPalette,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = DressKitStyle.accentColor()
-                                )
-
-                                val pieces = if (lang == AppLanguage.TR) look.trPieces else look.enPieces
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    pieces.forEach { piece ->
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = secondaryInk,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Text(
-                                                text = piece,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = secondaryInk
-                                            )
-                                        }
-                                    }
-                                }
-
-                                val tipText = if (lang == AppLanguage.TR) look.trTip else look.enTip
-                                if (tipText.isNotBlank()) {
-                                    Text(
-                                        text = tipText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = secondaryInk,
-                                        modifier = Modifier.padding(top = 2.dp)
-                                    )
-                                }
+                            repeat(responsive.inspirationColumns - rowLooks.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -1422,7 +1338,10 @@ private fun LookbookSwipeDiscoveryDialog(
                 }
 
                 // 3 Tabs: Explore / Liked / Passed
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    modifier = Modifier.consumeRemainingHorizontalScroll(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     item {
                         FilterChipPill(
                             label = localizedText(lang, "Keşfet (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Discover (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Entdecken (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Découvrir (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Explorar (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "发现 (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})"),
@@ -1551,7 +1470,7 @@ private fun LookbookSwipeDiscoveryDialog(
                                         }
                                         .pointerInput(activeLook.id) {
                                             val minHorizPx = SwipeAxisLock.MIN_HORIZONTAL_THRESHOLD_DP.dp.toPx()
-                                            val vertSlopPx = viewConfiguration.touchSlop
+                                            val vertSlopPx = SwipeAxisLock.VERTICAL_LOCK_THRESHOLD_DP.dp.toPx()
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false)
                                                 val pointerId = down.id
@@ -1890,6 +1809,167 @@ private fun SwipeHistoryList(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspirationLookCard(
+    look: LookbookItem,
+    lang: AppLanguage,
+    activePersonalProfile: PersonalColorProfile?,
+    primaryInk: Color,
+    secondaryInk: Color,
+    compact: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val skinMatch = remember(look.id, activePersonalProfile) {
+        activePersonalProfile?.let { prof ->
+            LookbookCatalog.computeLookSkinToneMatch(
+                paletteColors = look.paletteColors,
+                flatteringColors = prof.flatteringColors.toSet(),
+                avoidColors = prof.avoidColors.toSet()
+            )
+        }
+    }
+    Surface(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(DressKitStyle.cardCorner()),
+        color = DressKitStyle.cardSurface(),
+        border = BorderStroke(DressKitStyle.borderWidth(), DressKitStyle.borderColor()),
+        shadowElevation = if (DressKitStyle.isStreet()) 0.dp else 1.dp
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 212.dp else 256.dp)
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = DressKitStyle.cardCorner(),
+                            topEnd = DressKitStyle.cardCorner()
+                        )
+                    )
+                    .background(DressKitStyle.photoBoxSurface())
+            ) {
+                AsyncImage(
+                    model = look.imageUrl,
+                    contentDescription = if (lang == AppLanguage.TR) look.trTitle else look.enTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(if (compact) 8.dp else 12.dp),
+                    shape = RoundedCornerShape(DressKitStyle.chipCorner()),
+                    color = DressKitStyle.cardSurface().copy(alpha = 0.92f)
+                ) {
+                    Text(
+                        text = look.category.label(lang),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                HarmonyScoreBadge(
+                    score = look.harmonyPercent,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(if (compact) 8.dp else 12.dp)
+                )
+
+                if (skinMatch != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(if (compact) 8.dp else 12.dp),
+                        shape = RoundedCornerShape(DressKitStyle.chipCorner()),
+                        color = Color(0xFF14161A).copy(alpha = 0.78f)
+                    ) {
+                        Text(
+                            text = "${localizedText(lang, "Ten Uyumu", "Skin Match", "Hautton", "Teint", "Tono", "肤色匹配")} %$skinMatch",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(if (compact) 12.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (lang == AppLanguage.TR) look.trTitle else look.enTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = primaryInk,
+                        maxLines = if (compact) 2 else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        look.colorDots.take(if (compact) 3 else 5).forEach { dot ->
+                            ColorDot(color = dot, size = if (compact) 10.dp else 12.dp)
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (lang == AppLanguage.TR) look.trPalette else look.enPalette,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DressKitStyle.accentColor(),
+                    maxLines = if (compact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val pieces = if (lang == AppLanguage.TR) look.trPieces else look.enPieces
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    pieces.take(if (compact) 3 else pieces.size).forEach { piece ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = secondaryInk,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = piece,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryInk,
+                                maxLines = if (compact) 1 else 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                val tipText = if (lang == AppLanguage.TR) look.trTip else look.enTip
+                if (tipText.isNotBlank() && !compact) {
+                    Text(
+                        text = tipText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryInk,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                 }
             }
         }

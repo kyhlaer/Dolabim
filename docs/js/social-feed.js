@@ -124,7 +124,18 @@ function formatFeedFsError(status, dataOrText, actionLabel) {
   return `${actionLabel}: ${friendly}`;
 }
 
+const FEED_BLOCKED_CACHE_TTL_MS = 15000;
+const feedBlockedCache = new Map();
+
+export function invalidateFeedBlockedCache() {
+  feedBlockedCache.clear();
+}
+
 async function fetchFeedBlockedUids(idToken, myUid) {
+  const cached = feedBlockedCache.get(myUid);
+  if (cached && (Date.now() - cached.fetchedAtMs) < FEED_BLOCKED_CACHE_TTL_MS) {
+    return cached.blocked;
+  }
   const [byMeDocs, againstMeDocs] = await Promise.all([
     queryBySingleField(idToken, 'blocks', 'blockerUid', myUid),
     queryBySingleField(idToken, 'blocks', 'blockedUid', myUid)
@@ -132,6 +143,7 @@ async function fetchFeedBlockedUids(idToken, myUid) {
   const blocked = new Set();
   byMeDocs.forEach((d) => { const u = fsStr(d?.fields, 'blockedUid'); if (u) blocked.add(u); });
   againstMeDocs.forEach((d) => { const u = fsStr(d?.fields, 'blockerUid'); if (u) blocked.add(u); });
+  feedBlockedCache.set(myUid, { blocked, fetchedAtMs: Date.now() });
   return blocked;
 }
 

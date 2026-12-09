@@ -319,6 +319,16 @@ object ImageStorage {
         return newCutoutName
     }
 
+    fun saveNewCutoutPngVariant(context: Context, cutoutBitmap: Bitmap): String {
+        val newCutoutName = "bgrm_edit_${UUID.randomUUID()}.png"
+        val outFile = getPhotoFile(context, newCutoutName)
+        FileOutputStream(outFile).use { fos ->
+            cutoutBitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        enforceOwnerOnlyPermissions(outFile)
+        return newCutoutName
+    }
+
     fun saveNewCatalogVariant(context: Context, catalogBitmap: Bitmap): String {
         val newCatalogName = "catalog_${UUID.randomUUID()}.jpg"
         writeCompressedJpeg(context, catalogBitmap, newCatalogName)
@@ -382,11 +392,12 @@ object ImageStorage {
                 for (x in 0 until w) {
                     val idx = rowOff + x
                     val px = pixels[idx]
+                    val a = (px ushr 24) and 0xFF
                     val r = (px shr 16) and 0xFF
                     val g = (px shr 8) and 0xFF
                     val b = px and 0xFF
-                    // Foreground = not pure studio white (#FFFFFF)
-                    val foreground = !(r >= 246 && g >= 246 && b >= 246)
+                    // Foreground = opaque and not pure studio white (#FFFFFF)
+                    val foreground = a >= 128 && !(r >= 246 && g >= 246 && b >= 246)
                     if (foreground) {
                         isFg[idx] = true
                         fgCount++

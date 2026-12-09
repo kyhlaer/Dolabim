@@ -46,13 +46,16 @@ import {
 import {
   applyFetchedPriceToItem,
   calculateDiscountPercent,
+  cleanBrandForNotes,
   fetchProductMetadata,
   fetchProductPrice,
   isPriceReminderEnabled,
   isSafeProductUrl,
   markAutoPriceCheckDone,
   requestPriceNotificationPermission,
+  resolveFetchedBrandNote,
   setPriceReminderEnabled,
+  shouldApplyAutoGarmentName,
   shouldRunAutoPriceCheck,
   showPriceDropBrowserNotification,
   upgradeHttpToHttps
@@ -128,6 +131,7 @@ import {
   triggerInstallFlow
 } from './pwa-install.js';
 import { openCropperQueueModal, openSingleDataUrlCropModal } from './cropper-modal.js';
+import { openBackgroundMaskEditorModal, resolveBgActionMode } from './bg-mask-editor.js';
 import { openVirtualTryOn3DModal } from './tryon3d-modal.js';
 import { svgIcon } from './icons.js';
 import {
@@ -608,7 +612,124 @@ function applyThemeAndLanguage() {
     const lblEl = document.getElementById('socialPostFabLabel');
     if (lblEl) lblEl.textContent = lbl;
   }
+  syncDesktopSidebar();
   syncInstallBannerCopy(getLang(), st);
+}
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'dolabim_sidebar_collapsed';
+
+function isDesktopSidebarCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function applyDesktopSidebarCollapsed(collapsed, persist = false) {
+  const isCol = Boolean(collapsed);
+  document.body?.classList.toggle('sidebar-collapsed', isCol);
+  if (persist) {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, isCol ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }
+  const toggleBtn = document.getElementById('desktopSidebarToggle');
+  if (toggleBtn) {
+    const lang = getLang();
+    const label = isCol
+      ? localizedText(lang, 'Menüyü genişlet', 'Expand menu')
+      : localizedText(lang, 'Menüyü küçült', 'Collapse menu');
+    toggleBtn.setAttribute('aria-expanded', String(!isCol));
+    toggleBtn.setAttribute('aria-label', label);
+    toggleBtn.setAttribute('data-tooltip', label);
+    toggleBtn.title = '';
+  }
+  window.dispatchEvent(new CustomEvent('dolabim:sidebar-toggled', { detail: { collapsed: isCol } }));
+}
+
+function syncDesktopSidebar() {
+  const sidebar = document.getElementById('desktopSidebar');
+  if (!sidebar) return;
+  const st = S();
+  const lang = getLang();
+  const isCol = document.body?.classList.contains('sidebar-collapsed') || false;
+  const toggleBtn = document.getElementById('desktopSidebarToggle');
+  if (toggleBtn) {
+    const tLbl = isCol
+      ? localizedText(lang, 'Menüyü genişlet', 'Expand menu')
+      : localizedText(lang, 'Menüyü küçült', 'Collapse menu');
+    toggleBtn.setAttribute('aria-expanded', String(!isCol));
+    toggleBtn.setAttribute('aria-label', tLbl);
+    toggleBtn.setAttribute('data-tooltip', tLbl);
+    toggleBtn.title = '';
+  }
+  const navLabels = [
+    st.appTitle,
+    st.tabOutfits,
+    st.tabSocial || localizedText(lang, 'Sosyal', 'Social'),
+    localizedText(lang, 'Kombin İlhamı', 'Inspiration'),
+    st.tabSummary
+  ];
+  const brandTitle = document.getElementById('desktopBrandTitle');
+  if (brandTitle) brandTitle.textContent = st.appTitle;
+
+  navLabels.forEach((lbl, idx) => {
+    const lblEl = document.getElementById(`desktopNavLabel${idx}`);
+    if (lblEl) lblEl.textContent = lbl;
+    const btn = document.getElementById(`desktopNav${idx}`);
+    if (btn) {
+      btn.classList.toggle('active', idx === currentTab);
+      btn.setAttribute('aria-current', idx === currentTab ? 'page' : 'false');
+      btn.setAttribute('data-tooltip', lbl);
+      btn.setAttribute('aria-label', lbl);
+      btn.title = isCol ? '' : lbl;
+    }
+  });
+
+  const ctaBtn = document.getElementById('desktopPrimaryCta');
+  const ctaLbl = document.getElementById('desktopPrimaryCtaLabel');
+  if (ctaBtn && ctaLbl) {
+    const isSocial = currentTab === 2;
+    const text = isSocial
+      ? localizedText(lang, 'Paylaş', 'Share')
+      : localizedText(lang, 'Kıyafet Ekle', 'Add Garment');
+    ctaLbl.textContent = text;
+    ctaBtn.dataset.action = isSocial ? 'social' : 'garment';
+    ctaBtn.setAttribute('data-tooltip', text);
+    ctaBtn.setAttribute('aria-label', text);
+    ctaBtn.title = isCol ? '' : text;
+  }
+
+  const profBtn = document.getElementById('desktopProfileBtn');
+  const profLbl = document.getElementById('desktopProfileLabel');
+  const profIcon = document.getElementById('desktopProfileIcon');
+  const localProf = loadLocalProfile();
+  const profText = localProf?.username
+    ? `@${localProf.username}`
+    : localizedText(lang, 'Profil', 'Profile');
+  if (profLbl) profLbl.textContent = profText;
+  if (profBtn) {
+    profBtn.setAttribute('data-tooltip', profText);
+    profBtn.setAttribute('aria-label', profText);
+    profBtn.title = isCol ? '' : profText;
+  }
+  if (profIcon) {
+    const av = safeImgSrc(localProf?.avatarThumbBase64 || localProf?.avatarBase64 || '');
+    profIcon.innerHTML = av
+      ? `<img src="${esc(av)}" alt="" />`
+      : svgIcon('person', 19);
+  }
+  const setBtn = document.getElementById('desktopSettingsBtn');
+  const setLbl = document.getElementById('desktopSettingsLabel');
+  if (setLbl) setLbl.textContent = st.settingsTitle;
+  if (setBtn) {
+    setBtn.setAttribute('data-tooltip', st.settingsTitle);
+    setBtn.setAttribute('aria-label', st.settingsTitle);
+    setBtn.title = isCol ? '' : st.settingsTitle;
+  }
 }
 
 function switchTab(tabIdx, { fromHistory = false, swipeDir = null, fromDock = false } = {}) {
@@ -634,6 +755,9 @@ function switchTab(tabIdx, { fromHistory = false, swipeDir = null, fromDock = fa
     ? null
     : (swipeDir || (next > prevTab ? 'left' : 'right'));
   if (effectiveSwipeDir && mainContent) {
+    resetTabGestureState?.();
+    clearBounceImmediate(mainContent);
+    mainContent.classList.remove('tab-enter-left', 'tab-enter-right');
     const rect = mainContent.getBoundingClientRect();
     const exitLayer = document.createElement('div');
     exitLayer.className = `tab-exit-layer ${effectiveSwipeDir === 'left' ? 'tab-exit-left' : 'tab-exit-right'}`;
@@ -647,6 +771,10 @@ function switchTab(tabIdx, { fromHistory = false, swipeDir = null, fromDock = fa
     exitLayer.appendChild(inner);
     document.body.appendChild(exitLayer);
     setTimeout(() => exitLayer.remove(), 350);
+  } else {
+    resetTabGestureState?.();
+    clearBounceImmediate(mainContent);
+    mainContent?.classList.remove('tab-enter-left', 'tab-enter-right');
   }
   if (!fromHistory && next !== prevTab) {
     tabBackStack.push(prevTab);
@@ -672,14 +800,24 @@ function switchTab(tabIdx, { fromHistory = false, swipeDir = null, fromDock = fa
   document.querySelectorAll('.dock-btn').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.tab) === currentTab);
   });
+  syncDesktopSidebar();
   renderCurrentTab();
   programmaticScrollUntil = Date.now() + 250;
   window.scrollTo({ top: 0, behavior: 'auto' });
   if (effectiveSwipeDir && mainContent) {
     const cls = effectiveSwipeDir === 'left' ? 'tab-enter-left' : 'tab-enter-right';
+    clearTimeout(tabEnterAnimTimer);
     mainContent.classList.remove('tab-enter-left', 'tab-enter-right');
+    clearBounceImmediate(mainContent);
     void mainContent.offsetWidth;
     mainContent.classList.add(cls);
+    const cleanupEnterAnim = () => {
+      clearTimeout(tabEnterAnimTimer);
+      tabEnterAnimTimer = null;
+      mainContent?.classList.remove('tab-enter-left', 'tab-enter-right');
+    };
+    mainContent.addEventListener('animationend', cleanupEnterAnim, { once: true });
+    tabEnterAnimTimer = setTimeout(cleanupEnterAnim, 230);
   }
 }
 
@@ -727,6 +865,9 @@ function installBackNavigationHandler() {
 }
 
 const bounceReleaseTimers = new WeakMap();
+let resetTabGestureState = null;
+let tabEnterAnimTimer = null;
+let tabSwipeGesturesInstalled = false;
 
 function dampOverscroll(rawDelta, maxPx = 56) {
   if (!rawDelta) return 0;
@@ -739,6 +880,11 @@ function applyBounceTransform(el, tx, ty, sx = 1, sy = 1, origin = '50% 50%') {
   if (prevTimer) {
     clearTimeout(prevTimer);
     bounceReleaseTimers.delete(el);
+  }
+  if (el === mainContent) {
+    clearTimeout(tabEnterAnimTimer);
+    tabEnterAnimTimer = null;
+    el.classList.remove('tab-enter-left', 'tab-enter-right');
   }
   el.style.transition = 'none';
   el.style.willChange = 'transform';
@@ -776,7 +922,8 @@ function releaseBounce(el) {
 }
 
 function installTabSwipeGestures() {
-  if (!mainContent) return;
+  if (!mainContent || tabSwipeGesturesInstalled) return;
+  tabSwipeGesturesInstalled = true;
   let startX = 0, startY = 0, lastX = 0, lastY = 0, startTime = 0;
   let tracking = false;
   let lock = null; // null | 'x' | 'y'
@@ -790,13 +937,33 @@ function installTabSwipeGestures() {
   let wheelPullX = 0;
   let wheelReleaseTimer = null;
 
+  resetTabGestureState = () => {
+    tracking = false;
+    lock = null;
+    if (rowScrollInfo?.el && didBounceX) clearBounceImmediate(rowScrollInfo.el);
+    if (activeModalBody && didBounceY) clearBounceImmediate(activeModalBody);
+    rowScrollInfo = null;
+    activeModalBody = null;
+    rawPullY = 0;
+    rawPullX = 0;
+    didBounceY = false;
+    didBounceX = false;
+    wheelPullY = 0;
+    wheelPullX = 0;
+    if (wheelReleaseTimer) {
+      clearTimeout(wheelReleaseTimer);
+      wheelReleaseTimer = null;
+    }
+    clearBounceImmediate(mainContent);
+  };
+
   const inspectHorizontalTarget = (target, rootBoundary) => {
     let el = target instanceof Element ? target : null;
     while (el && el !== rootBoundary && el !== document.documentElement) {
-      if (el.matches('.swipe-stage, .canvas-stage, .social-carousel, .chip-row, .zoom-lightbox-backdrop, .avatar-lightbox-backdrop, .modal-backdrop, input, textarea, select, [data-no-tab-swipe]')) {
+      if (el.matches('.swipe-stage, .canvas-stage, .social-carousel, .chip-row, .look-filter-row, .look-filter-capsule, .color-swatch-strip, .zoom-lightbox-backdrop, .avatar-lightbox-backdrop, .modal-backdrop, input, textarea, select, [data-no-tab-swipe]')) {
         return { el, isInteractiveStage: true };
       }
-      if (el.scrollWidth > el.clientWidth + 4) {
+      if (el.scrollWidth > el.clientWidth + 2) {
         const ox = window.getComputedStyle(el).overflowX;
         if (ox === 'auto' || ox === 'scroll') return { el, isInteractiveStage: false };
       }
@@ -853,16 +1020,17 @@ function installTabSwipeGestures() {
     didBounceX = false;
   }, { passive: true });
 
-  const SWIPE_HORIZONTAL_RATIO = 2.3;
-  const SWIPE_LOCK_HORIZONTAL_PX = 40;
-  const SWIPE_LOCK_VERTICAL_PX = 14;
-  const SWIPE_TRIGGER_HORIZONTAL_PX = 72;
+  const SWIPE_HORIZONTAL_RATIO = 2.8;
+  const SWIPE_LOCK_HORIZONTAL_PX = 56;
+  const SWIPE_LOCK_VERTICAL_PX = 12;
+  const SWIPE_TRIGGER_HORIZONTAL_PX = 88;
 
   const resolveTouchSwipeAxis = (dx, dy, minHorizPx = SWIPE_LOCK_HORIZONTAL_PX, minVertPx = SWIPE_LOCK_VERTICAL_PX) => {
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
+    if (absY >= minVertPx) return 'y';
     if (absX >= minHorizPx && absX > absY * SWIPE_HORIZONTAL_RATIO) return 'x';
-    if (absY > minVertPx || (absX >= minHorizPx && absX <= absY * SWIPE_HORIZONTAL_RATIO)) return 'y';
+    if (absX >= minHorizPx && absX <= absY * SWIPE_HORIZONTAL_RATIO) return 'y';
     return null;
   };
 
@@ -888,7 +1056,7 @@ function installTabSwipeGestures() {
     if (lock === 'y') {
       if (activeModalBody) {
         const atTop = activeModalBody.scrollTop <= 1;
-        const atBottom = activeModalBody.scrollTop + activeModalBody.clientHeight >= activeModalBody.scrollHeight - 2;
+        const atBottom = Math.ceil(activeModalBody.scrollTop + activeModalBody.clientHeight) >= activeModalBody.scrollHeight - 3;
         if ((atTop && stepY > 0) || (atBottom && stepY < 0) || rawPullY !== 0) {
           const nextPull = rawPullY + stepY;
           if ((rawPullY > 0 && nextPull <= 0) || (rawPullY < 0 && nextPull >= 0)) {
@@ -915,9 +1083,9 @@ function installTabSwipeGestures() {
 
       const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
       const viewH = window.innerHeight || document.documentElement.clientHeight || 844;
-      const docH = document.documentElement.scrollHeight || viewH;
+      const docH = Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0, viewH);
       const atTop = scrollTop <= 1;
-      const atBottom = scrollTop + viewH >= docH - 2;
+      const atBottom = Math.ceil(scrollTop + viewH) >= docH - 3;
       if ((atTop && stepY > 0) || (atBottom && stepY < 0) || rawPullY !== 0) {
         const nextPull = rawPullY + stepY;
         if ((rawPullY > 0 && nextPull <= 0) || (rawPullY < 0 && nextPull >= 0)) {
@@ -942,37 +1110,20 @@ function installTabSwipeGestures() {
       return;
     }
 
-    // lock === 'x'
+    // lock === 'x': completely ignore tab swipe if touch began in any horizontal container
     if (rowScrollInfo) {
-      if (rowScrollInfo.isInteractiveStage) return;
-      const hEl = rowScrollInfo.el;
-      const atLeft = hEl.scrollLeft <= 1;
-      const atRight = hEl.scrollLeft + hEl.clientWidth >= hEl.scrollWidth - 2;
-      if ((atLeft && stepX > 0) || (atRight && stepX < 0) || rawPullX !== 0) {
-        const nextPullX = rawPullX + stepX;
-        if ((rawPullX > 0 && nextPullX <= 0) || (rawPullX < 0 && nextPullX >= 0)) {
-          rawPullX = 0;
-          clearBounceImmediate(hEl);
-          didBounceX = false;
-        } else {
-          rawPullX = Math.max(-200, Math.min(200, nextPullX));
-          const xOff = dampOverscroll(rawPullX, 42);
-          const stretchX = 1 + (Math.abs(xOff) / 42) * 0.022;
-          applyBounceTransform(
-            hEl,
-            xOff * 0.65,
-            0,
-            stretchX,
-            1,
-            xOff >= 0 ? '0% 50%' : '100% 50%'
-          );
-          didBounceX = true;
-        }
-      }
       return;
     }
 
     if (activeModalBody) return;
+    if (Math.abs(dy) >= SWIPE_LOCK_VERTICAL_PX) {
+      lock = 'y';
+      if (didBounceX) {
+        clearBounceImmediate(mainContent);
+        didBounceX = false;
+      }
+      return;
+    }
 
     // Horizontal bounce or preview pull on tabs
     const isOuterEdge = (currentTab === 0 && dx > 0) || (currentTab === 4 && dx < 0);
@@ -1015,12 +1166,21 @@ function installTabSwipeGestures() {
       releaseBounce(modalBodySnapshot || mainContent);
     }
 
-    if (rowSnapshot && !rowSnapshot.isInteractiveStage) {
+    if (rowSnapshot) {
       if (bouncedX) releaseBounce(rowSnapshot.el);
       return;
     }
 
-    if (!cancelled && !modalBodySnapshot && !rowSnapshot && wasLockedX && dt < 700 && Math.abs(dx) >= SWIPE_TRIGGER_HORIZONTAL_PX && Math.abs(dx) > Math.abs(dy) * SWIPE_HORIZONTAL_RATIO) {
+    if (
+      !cancelled &&
+      !modalBodySnapshot &&
+      !rowSnapshot &&
+      wasLockedX &&
+      dt < 700 &&
+      Math.abs(dx) >= SWIPE_TRIGGER_HORIZONTAL_PX &&
+      Math.abs(dx) > Math.abs(dy) * SWIPE_HORIZONTAL_RATIO &&
+      Math.abs(dy) < SWIPE_LOCK_VERTICAL_PX
+    ) {
       if (dx < 0 && currentTab < 4) {
         clearBounceImmediate(mainContent);
         switchTab(currentTab + 1, { swipeDir: 'left' });
@@ -1052,9 +1212,9 @@ function installTabSwipeGestures() {
     if (absY >= absX && absY > 2) {
       const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
       const viewH = window.innerHeight || document.documentElement.clientHeight || 844;
-      const docH = document.documentElement.scrollHeight || viewH;
+      const docH = Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0, viewH);
       const atTop = scrollTop <= 1;
-      const atBottom = scrollTop + viewH >= docH - 2;
+      const atBottom = Math.ceil(scrollTop + viewH) >= docH - 3;
       if ((atTop && e.deltaY < 0) || (atBottom && e.deltaY > 0)) {
         wheelPullY = Math.max(-180, Math.min(180, wheelPullY - e.deltaY * 0.45));
         const yOff = dampOverscroll(wheelPullY, 42);
@@ -1084,8 +1244,14 @@ function installTabSwipeGestures() {
 }
 
 function renderCurrentTab() {
+  const hasFab = currentTab === 0 || currentTab === 2;
   document.getElementById('wardrobeFab')?.classList.toggle('hidden', currentTab !== 0);
   document.getElementById('socialPostFab')?.classList.toggle('hidden', currentTab !== 2);
+  if (mainContent) {
+    mainContent.classList.toggle('has-fab', hasFab);
+    mainContent.dataset.activeTab = String(currentTab);
+  }
+  syncDesktopSidebar();
   if (currentTab === 0) renderWardrobeTab();
   else if (currentTab === 1) renderOutfitsTab();
   else if (currentTab === 2) renderSocialFeed();
@@ -1214,10 +1380,14 @@ function renderWardrobeTab() {
             <article class="garment-card" data-item-id="${esc(it.id)}">
               <div class="garment-photo-box ${it.useOriginalPhotos ? 'original-bg' : ''}">
                 ${url ? `<img src="${url}" alt="${esc(it.name)}" loading="lazy" />` : `<span style="color:var(--ink-muted);">${svgIcon('checkroom', 36)}</span>`}
-                ${topLeft}
+                <div class="garment-top-bar">
+                  <div class="garment-top-left">${topLeft}</div>
+                  <div class="garment-top-actions">
+                    <button type="button" class="share-float" data-share-id="${esc(it.id)}" aria-label="${localizedText(lang, 'Paylaş', 'Share')}">${svgIcon('share', 13)}</button>
+                    <button type="button" class="fav-float ${it.isFavorite ? 'active' : ''}" data-fav-id="${esc(it.id)}" aria-label="Favori">${svgIcon(it.isFavorite ? 'favoriteFilled' : 'favoriteBorder', 14)}</button>
+                  </div>
+                </div>
                 ${it.excludeFromOutfits ? `<span class="exclude-outfit-badge" title="${esc(localizedText(lang, 'Kombin önerilerinden hariç tutuldu', 'Excluded from outfit suggestions'))}" aria-label="${esc(localizedText(lang, 'Kombin önerilerinden hariç tutuldu', 'Excluded from outfit suggestions'))}">${svgIcon('visibilityOff', 12)}</span>` : ''}
-                <button type="button" class="share-float" data-share-id="${esc(it.id)}" aria-label="${localizedText(lang, 'Paylaş', 'Share')}">${svgIcon('share', 13)}</button>
-                <button type="button" class="fav-float ${it.isFavorite ? 'active' : ''}" data-fav-id="${esc(it.id)}" aria-label="Favori">${svgIcon(it.isFavorite ? 'favoriteFilled' : 'favoriteBorder', 14)}</button>
               </div>
               <div class="garment-card-body">
                 <div class="garment-title">${esc(it.name || displaySubCategory(it.subCategory, lang))}</div>
@@ -1784,7 +1954,8 @@ async function openAddEditItemModal({
   let priceText = existingItem?.priceText || '';
   let productUrl = existingItem?.productUrl || '';
   let nameVal = existingItem?.name || '';
-  let userEditedName = isEditing;
+  let userEditedName = isEditing || Boolean(nameVal.trim());
+  let lastAutoGeneratedName = '';
   let autoPredictedBadge = false;
   let cat = existingItem?.category || 'TOP';
   let subCat = existingItem?.subCategory || 'TSHIRT';
@@ -1802,8 +1973,14 @@ async function openAddEditItemModal({
       if (colors.length === 0) colors.push(...pred.detectedColors);
       subCat = pred.predictedSubCategory;
       cat = SUBCATEGORIES.find((s) => s.id === subCat)?.cat || cat;
-      if (!userEditedName) {
+      if (shouldApplyAutoGarmentName({
+        currentName: nameVal,
+        lastAutoGeneratedName,
+        isNameProtected: userEditedName,
+        isEditing
+      })) {
         nameVal = pred.suggestedName;
+        lastAutoGeneratedName = pred.suggestedName;
         autoPredictedBadge = true;
       }
     }
@@ -1943,7 +2120,17 @@ async function openAddEditItemModal({
         const saveNewBtn = modalEl.querySelector('#aeSaveNewBtn');
         if (saveNewBtn) saveNewBtn.disabled = studioPhotos.length === 0;
 
-        modalEl.querySelector('#aeModeStudio')?.classList.toggle('selected', removeBgSelected);
+        const modeStudioBtn = modalEl.querySelector('#aeModeStudio');
+        const bgMode = resolveBgActionMode({ useOriginal: useOrig, useCatalog, hasCatalog: hasCat });
+        if (modeStudioBtn) {
+          modeStudioBtn.classList.toggle('selected', removeBgSelected);
+          modeStudioBtn.dataset.bgMode = bgMode;
+          if (!modeStudioBtn.disabled) {
+            modeStudioBtn.innerHTML = bgMode === 'edit'
+              ? `${svgIcon('brush', 15)} ${localizedText(lang, 'Arka Planı Düzenle', 'Edit Background')}`
+              : `${svgIcon('autoFix', 15)} ${localizedText(lang, 'Arka Planı Kaldır', 'Remove Background')}`;
+          }
+        }
         modalEl.querySelector('#aeModeOrig')?.classList.toggle('selected', useOrig);
         const flatBtn = modalEl.querySelector('#aeFlatLayBtn');
         if (flatBtn) {
@@ -2029,13 +2216,29 @@ async function openAddEditItemModal({
           colorStripEl.scrollLeft += e.deltaY;
         }
       }, { passive: false });
+      const syncAutoNameIfAllowed = () => {
+        const nameInpEl = modalEl.querySelector('#aeNameInput');
+        const current = nameInpEl ? nameInpEl.value : nameVal;
+        if (shouldApplyAutoGarmentName({
+          currentName: current,
+          lastAutoGeneratedName,
+          isNameProtected: userEditedName,
+          isEditing
+        })) {
+          const generated = cleanGarmentTitleForName(colors[0], subCat, lang);
+          nameVal = generated;
+          lastAutoGeneratedName = generated;
+          if (nameInpEl) nameInpEl.value = generated;
+        }
+      };
+
       colorStripEl.querySelectorAll('[data-col]').forEach((b) => b.addEventListener('click', () => {
         const id = b.dataset.col;
         const ix = colors.indexOf(id);
         if (ix >= 0) colors.splice(ix, 1);
         else colors.unshift(id);
         b.classList.toggle('selected', colors.includes(id));
-        if (!userEditedName) modalEl.querySelector('#aeNameInput').value = cleanGarmentTitleForName(colors[0], subCat, lang);
+        syncAutoNameIfAllowed();
       }));
 
       const renderTaxonomies = () => {
@@ -2046,7 +2249,7 @@ async function openAddEditItemModal({
           cat = b.dataset.c;
           const firstSub = SUBCATEGORIES.find((s) => s.cat === cat)?.id;
           if (firstSub && SUBCATEGORIES.find((s) => s.id === subCat)?.cat !== cat) subCat = firstSub;
-          if (!userEditedName) modalEl.querySelector('#aeNameInput').value = cleanGarmentTitleForName(colors[0], subCat, lang);
+          syncAutoNameIfAllowed();
           renderTaxonomies();
         }));
 
@@ -2055,7 +2258,7 @@ async function openAddEditItemModal({
         `).join('');
         modalEl.querySelectorAll('#aeSubChips [data-sub]').forEach((b) => b.addEventListener('click', () => {
           subCat = b.dataset.sub;
-          if (!userEditedName) modalEl.querySelector('#aeNameInput').value = cleanGarmentTitleForName(colors[0], subCat, lang);
+          syncAutoNameIfAllowed();
           renderTaxonomies();
         }));
 
@@ -2089,7 +2292,11 @@ async function openAddEditItemModal({
 
       modalEl.querySelector('#aeNameInput').addEventListener('input', (e) => {
         nameVal = e.target.value;
-        userEditedName = nameVal.trim().length > 0;
+        userEditedName = isEditing || nameVal.trim().length > 0;
+        if (!nameVal.trim() || nameVal.trim() !== lastAutoGeneratedName.trim()) {
+          lastAutoGeneratedName = '';
+          autoPredictedBadge = false;
+        }
         syncAutoBadge();
       });
       modalEl.querySelector('#aeUrlInput').addEventListener('change', (e) => {
@@ -2131,13 +2338,21 @@ async function openAddEditItemModal({
               const formatted = meta.formattedPrice || formatPrice(meta.price, priceInp?.value || 'TL');
               if (priceInp) priceInp.value = formatted;
             }
-            const displayTitle = (meta.title && meta.brand && !meta.title.toLocaleLowerCase('tr-TR').includes(meta.brand.toLocaleLowerCase('tr-TR')))
-              ? `${meta.brand} ${meta.title}`.slice(0, 120)
+            const cleanBrand = cleanBrandForNotes(meta.brand);
+            const displayTitle = (meta.title && cleanBrand && !meta.title.toLocaleLowerCase('tr-TR').includes(cleanBrand.toLocaleLowerCase('tr-TR')))
+              ? `${cleanBrand} ${meta.title}`.slice(0, 120)
               : (meta.title || '').slice(0, 120);
-            if (displayTitle && (!userEditedName || !nameVal.trim())) {
+            const curNameNow = (nameInp ? nameInp.value : nameVal).trim();
+            if (displayTitle && (
+              !userEditedName ||
+              !curNameNow ||
+              (lastAutoGeneratedName && curNameNow === lastAutoGeneratedName.trim())
+            )) {
               nameVal = displayTitle;
               if (nameInp) nameInp.value = displayTitle;
-              autoPredictedBadge = true;
+              userEditedName = true;
+              lastAutoGeneratedName = '';
+              autoPredictedBadge = false;
               syncAutoBadge();
             }
             if (meta.categoryHint && meta.subCategoryHint && (!isEditing || studioPhotos.length === 0)) {
@@ -2149,9 +2364,12 @@ async function openAddEditItemModal({
               colors.push(meta.colorHint);
               colorStripEl.querySelector(`[data-col="${escapeCssAttr(meta.colorHint)}"]`)?.classList.add('selected');
             }
-            if (meta.brand && notesInp && !notesInp.value.trim()) {
-              notes = localizedText(lang, `Marka: ${meta.brand}`, `Brand: ${meta.brand}`);
-              notesInp.value = notes;
+            if (notesInp) {
+              const nextNote = resolveFetchedBrandNote(notesInp.value, meta.brand);
+              if (nextNote && !notesInp.value.trim()) {
+                notes = nextNote;
+                notesInp.value = nextNote;
+              }
             }
             const msg = lang === 'TR' ? meta.userMessageTr : meta.userMessageEn;
             if (noteEl) { noteEl.textContent = msg; noteEl.classList.remove('hidden'); }
@@ -2170,6 +2388,35 @@ async function openAddEditItemModal({
       });
       modalEl.querySelector('#aeModeStudio').addEventListener('click', async () => {
         if (isAeTransforming) return;
+        const hasCat = Boolean(catalogPhotos[0]);
+        const bgMode = resolveBgActionMode({ useOriginal: useOrig, useCatalog, hasCatalog: hasCat });
+        if (bgMode === 'edit') {
+          const targetIdx = 0;
+          const origId = originalPhotos[targetIdx] || studioPhotos[targetIdx];
+          const origUrl = origId ? photoMap.get(origId) : null;
+          const cutId = studioPhotos[targetIdx];
+          const cutUrl = cutId ? photoMap.get(cutId) : '';
+          if (!origUrl) return;
+          openBackgroundMaskEditorModal({
+            originalDataUrl: origUrl,
+            currentCutoutDataUrl: cutUrl,
+            lang,
+            modalRoot,
+            showToast,
+            registerModalBack: registerModalBackHandler,
+            onApply: async (editedPngUrl) => {
+              const newCutoutId = `bgrm_${createId('ph')}`;
+              await savePhotoDataUrl(newCutoutId, editedPngUrl);
+              photoMap.set(newCutoutId, editedPngUrl);
+              studioPhotos[targetIdx] = newCutoutId;
+              useOrig = false;
+              useCatalog = false;
+              renderPhotoStrip();
+              showToast(localizedText(lang, 'Arka plan düzenlemesi uygulandı', 'Background edit applied'));
+            }
+          });
+          return;
+        }
         trackFeature('remove_bg', 'add_edit');
         const modeBtn = modalEl.querySelector('#aeModeStudio');
         modeBtn.disabled = true;
@@ -2188,9 +2435,9 @@ async function openAddEditItemModal({
           }
           useOrig = false;
           useCatalog = false;
-          renderPhotoStrip();
         } finally {
           modeBtn.disabled = false;
+          renderPhotoStrip();
         }
       });
       modalEl.querySelector('#aeModeOrig').addEventListener('click', () => {
@@ -2539,7 +2786,17 @@ function openItemDetailModal(itemId) {
         const hasOrigPairs = (cur.originalPhotoFileNames?.length || 0) === (cur.photoFileNames?.length || 0) && (cur.originalPhotoFileNames?.length || 0) > 0;
         const modeRow = modalEl.querySelector('#idModeRow');
         if (modeRow) modeRow.style.display = hasOrigPairs ? 'flex' : 'none';
-        modalEl.querySelector('#idModeStudio').classList.toggle('selected', !isOrig && !isCatalog);
+        const idModeStudioBtn = modalEl.querySelector('#idModeStudio');
+        const idBgMode = resolveBgActionMode({ useOriginal: isOrig, useCatalog: isCatalog, hasCatalog: hasCatalogAtSlot });
+        if (idModeStudioBtn) {
+          idModeStudioBtn.classList.toggle('selected', !isOrig && !isCatalog);
+          idModeStudioBtn.dataset.bgMode = idBgMode;
+          if (!idModeStudioBtn.disabled) {
+            idModeStudioBtn.innerHTML = idBgMode === 'edit'
+              ? `${svgIcon('brush', 15)} ${localizedText(lang, 'Arka Planı Düzenle', 'Edit Background')}`
+              : `${svgIcon('autoFix', 15)} ${localizedText(lang, 'Arka Planı Kaldır', 'Remove Background')}`;
+          }
+        }
         modalEl.querySelector('#idModeOrig').classList.toggle('selected', isOrig);
         const flatLayBtn = modalEl.querySelector('#idFlatLayBtn');
         if (flatLayBtn) {
@@ -2783,6 +3040,42 @@ function openItemDetailModal(itemId) {
       modalEl.querySelector('#idModeStudio').addEventListener('click', async () => {
         const cur = getLatest();
         if (!cur) return;
+        const hasCatalogAtSlot = Boolean(cur.catalogPhotoFileNames?.[pageIdx] && photoMap.get(cur.catalogPhotoFileNames[pageIdx]));
+        const isOrig = Boolean(cur.useOriginalPhotos && !cur.useCatalogPhotos);
+        const isCatalog = Boolean(cur.useCatalogPhotos && hasCatalogAtSlot);
+        const idBgMode = resolveBgActionMode({ useOriginal: isOrig, useCatalog: isCatalog, hasCatalog: hasCatalogAtSlot });
+        if (idBgMode === 'edit') {
+          const origId = cur.originalPhotoFileNames?.[pageIdx] || cur.photoFileNames?.[pageIdx];
+          const origUrl = origId ? photoMap.get(origId) : null;
+          const cutId = cur.photoFileNames?.[pageIdx];
+          const cutUrl = cutId ? photoMap.get(cutId) : '';
+          if (!origUrl) return;
+          openBackgroundMaskEditorModal({
+            originalDataUrl: origUrl,
+            currentCutoutDataUrl: cutUrl,
+            lang,
+            modalRoot,
+            showToast,
+            registerModalBack: registerModalBackHandler,
+            onApply: async (editedPngUrl) => {
+              const latest = getLatest();
+              if (!latest) return;
+              const newId = `bgrm_${createId('ph')}`;
+              await savePhotoDataUrl(newId, editedPngUrl);
+              photoMap.set(newId, editedPngUrl);
+              const nextStudio = [...(latest.photoFileNames || [])];
+              nextStudio[pageIdx] = newId;
+              appState.items = appState.items.map((x) => (x.id === itemId
+                ? { ...x, photoFileNames: nextStudio, useOriginalPhotos: false, useCatalogPhotos: false }
+                : x));
+              commitState();
+              refresh();
+              renderCurrentTab();
+              showToast(localizedText(lang, 'Arka plan düzenlemesi uygulandı', 'Background edit applied'));
+            }
+          });
+          return;
+        }
         trackFeature('remove_bg', 'detail');
         const modeBtn = modalEl.querySelector('#idModeStudio');
         const nextStudio = [...(cur.photoFileNames || [])];
@@ -4284,9 +4577,9 @@ function renderInspirationTab() {
       </div>
     </div>
 
-    <!-- Single-Column Street Looks matching InspirationScreen.kt -->
+    <!-- Responsive Lookbook Grid (1 col Compact, 3 col Medium, 4 col Expanded) -->
     <div class="look-list" id="lLookGrid">
-      <div id="lCardsHost" style="display:flex; flex-direction:column; gap:16px;"></div>
+      <div id="lCardsHost" class="look-cards-grid"></div>
     </div>
   `;
 
@@ -4309,14 +4602,16 @@ function renderInspirationTab() {
         <article class="look-card" data-look-id="${esc(look.id)}">
           <div class="look-img-box">
             <img src="${safeLookbookImgSrc(look.imageUrl)}" alt="${esc(lTitle)}" loading="lazy" />
-            <span class="look-badge-tl">${esc(localizedText(lang, catObj?.tr, catObj?.en, catObj?.de, catObj?.fr, catObj?.es, catObj?.zh))}</span>
-            <span class="look-badge-tr">${harmonyBadgeHtml(look.harmonyPercent, lang)}</span>
+            <div class="look-top-badges">
+              <span class="look-badge-tl">${esc(localizedText(lang, catObj?.tr, catObj?.en, catObj?.de, catObj?.fr, catObj?.es, catObj?.zh))}</span>
+              <span class="look-badge-tr">${harmonyBadgeHtml(look.harmonyPercent, lang)}</span>
+            </div>
             ${skinMatch !== null ? `<span class="look-skin-badge">${localizedText(lang, 'Ten Uyumu', 'Skin Match', 'Hautton', 'Teint', 'Tono', '肤色匹配')} %${skinMatch}</span>` : ''}
           </div>
           <div class="look-body">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-              <div class="garment-title" style="white-space:normal; font-size:16px; line-height:1.3; flex:1;">${esc(lTitle)}</div>
-              <div class="dot-row">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+              <div class="garment-title" style="white-space:normal; font-size:15.5px; line-height:1.3; flex:1; min-width:0;">${esc(lTitle)}</div>
+              <div class="dot-row" style="flex-shrink:0; padding-top:3px;">
                 ${look.colorDots.map((hex) => `<span class="color-dot" style="width:12px; height:12px; background:${sanitizeHexColor(hex)};"></span>`).join('')}
               </div>
             </div>
@@ -5804,9 +6099,25 @@ async function bootstrap() {
     showToast
   });
 
+  applyDesktopSidebarCollapsed(isDesktopSidebarCollapsed(), false);
+  document.getElementById('desktopSidebarToggle')?.addEventListener('click', () => {
+    const next = !document.body.classList.contains('sidebar-collapsed');
+    applyDesktopSidebarCollapsed(next, true);
+    syncDesktopSidebar();
+  });
   document.querySelectorAll('.dock-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(Number(btn.dataset.tab), { fromDock: true }));
   });
+  document.querySelectorAll('.desktop-nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(Number(btn.dataset.tab), { fromDock: true }));
+  });
+  document.getElementById('desktopPrimaryCta')?.addEventListener('click', () => {
+    if (currentTab === 2) openSocialPostComposer();
+    else triggerNewGarmentPick('gallery');
+  });
+  document.getElementById('desktopProfileBtn')?.addEventListener('click', () => openProfileHub('preview'));
+  document.getElementById('desktopSettingsBtn')?.addEventListener('click', () => openSettingsModal());
+  window.addEventListener('resize', () => syncInstallBannerCopy(getLang(), S()), { passive: true });
   document.getElementById('wardrobeFab')?.addEventListener('click', () => triggerNewGarmentPick('gallery'));
   document.getElementById('socialPostFab')?.addEventListener('click', openSocialPostComposer);
 

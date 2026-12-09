@@ -39,6 +39,7 @@ import {
   fetchPostLikers,
   fetchSavedPostsFresh,
   fetchSinglePost,
+  invalidateFeedBlockedCache,
   isPostSaved,
   loadPostVideoBlobUrl,
   loadSavedPostRefs,
@@ -106,6 +107,7 @@ export function resetSocialFeedCaches() {
   feedLoadedOnce = false;
   feedLikesCache.clear();
   feedCommentsCountCache.clear();
+  invalidateFeedBlockedCache();
 }
 
 function fmtSocialRel(ms) {
@@ -1194,13 +1196,19 @@ function openPostLikersModal(openModal, postId, lang, trigger, onOpenPublicProfi
   });
 }
 
-function buildPostCardHtml(post, myUid, likeState, commentCount, lang, savedState = isPostSaved(post.postId)) {
+function buildPostCardHtml(post, myUid, likeState, commentCount, lang, savedState = isPostSaved(post.postId), { likeLoaded = true, commentLoaded = true } = {}) {
   const kindMeta = SOCIAL_POST_KINDS.find((k) => k.key === post.postKind) || SOCIAL_POST_KINDS[0];
   const authorLabel = post.ownerDisplayName || post.ownerUsername || 'Dolabım Kullanıcısı';
   const isMine = myUid && post.ownerUid === myUid;
   const canEdit = isMine && canEditPostCaption(post);
   const safeCommentCount = Math.max(0, Math.trunc(Number(commentCount) || 0));
   const isSaved = Boolean(savedState);
+  const likeCountNode = likeLoaded
+    ? `<span data-post-like-count="${escHtml(post.postId)}">${likeState.count || 0}</span>`
+    : `<span class="stat-skeleton stat-skeleton-sm" data-post-like-count="${escHtml(post.postId)}" aria-hidden="true"></span>`;
+  const commentCountNode = commentLoaded
+    ? `<span data-post-comment-count="${escHtml(post.postId)}">${safeCommentCount}</span>`
+    : `<span class="stat-skeleton stat-skeleton-sm" data-post-comment-count="${escHtml(post.postId)}" aria-hidden="true"></span>`;
 
   return `
     <article class="card social-post-card" data-post-card="${escHtml(post.postId)}">
@@ -1272,10 +1280,10 @@ function buildPostCardHtml(post, myUid, likeState, commentCount, lang, savedStat
       <div class="social-actions-row">
         <div style="display:flex; align-items:center; gap:14px;">
           <button type="button" class="social-action-btn ${likeState.liked ? 'liked' : ''}" data-post-like="${escHtml(post.postId)}" aria-pressed="${Boolean(likeState.liked)}" aria-label="${localizedText(lang, 'Beğen', 'Like')}, ${Number(likeState.count) || 0}">
-            ${svgIcon(likeState.liked ? 'favoriteFilled' : 'favoriteBorder', 20)} <span>${likeState.count || 0}</span>
+            ${svgIcon(likeState.liked ? 'favoriteFilled' : 'favoriteBorder', 20)} ${likeCountNode}
           </button>
           <button type="button" class="social-action-btn" data-post-comments="${escHtml(post.postId)}" aria-label="${localizedText(lang, 'Yorumlar', 'Comments')}, ${safeCommentCount}">
-            ${svgIcon('chatBubble', 19)} <span data-post-comment-count="${escHtml(post.postId)}">${safeCommentCount}</span>
+            ${svgIcon('chatBubble', 19)} ${commentCountNode}
           </button>
         </div>
         <div class="social-actions-right">
@@ -1626,7 +1634,18 @@ export function renderSocialFeedTab(ctx) {
               <button type="button" class="btn-primary btn-sm" id="fEmptyCreateBtn">${localizedText(lang, 'İlk Gönderini Paylaş', 'Share First Post')}</button>
             </div>
           `
-        ) : list.map((p) => buildPostCardHtml(p, myUid, feedLikesCache.get(p.postId) || { count: 0, liked: false }, getResolvedCommentCount(p), lang, isPostSaved(p.postId))).join('')}
+        ) : list.map((p) => buildPostCardHtml(
+          p,
+          myUid,
+          feedLikesCache.get(p.postId) || { count: 0, liked: false },
+          getResolvedCommentCount(p),
+          lang,
+          isPostSaved(p.postId),
+          {
+            likeLoaded: feedLikesCache.has(p.postId),
+            commentLoaded: feedCommentsCountCache.has(p.postId) || Number(p.commentCount) > 0
+          }
+        )).join('')}
       </div>
     `;
 
@@ -1658,6 +1677,38 @@ export function renderSocialFeedTab(ctx) {
     }
   };
 
+  const hydratePostsStatsParallel = async (postsList, isStillActive) => {
+    await Promise.allSettled(postsList.slice(0, 20).map(async (p) => {
+      const [likeRes, commentRes] = await Promise.allSettled([
+        fetchPostLikeState(p.postId),
+        fetchPostCommentCount(p)
+      ]);
+      const stLike = likeRes.status === 'fulfilled' ? likeRes.value : (feedLikesCache.get(p.postId) || { count: 0, liked: false });
+      feedLikesCache.set(p.postId, stLike);
+      if (commentRes.status === 'fulfilled' && commentRes.value !== null && commentRes.value !== undefined) {
+        feedCommentsCountCache.set(p.postId, commentRes.value);
+      } else if (!feedCommentsCountCache.has(p.postId)) {
+        feedCommentsCountCache.set(p.postId, Math.max(0, Number(p.commentCount) || 0));
+      }
+      if (!isStillActive()) return;
+      const card = mainContent.querySelector(`[data-post-card="${CSS.escape(p.postId)}"]`);
+      if (card) {
+        const likeBtn = card.querySelector(`[data-post-like="${CSS.escape(p.postId)}"]`);
+        if (likeBtn) {
+          likeBtn.classList.toggle('liked', Boolean(stLike.liked));
+          likeBtn.setAttribute('aria-pressed', String(Boolean(stLike.liked)));
+          likeBtn.innerHTML = `${svgIcon(stLike.liked ? 'favoriteFilled' : 'favoriteBorder', 20)} <span data-post-like-count="${escHtml(p.postId)}">${stLike.count || 0}</span>`;
+        }
+        const cEl = card.querySelector(`[data-post-comment-count="${CSS.escape(p.postId)}"]`);
+        if (cEl) {
+          cEl.classList.remove('stat-skeleton', 'stat-skeleton-sm');
+          cEl.removeAttribute('aria-hidden');
+          cEl.textContent = String(getResolvedCommentCount(p));
+        }
+      }
+    }));
+  };
+
   const reloadSavedCloud = async () => {
     const req = ++savedRequest;
     try {
@@ -1665,19 +1716,13 @@ export function renderSocialFeedTab(ctx) {
       if (req !== savedRequest) return;
       savedPostsCache = loaded;
       savedLoadedOnce = true;
-      await Promise.all(loaded.slice(0, 20).map(async (p) => {
-        const [stLike, cCount] = await Promise.all([
-          fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false })),
-          fetchPostCommentCount(p).catch(() => null)
-        ]);
-        feedLikesCache.set(p.postId, stLike);
-        if (cCount !== null) feedCommentsCountCache.set(p.postId, cCount);
-      }));
+      if (mainContent.querySelector('#fPostsMount')) drawFeed();
+      await hydratePostsStatsParallel(loaded, () => req === savedRequest && Boolean(mainContent.querySelector('#fPostsMount')));
     } catch {
       if (req !== savedRequest) return;
       savedLoadedOnce = true;
+      if (mainContent.querySelector('#fPostsMount')) drawFeed();
     }
-    if (req === savedRequest && mainContent.querySelector('#fPostsMount')) drawFeed();
   };
 
   const openCreator = async () => {
@@ -1705,20 +1750,14 @@ export function renderSocialFeedTab(ctx) {
       feedLoadError = '';
       feedPostsCache = loaded;
       feedLoadedOnce = true;
-      await Promise.all(loaded.slice(0, 20).map(async (p) => {
-        const [stLike, cCount] = await Promise.all([
-          fetchPostLikeState(p.postId).catch(() => ({ count: 0, liked: false })),
-          fetchPostCommentCount(p).catch(() => null)
-        ]);
-        feedLikesCache.set(p.postId, stLike);
-        if (cCount !== null) feedCommentsCountCache.set(p.postId, cCount);
-      }));
+      if (mainContent.querySelector('#fPostsMount')) drawFeed();
+      await hydratePostsStatsParallel(loaded, () => request === feedRequest && Boolean(mainContent.querySelector('#fPostsMount')));
     } catch (err) {
       if (request !== feedRequest) return;
       feedLoadError = sanitizeErrorMessage(err);
       feedLoadedOnce = true;
+      if (mainContent.querySelector('#fPostsMount')) drawFeed();
     }
-    if (request === feedRequest && mainContent.querySelector('#fPostsMount')) drawFeed();
   };
 
   drawFeed();

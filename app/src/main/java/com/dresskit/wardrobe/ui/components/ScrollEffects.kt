@@ -5,6 +5,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -47,10 +49,11 @@ enum class SwipeAxis {
 }
 
 object SwipeAxisLock {
-    const val HORIZONTAL_TO_VERTICAL_RATIO = 2.2f
-    const val MIN_HORIZONTAL_THRESHOLD_DP = 48f
+    const val HORIZONTAL_TO_VERTICAL_RATIO = 2.8f
+    const val MIN_HORIZONTAL_THRESHOLD_DP = 56f
     const val VERTICAL_LOCK_THRESHOLD_DP = 10f
-    const val PAGER_SNAP_POSITIONAL_THRESHOLD = 0.45f
+    const val PAGER_SNAP_POSITIONAL_THRESHOLD = 0.48f
+    const val MIN_FLING_VELOCITY_DP_PER_SEC = 1200f
 
     fun resolveAxis(
         totalDx: Float,
@@ -61,10 +64,13 @@ object SwipeAxisLock {
     ): SwipeAxis {
         val absX = abs(totalDx)
         val absY = abs(totalDy)
+        if (absY > verticalSlopPx) {
+            return SwipeAxis.VERTICAL
+        }
         if (absX >= minHorizontalPx && absX > absY * ratio) {
             return SwipeAxis.HORIZONTAL
         }
-        if (absY > verticalSlopPx || (absX >= minHorizontalPx && absX <= absY * ratio)) {
+        if (absX >= minHorizontalPx && absX <= absY * ratio) {
             return SwipeAxis.VERTICAL
         }
         return SwipeAxis.UNDECIDED
@@ -80,6 +86,42 @@ object SwipeAxisLock {
         val absY = abs(totalDy)
         return absX >= minHorizontalPx && absX > absY * ratio
     }
+}
+
+private class HighVelocityGateFlingBehavior(
+    private val delegate: TargetedFlingBehavior,
+    private val minVelocityPx: Float
+) : TargetedFlingBehavior {
+    override suspend fun ScrollScope.performFling(
+        initialVelocity: Float,
+        onRemainingScrollOffsetUpdate: (Float) -> Unit
+    ): Float {
+        val effectiveVelocity = if (abs(initialVelocity) >= minVelocityPx) initialVelocity else 0f
+        return with(delegate) {
+            performFling(effectiveVelocity, onRemainingScrollOffsetUpdate)
+        }
+    }
+}
+
+/**
+ * Consumes any leftover horizontal drag or fling inside nested horizontal containers
+ * (filter chip LazyRows, carousels, discovery strips) so edge overscroll NEVER leaks
+ * into the outer main tab HorizontalPager.
+ */
+fun Modifier.consumeRemainingHorizontalScroll(): Modifier = composed {
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset = if (available.x != 0f) Offset(available.x, 0f) else Offset.Zero
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                if (available.x != 0f) Velocity(available.x, 0f) else Velocity.Zero
+        }
+    }
+    this.nestedScroll(connection)
 }
 
 private class ScaledTouchSlopViewConfiguration(
@@ -151,7 +193,10 @@ fun BalancedHorizontalPager(
         }
     }
 
-    val flingBehavior = PagerDefaults.flingBehavior(
+    val minFlingVelocityPx = remember(density) {
+        with(density) { SwipeAxisLock.MIN_FLING_VELOCITY_DP_PER_SEC.dp.toPx() }
+    }
+    val baseFlingBehavior = PagerDefaults.flingBehavior(
         state = state,
         pagerSnapDistance = PagerSnapDistance.atMost(1),
         snapPositionalThreshold = snapPositionalThreshold,
@@ -160,6 +205,9 @@ fun BalancedHorizontalPager(
             easing = FastOutSlowInEasing
         )
     )
+    val flingBehavior = remember(baseFlingBehavior, minFlingVelocityPx) {
+        HighVelocityGateFlingBehavior(baseFlingBehavior, minFlingVelocityPx)
+    }
     val axisObserverModifier = Modifier
         .pointerInput(minHorizontalPx, verticalLockPx, ratio, userScrollEnabled) {
             awaitEachGesture {

@@ -31,6 +31,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -63,6 +64,34 @@ object SocialFeedService {
     const val POST_PHOTO_MAX_CHARS_3_TO_4 = 175_000
     val SMART_JPEG_QUALITIES = intArrayOf(88, 82, 76, 70, 64, 56, 48)
     val SMART_DOWNSCALE_QUALITIES = intArrayOf(78, 70, 62, 54, 46)
+
+    // In-memory Stale-While-Revalidate caches for instant first-frame post & counter rendering
+    private val postLikeStateCache = ConcurrentHashMap<String, Pair<Int, Boolean>>()
+    private val postCommentCountCache = ConcurrentHashMap<String, Int>()
+    private val feedPostsCache = ConcurrentHashMap<String, List<SocialPostData>>()
+
+    fun getCachedFeedPosts(followingOnly: Boolean): List<SocialPostData>? =
+        feedPostsCache[if (followingOnly) "following" else "all"]
+
+    fun cacheFeedPosts(followingOnly: Boolean, posts: List<SocialPostData>) {
+        feedPostsCache[if (followingOnly) "following" else "all"] = posts
+    }
+
+    fun getCachedPostLikeState(postId: String): Pair<Int, Boolean>? = postLikeStateCache[postId]
+    fun cachePostLikeState(postId: String, count: Int, likedByMe: Boolean) {
+        postLikeStateCache[postId] = count.coerceAtLeast(0) to likedByMe
+    }
+
+    fun getCachedPostCommentCount(postId: String): Int? = postCommentCountCache[postId]
+    fun cachePostCommentCount(postId: String, count: Int) {
+        postCommentCountCache[postId] = count.coerceAtLeast(0)
+    }
+
+    fun clearSessionCaches() {
+        postLikeStateCache.clear()
+        postCommentCountCache.clear()
+        feedPostsCache.clear()
+    }
 
     fun postPhotoBudgetForCount(photoCount: Int): Pair<Int, Int> =
         if (photoCount >= 3) {
@@ -814,7 +843,9 @@ object SocialFeedService {
         val (myUid, token) = creds
         runCatching {
             val uids = fetchPostLikeUids(token, postId)
-            uids.size to (myUid in uids)
+            val pair = uids.size to (myUid in uids)
+            cachePostLikeState(postId, pair.first, pair.second)
+            pair
         }
     }
 
@@ -910,7 +941,9 @@ object SocialFeedService {
                 val blockedUids = SocialProfileService.fetchAllBlockedUidsSync(token, myUid)
                 val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
                 val docs = listCollectionPath(token, "$baseCol/${enc(post.postId)}/comments", strict = true)
-                docs.mapNotNull(::parseCommentDoc).count { it.authorUid !in blockedUids }
+                val cnt = docs.mapNotNull(::parseCommentDoc).count { it.authorUid !in blockedUids }
+                cachePostCommentCount(post.postId, cnt)
+                cnt
             }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { err ->

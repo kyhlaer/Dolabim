@@ -737,14 +737,14 @@ fun WinterTopGarlandOverlay(modifier: Modifier = Modifier) {
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(26.dp)
+            .height(20.dp)
     ) {
         val w = size.width
         if (w <= 0f) return@Canvas
         val t = twinkleNanos * 1e-9f
         val bulbCount = maxOf(11, (w / 38.dp.toPx()).roundToInt())
-        val sag = 7.dp.toPx()
-        val topY = 3.dp.toPx()
+        val sag = 6.2.dp.toPx()
+        val topY = 2.5.dp.toPx()
 
         wirePath.reset()
         wirePath.moveTo(0f, topY)
@@ -766,7 +766,7 @@ fun WinterTopGarlandOverlay(modifier: Modifier = Modifier) {
             val bx = u * w
             val segPos = (u * segs) % 1.0f
             val curveDrop = 4f * segPos * (1f - segPos) * sag * 0.52f
-            val by = topY + curveDrop + 3.dp.toPx()
+            val by = topY + curveDrop + 2.6.dp.toPx()
             val pulse = 0.55f + 0.45f * sin((t * 2.1f + i * 0.95f).toDouble()).toFloat()
             val c = when (i % 3) {
                 0 -> goldBulb
@@ -775,12 +775,12 @@ fun WinterTopGarlandOverlay(modifier: Modifier = Modifier) {
             }
             drawCircle(
                 color = c.copy(alpha = (0.14f + 0.14f * pulse)),
-                radius = 5.4.dp.toPx(),
+                radius = 4.8.dp.toPx(),
                 center = Offset(bx, by)
             )
             drawCircle(
                 color = c.copy(alpha = 0.58f + 0.36f * pulse),
-                radius = 2.1.dp.toPx(),
+                radius = 2.0.dp.toPx(),
                 center = Offset(bx, by)
             )
         }

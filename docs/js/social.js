@@ -572,11 +572,69 @@ async function queryBySingleField(token, collectionId, fieldPath, stringValue) {
 
 const PROFILE_HEADER_CACHE_TTL_MS = 60000;
 const PROFILE_HEADER_CACHE_MAX = 150;
+const PROFILE_BUNDLE_CACHE_TTL_MS = 180000;
+const PROFILE_BUNDLE_CACHE_MAX = 80;
+const BLOCKED_CACHE_TTL_MS = 15000;
 const profileHeaderCache = new Map();
+const profileBundleCache = new Map();
+const usernameToUidCache = new Map();
+const blockedUidSetsCache = new Map();
 
 export function invalidateProfileHeaderCache(uid = '') {
-  if (uid) profileHeaderCache.delete(uid);
-  else profileHeaderCache.clear();
+  if (uid) {
+    profileHeaderCache.delete(uid);
+    profileBundleCache.delete(uid);
+  } else {
+    profileHeaderCache.clear();
+    profileBundleCache.clear();
+    usernameToUidCache.clear();
+    blockedUidSetsCache.clear();
+  }
+}
+
+export function invalidateProfileBundleCache(uid = '') {
+  if (uid) profileBundleCache.delete(uid);
+  else profileBundleCache.clear();
+}
+
+export function getCachedProfileBundle(targetUidOrUsername, isUsername = false, { fallbackUid = '' } = {}) {
+  const cleanTarget = String(targetUidOrUsername || '').trim();
+  const cleanFallback = String(fallbackUid || '').trim();
+  let resolvedUid = '';
+  if (cleanFallback && UID_REGEX.test(cleanFallback)) {
+    resolvedUid = cleanFallback;
+  } else if (!isUsername) {
+    resolvedUid = cleanTarget;
+  } else {
+    const norm = normalizeUsername(cleanTarget);
+    resolvedUid = usernameToUidCache.get(norm) || '';
+    if (!resolvedUid) {
+      for (const entry of profileBundleCache.values()) {
+        if (entry?.bundle?.header?.usernameLower === norm) {
+          resolvedUid = entry.bundle.header.uid;
+          break;
+        }
+      }
+    }
+    if (!resolvedUid && UID_REGEX.test(cleanTarget)) resolvedUid = cleanTarget;
+  }
+  if (!resolvedUid) return null;
+  const cached = profileBundleCache.get(resolvedUid);
+  if (!cached || (Date.now() - cached.fetchedAtMs) > PROFILE_BUNDLE_CACHE_TTL_MS) return null;
+  return cached.bundle;
+}
+
+function putCachedProfileBundle(bundle) {
+  const uid = bundle?.header?.uid;
+  if (!uid) return;
+  if (profileBundleCache.size >= PROFILE_BUNDLE_CACHE_MAX) {
+    const oldest = profileBundleCache.keys().next().value;
+    if (oldest) profileBundleCache.delete(oldest);
+  }
+  profileBundleCache.set(uid, { bundle, fetchedAtMs: Date.now() });
+  if (bundle.header.usernameLower) {
+    usernameToUidCache.set(bundle.header.usernameLower, uid);
+  }
 }
 
 export async function fetchPublicProfileHeader(idToken, uid) {
@@ -1119,14 +1177,22 @@ export async function fetchSharedItem(shareId) {
   };
 }
 
-async function fetchBlockedUidSets(idToken, myUid) {
+async function fetchBlockedUidSets(idToken, myUid, { forceFresh = false } = {}) {
+  if (!forceFresh) {
+    const cached = blockedUidSetsCache.get(myUid);
+    if (cached && (Date.now() - cached.fetchedAtMs) < BLOCKED_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
   const [byMeDocs, againstMeDocs] = await Promise.all([
     queryBySingleField(idToken, 'blocks', 'blockerUid', myUid),
     queryBySingleField(idToken, 'blocks', 'blockedUid', myUid)
   ]);
   const blockedByMe = new Set(byMeDocs.map((d) => fsStr(d?.fields, 'blockedUid')).filter(Boolean));
   const blockedMe = new Set(againstMeDocs.map((d) => fsStr(d?.fields, 'blockerUid')).filter(Boolean));
-  return { blockedByMe, blockedMe };
+  const value = { blockedByMe, blockedMe };
+  blockedUidSetsCache.set(myUid, { value, fetchedAtMs: Date.now() });
+  return value;
 }
 
 export async function fetchBlockedAccounts() {
@@ -1173,6 +1239,9 @@ export async function blockUser(targetUid) {
     execFs('DELETE', `${FS_BASE}/follows/${encodeURIComponent(`${myUid}_${targetUid}`)}`, idToken).catch(() => {}),
     execFs('DELETE', `${FS_BASE}/follows/${encodeURIComponent(`${targetUid}_${myUid}`)}`, idToken).catch(() => {})
   ]);
+  blockedUidSetsCache.clear();
+  invalidateProfileBundleCache(targetUid);
+  invalidateProfileBundleCache(myUid);
   trackFeature('user_block');
 }
 
@@ -1186,6 +1255,9 @@ export async function unblockUser(targetUid) {
   if (!res.ok && res.status !== 404) {
     throw new Error(formatFsError(res.status, res.data, 'Engel kaldırılamadı'));
   }
+  blockedUidSetsCache.clear();
+  invalidateProfileBundleCache(targetUid);
+  invalidateProfileBundleCache(myUid);
   trackFeature('user_unblock');
 }
 
@@ -1347,32 +1419,51 @@ export async function fetchProfileBundle(targetUidOrUsername, isUsername = false
     if (oldest) profileHeaderCache.delete(oldest);
   }
   profileHeaderCache.set(header.uid, { profile: header, fetchedAtMs: Date.now() });
+  if (header.usernameLower) usernameToUidCache.set(header.usernameLower, header.uid);
 
-  const [blockedResult, followersResult, followingResult] = await Promise.allSettled([
-    fetchBlockedUidSets(idToken, myUid),
-    queryBySingleField(idToken, 'follows', 'targetUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean)),
-    queryBySingleField(idToken, 'follows', 'followerUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean))
-  ]);
+  const canEagerFetchContent = !header.isPrivate || resolvedUid === myUid;
+  let blockedResult;
+  let followersResult;
+  let followingResult;
+  let contentResult = null;
+  let showcaseResult = null;
 
-  const preliminary = assembleProfileBundleResilient({
-    myUid,
-    header,
-    blockedResult,
-    followersResult,
-    followingResult
-  });
-  if (!preliminary || !preliminary.canViewContent) {
-    return preliminary;
+  if (canEagerFetchContent) {
+    [blockedResult, followersResult, followingResult, contentResult, showcaseResult] = await Promise.allSettled([
+      fetchBlockedUidSets(idToken, myUid),
+      queryBySingleField(idToken, 'follows', 'targetUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean)),
+      queryBySingleField(idToken, 'follows', 'followerUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean)),
+      execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}/content/main`, idToken)
+        .then((cRes) => (cRes.ok ? parseProfileContentDoc(cRes.data) : null)),
+      listCollectionDocs(idToken, `public_profiles/${encodeURIComponent(resolvedUid)}/showcase`)
+        .then((scDocs) => scDocs.map(parseShowcaseDoc).filter(Boolean))
+    ]);
+  } else {
+    [blockedResult, followersResult, followingResult] = await Promise.allSettled([
+      fetchBlockedUidSets(idToken, myUid),
+      queryBySingleField(idToken, 'follows', 'targetUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean)),
+      queryBySingleField(idToken, 'follows', 'followerUid', resolvedUid).then((d) => d.map(parseFollowDoc).filter(Boolean))
+    ]);
+    const preliminary = assembleProfileBundleResilient({
+      myUid,
+      header,
+      blockedResult,
+      followersResult,
+      followingResult
+    });
+    if (!preliminary || !preliminary.canViewContent) {
+      if (preliminary) putCachedProfileBundle(preliminary);
+      return preliminary;
+    }
+    [contentResult, showcaseResult] = await Promise.allSettled([
+      execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}/content/main`, idToken)
+        .then((cRes) => (cRes.ok ? parseProfileContentDoc(cRes.data) : null)),
+      listCollectionDocs(idToken, `public_profiles/${encodeURIComponent(resolvedUid)}/showcase`)
+        .then((scDocs) => scDocs.map(parseShowcaseDoc).filter(Boolean))
+    ]);
   }
 
-  const [contentResult, showcaseResult] = await Promise.allSettled([
-    execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(resolvedUid)}/content/main`, idToken)
-      .then((cRes) => (cRes.ok ? parseProfileContentDoc(cRes.data) : null)),
-    listCollectionDocs(idToken, `public_profiles/${encodeURIComponent(resolvedUid)}/showcase`)
-      .then((scDocs) => scDocs.map(parseShowcaseDoc).filter(Boolean))
-  ]);
-
-  return assembleProfileBundleResilient({
+  const finalBundle = assembleProfileBundleResilient({
     myUid,
     header,
     blockedResult,
@@ -1381,6 +1472,8 @@ export async function fetchProfileBundle(targetUidOrUsername, isUsername = false
     contentResult,
     showcaseResult
   });
+  if (finalBundle) putCachedProfileBundle(finalBundle);
+  return finalBundle;
 }
 
 function requireLocalUsernameOrThrow() {
@@ -1420,6 +1513,8 @@ export async function followUser(targetProfile) {
   });
   if (!res.ok) throw new Error(formatFsError(res.status, res.data, 'Takip işlemi başarısız'));
   trackFeature('user_follow', status);
+  invalidateProfileBundleCache(targetProfile.uid);
+  invalidateProfileBundleCache(myUid);
   await sendNotificationBestEffort({
     targetUid: targetProfile.uid,
     type: status === 'pending' ? 'follow_request' : 'new_follower',
@@ -1435,6 +1530,8 @@ export async function unfollowOrCancel(followerUid, targetUid) {
   const followId = `${followerUid}_${targetUid}`;
   const res = await execFs('DELETE', `${FS_BASE}/follows/${encodeURIComponent(followId)}`, auth.idToken);
   if (!res.ok && res.status !== 404) throw new Error(formatFsError(res.status, res.data, 'İşlem başarısız'));
+  invalidateProfileBundleCache(targetUid);
+  invalidateProfileBundleCache(followerUid);
 }
 
 export async function acceptFollowRequest(followerUid) {
@@ -1458,6 +1555,8 @@ export async function acceptFollowRequest(followerUid) {
   });
   if (!pRes.ok) throw new Error(formatFsError(pRes.status, pRes.data, 'Onaylanamadı'));
   trackFeature('follow_accept');
+  invalidateProfileBundleCache(myUid);
+  invalidateProfileBundleCache(followerUid);
   await sendNotificationBestEffort({
     targetUid: followerUid,
     type: 'follow_accepted',
@@ -1470,21 +1569,20 @@ export async function fetchPendingFollowRequests() {
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
-  const { blockedByMe, blockedMe } = await fetchBlockedUidSets(idToken, myUid);
-  const rels = (await queryBySingleField(idToken, 'follows', 'targetUid', myUid))
+  const [{ blockedByMe, blockedMe }, followDocs] = await Promise.all([
+    fetchBlockedUidSets(idToken, myUid),
+    queryBySingleField(idToken, 'follows', 'targetUid', myUid)
+  ]);
+  const rels = followDocs
     .map(parseFollowDoc)
     .filter((r) => r && r.status === 'pending' && !blockedByMe.has(r.followerUid) && !blockedMe.has(r.followerUid));
-  const out = [];
-  for (const r of rels) {
-    const pRes = await execFs('GET', `${FS_BASE}/public_profiles/${encodeURIComponent(r.followerUid)}`, idToken);
-    if (pRes.ok) {
-      const p = parsePublicProfileDoc(pRes.data);
-      if (p) out.push(p);
-    } else {
-      out.push({ uid: r.followerUid, username: '', usernameLower: '', displayName: 'Kullanıcı', bio: '', avatarBase64: '', styleTags: [], isPrivate: false, updatedAtMs: r.createdAtMs });
-    }
-  }
-  return out;
+  const settled = await Promise.allSettled(rels.map(async (r) => {
+    const p = await fetchPublicProfileHeaderCached(idToken, r.followerUid);
+    return p || { uid: r.followerUid, username: '', usernameLower: '', displayName: 'Kullanıcı', bio: '', avatarBase64: '', styleTags: [], isPrivate: false, updatedAtMs: r.createdAtMs };
+  }));
+  return settled
+    .filter((res) => res.status === 'fulfilled' && res.value)
+    .map((res) => res.value);
 }
 
 export async function fetchFollowList(targetUid, followers = true) {

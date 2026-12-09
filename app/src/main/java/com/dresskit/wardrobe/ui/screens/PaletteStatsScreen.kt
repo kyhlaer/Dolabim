@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dresskit.wardrobe.data.PersonalColorAnalyzer
 import com.dresskit.wardrobe.data.PersonalColorProfile
@@ -121,6 +123,12 @@ fun PaletteStatsScreen(
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
     val cardCorner = DressKitStyle.cardCorner()
+    val responsive = DressKitStyle.responsive()
+    val colLimitMod = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    } else {
+        Modifier
+    }
 
     val closetItems = remember(items) { items.filter { !it.isWishlist } }
     val wishlistItems = remember(items) { items.filter { it.isWishlist } }
@@ -314,13 +322,15 @@ fun PaletteStatsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DressKitStyle.canvasBg())
+            .background(DressKitStyle.canvasBg()),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .then(colLimitMod)
+                .padding(horizontal = responsive.horizontalPadding)
         ) {
             Spacer(modifier = Modifier.height(16.dp))
             Row(
@@ -357,6 +367,7 @@ fun PaletteStatsScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .then(colLimitMod)
                 .clipToBounds()
         ) {
             LazyColumn(
@@ -364,7 +375,12 @@ fun PaletteStatsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .bouncyOverscroll(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 114.dp),
+                contentPadding = PaddingValues(
+                    start = responsive.horizontalPadding,
+                    end = responsive.horizontalPadding,
+                    top = 4.dp,
+                    bottom = responsive.bottomClearanceNoFab
+                ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 if (remoteConfig.isBannerVisible("stats_top")) {

@@ -55,6 +55,7 @@ import {
   followUser,
   getActiveOtpChallenge,
   getActiveOtpCodeInput,
+  getCachedProfileBundle,
   importRemoteGarmentLocally,
   isValidUsername,
   loadLocalProfile,
@@ -1982,6 +1983,23 @@ export function openPublicProfileModal(ctx) {
       showToast(activeShareUrl);
     }
   };
+  const cachedInitialBundle = getCachedProfileBundle(targetUidOrUsername, isUsername);
+  const profileSkeletonHtml = `
+    <div class="card profile-identity-card profile-skeleton-card" style="display:flex; flex-direction:column; gap:12px;">
+      <div style="display:flex; align-items:center; gap:14px;">
+        <span class="stat-skeleton" style="width:68px; height:68px; border-radius:50%; flex-shrink:0;"></span>
+        <div style="flex:1; display:flex; flex-direction:column; gap:8px;">
+          <span class="stat-skeleton" style="width:148px; height:20px;"></span>
+          <span class="stat-skeleton" style="width:96px; height:14px;"></span>
+          <span class="stat-skeleton" style="width:180px; height:13px;"></span>
+        </div>
+      </div>
+      <div class="profile-follow-counts">
+        <div class="profile-count-btn" aria-hidden="true"><span class="stat-skeleton" style="width:32px; height:19px;"></span><span class="stat-skeleton" style="width:48px; height:11px; margin-top:4px;"></span></div>
+        <div class="profile-count-btn" aria-hidden="true"><span class="stat-skeleton" style="width:32px; height:19px;"></span><span class="stat-skeleton" style="width:48px; height:11px; margin-top:4px;"></span></div>
+      </div>
+    </div>
+  `;
   openModal({
     title: localizedText(lang, 'Kullanıcı Profili', 'User Profile'),
     headerLeftHtml: `<button type="button" class="btn-icon-ghost" id="ppBackBtn" aria-label="${esc(st.close)}">${svgIcon('arrowBack', 20)}</button>`,
@@ -1990,196 +2008,205 @@ export function openPublicProfileModal(ctx) {
     hideCloseX: true,
     fullscreen: true,
     panelClass: 'profile-modal-panel',
-    bodyHtml: `<div id="ppMount" style="display:flex; flex-direction:column; gap:12px;"><div class="card muted-note" style="text-align:center; padding:28px;">${localizedText(lang, 'Profil yükleniyor...', 'Loading profile...')}</div></div>`,
+    bodyHtml: `<div id="ppMount" style="display:flex; flex-direction:column; gap:12px;">${profileSkeletonHtml}</div>`,
     footerHtml: '',
     onMount: async (close, modalEl) => {
       modalEl.querySelector('#ppBackBtn')?.addEventListener('click', close);
       const topShareBtn = modalEl.querySelector('#ppTopShareBtn');
       topShareBtn?.addEventListener('click', triggerShare);
       const mountEl = modalEl.querySelector('#ppMount');
+      let renderedBundle = null;
 
-      const loadAndRender = async () => {
+      const renderBundle = (bundle) => {
+        if (!modalEl.isConnected || !mountEl) return;
+        renderedBundle = bundle;
         let activeSection = 'all';
-        try {
-          const bundle = await fetchProfileBundle(targetUidOrUsername, isUsername);
-          if (!bundle) {
-            mountEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:28px;">${localizedText(lang, 'Bu kullanıcı profili henüz oluşturulmamış veya bulunamadı.', 'User profile not found.')}</div>`;
-            return;
-          }
-          const { header, canViewContent, followStatus, followersCount, followingCount, content, showcaseItems, myUid, isBlockedByMe, hasBlockedMe } = bundle;
-          const myLocalProfile = loadLocalProfile();
-          const showMessageBtn = shouldShowProfileMessageButton({
-            viewerUid: myUid || '',
-            targetUid: header.uid || '',
-            isBlockedByMe,
-            hasBlockedMe,
-            viewerUsername: myLocalProfile.username || '',
-            targetUsername: header.username || ''
-          });
-          const isMe = Boolean(
-            (myUid && header.uid === myUid) ||
-            (normalizeUsername(myLocalProfile.username) && normalizeUsername(myLocalProfile.username) === normalizeUsername(header.username))
-          );
-          const shareUrl = buildShareProfileUrl(header.username, header.uid);
-          activeShareUrl = shareUrl;
+        if (!bundle) {
+          mountEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:28px;">${localizedText(lang, 'Bu kullanıcı profili henüz oluşturulmamış veya bulunamadı.', 'User profile not found.')}</div>`;
+          return;
+        }
+        const { header, canViewContent, followStatus, followersCount, followingCount, content, showcaseItems, myUid, isBlockedByMe, hasBlockedMe } = bundle;
+        const myLocalProfile = loadLocalProfile();
+        const showMessageBtn = shouldShowProfileMessageButton({
+          viewerUid: myUid || '',
+          targetUid: header.uid || '',
+          isBlockedByMe,
+          hasBlockedMe,
+          viewerUsername: myLocalProfile.username || '',
+          targetUsername: header.username || ''
+        });
+        const isMe = Boolean(
+          (myUid && header.uid === myUid) ||
+          (normalizeUsername(myLocalProfile.username) && normalizeUsername(myLocalProfile.username) === normalizeUsername(header.username))
+        );
+        const shareUrl = buildShareProfileUrl(header.username, header.uid);
+        activeShareUrl = shareUrl;
 
-          const followBtnLabel = followStatus === 'accepted'
-            ? localizedText(lang, 'Takiptesin', 'Following')
-            : (followStatus === 'pending'
-              ? localizedText(lang, 'İstek Gönderildi', 'Requested')
-              : (header.isPrivate ? localizedText(lang, 'Takip İsteği', 'Request') : localizedText(lang, 'Takip Et', 'Follow')));
+        const followBtnLabel = followStatus === 'accepted'
+          ? localizedText(lang, 'Takiptesin', 'Following')
+          : (followStatus === 'pending'
+            ? localizedText(lang, 'İstek Gönderildi', 'Requested')
+            : (header.isPrivate ? localizedText(lang, 'Takip İsteği', 'Request') : localizedText(lang, 'Takip Et', 'Follow')));
 
-          const actionButtonsHtml = !isMe ? (
-            isBlockedByMe ? `
-              <div style="display:flex; flex-direction:column; gap:10px;">
-                <button type="button" class="btn-secondary btn-sm" id="ppUnblockBtn" style="width:100%;">${svgIcon('block', 15)} ${localizedText(lang, 'Engeli Kaldır', 'Unblock User')}</button>
-                <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn" style="width:100%;">${svgIcon('share', 15)} ${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</button>
-              </div>
-            ` : (!hasBlockedMe ? `
-              <div style="display:flex; flex-direction:column; gap:10px;">
-                <div class="${showMessageBtn ? 'pp-actions-row-2' : ''}">
-                  <button type="button" class="${followStatus ? 'btn-secondary' : 'btn-primary'} btn-sm" id="ppFollowActionBtn" style="width:100%;">${svgIcon(followStatus === 'accepted' ? 'check' : 'personAdd', 15)} <span>${esc(followBtnLabel)}</span></button>
-                  ${showMessageBtn ? `<button type="button" class="btn-accent-outline btn-sm" id="ppMessageBtn">${svgIcon('chatBubble', 15)} <span>${localizedText(lang, 'Mesaj Gönder', 'Message')}</span></button>` : ''}
-                </div>
-                <div class="pp-actions-row-2">
-                  <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn">${svgIcon('share', 15)} <span>${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</span></button>
-                  <button type="button" class="btn-danger-outline btn-sm" id="ppBlockBtn">${svgIcon('block', 15)} <span>${localizedText(lang, 'Engelle', 'Block User')}</span></button>
-                </div>
-              </div>
-            ` : `
+        const actionButtonsHtml = !isMe ? (
+          isBlockedByMe ? `
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <button type="button" class="btn-secondary btn-sm" id="ppUnblockBtn" style="width:100%;">${svgIcon('block', 15)} ${localizedText(lang, 'Engeli Kaldır', 'Unblock User')}</button>
               <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn" style="width:100%;">${svgIcon('share', 15)} ${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</button>
-            `)
-          ) : `
-            <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn" style="width:100%;">${svgIcon('share', 15)} ${localizedText(lang, 'Profilimi Paylaş', 'Share Profile')}</button>
-          `;
+            </div>
+          ` : (!hasBlockedMe ? `
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="${showMessageBtn ? 'pp-actions-row-2' : ''}">
+                <button type="button" class="${followStatus ? 'btn-secondary' : 'btn-primary'} btn-sm" id="ppFollowActionBtn" style="width:100%;">${svgIcon(followStatus === 'accepted' ? 'check' : 'personAdd', 15)} <span>${esc(followBtnLabel)}</span></button>
+                ${showMessageBtn ? `<button type="button" class="btn-accent-outline btn-sm" id="ppMessageBtn">${svgIcon('chatBubble', 15)} <span>${localizedText(lang, 'Mesaj Gönder', 'Message')}</span></button>` : ''}
+              </div>
+              <div class="pp-actions-row-2">
+                <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn">${svgIcon('share', 15)} <span>${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</span></button>
+                <button type="button" class="btn-danger-outline btn-sm" id="ppBlockBtn">${svgIcon('block', 15)} <span>${localizedText(lang, 'Engelle', 'Block User')}</span></button>
+              </div>
+            </div>
+          ` : `
+            <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn" style="width:100%;">${svgIcon('share', 15)} ${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</button>
+          `)
+        ) : `
+          <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn" style="width:100%;">${svgIcon('share', 15)} ${localizedText(lang, 'Profilimi Paylaş', 'Share Profile')}</button>
+        `;
 
-          mountEl.innerHTML = `
-            <div class="card profile-identity-card" style="display:flex; flex-direction:column; gap:12px;">
-              <div style="display:flex; align-items:center; gap:14px;">
-                <span class="avatar-clickable-zoom" id="ppAvatarZoomBtn" role="button" tabindex="0" aria-label="${localizedText(lang, 'Profil fotoğrafını büyüt', 'Zoom profile photo')}">${avatarCircleHtml(header.avatarBase64, header.username || header.displayName || 'D', 68)}</span>
-                <div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:3px;">
-                  <strong class="profile-display-name">${esc(header.displayName || (header.username ? `@${header.username}` : localizedText(lang, 'Dolabım Kullanıcısı', 'Dolabım User')))}</strong>
-                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                    ${header.username ? `<span class="accent-note" style="font-size:13px;">@${esc(header.username)}</span>` : ''}
-                    <span class="privacy-badge">${svgIcon(header.isPrivate ? 'lock' : 'publicGlobe', 12)} ${header.isPrivate ? localizedText(lang, 'Gizli', 'Private') : localizedText(lang, 'Açık', 'Public')}</span>
-                  </div>
-                  ${header.bio ? `<p class="profile-bio-text">${esc(header.bio)}</p>` : ''}
+        mountEl.innerHTML = `
+          <div class="card profile-identity-card" style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <span class="avatar-clickable-zoom" id="ppAvatarZoomBtn" role="button" tabindex="0" aria-label="${localizedText(lang, 'Profil fotoğrafını büyüt', 'Zoom profile photo')}">${avatarCircleHtml(header.avatarBase64, header.username || header.displayName || 'D', 68)}</span>
+              <div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:3px;">
+                <strong class="profile-display-name">${esc(header.displayName || (header.username ? `@${header.username}` : localizedText(lang, 'Dolabım Kullanıcısı', 'Dolabım User')))}</strong>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  ${header.username ? `<span class="accent-note" style="font-size:13px;">@${esc(header.username)}</span>` : ''}
+                  <span class="privacy-badge">${svgIcon(header.isPrivate ? 'lock' : 'publicGlobe', 12)} ${header.isPrivate ? localizedText(lang, 'Gizli', 'Private') : localizedText(lang, 'Açık', 'Public')}</span>
                 </div>
+                ${header.bio ? `<p class="profile-bio-text">${esc(header.bio)}</p>` : ''}
               </div>
-              ${header.styleTags?.length ? `<div class="wrap-row">${header.styleTags.map((t) => `<span class="style-vibe-tag">${esc(t)}</span>`).join('')}</div>` : ''}
+            </div>
+            ${header.styleTags?.length ? `<div class="wrap-row">${header.styleTags.map((t) => `<span class="style-vibe-tag">${esc(t)}</span>`).join('')}</div>` : ''}
 
-              <div class="profile-follow-counts">
-                <button type="button" class="profile-count-btn" id="ppFollowersBtn"><strong>${followersCount}</strong><span>${localizedText(lang, 'Takipçi', 'Followers')}</span></button>
-                <button type="button" class="profile-count-btn" id="ppFollowingBtn"><strong>${followingCount}</strong><span>${localizedText(lang, 'Takip', 'Following')}</span></button>
-              </div>
-
-              ${actionButtonsHtml}
+            <div class="profile-follow-counts">
+              <button type="button" class="profile-count-btn" id="ppFollowersBtn"><strong>${followersCount}</strong><span>${localizedText(lang, 'Takipçi', 'Followers')}</span></button>
+              <button type="button" class="profile-count-btn" id="ppFollowingBtn"><strong>${followingCount}</strong><span>${localizedText(lang, 'Takip', 'Following')}</span></button>
             </div>
 
-            ${!canViewContent ? `
-              <div class="card" style="text-align:center; padding:28px 16px; display:flex; flex-direction:column; align-items:center; gap:8px;">
-                <span style="color:${(isBlockedByMe || hasBlockedMe) ? 'var(--danger-vivid, #DC2626)' : 'var(--accent)'};">${svgIcon((isBlockedByMe || hasBlockedMe) ? 'block' : 'lock', 32)}</span>
-                <strong>${isBlockedByMe
-                  ? localizedText(lang, 'Bu Kullanıcıyı Engelledin', 'You Blocked This User')
-                  : (hasBlockedMe
-                    ? localizedText(lang, 'Bu Profile Erişilemiyor', 'Profile Unavailable')
-                    : localizedText(lang, 'Bu Profil Gizli', 'This Account is Private'))}</strong>
-                <p class="muted-note" style="margin:0; font-size:12px;">${isBlockedByMe
-                  ? localizedText(lang, 'Engeli kaldırdığında profilini ve paylaşımlarını yeniden görebilirsin.', 'Unblock this user to view their profile and posts again.')
-                  : (hasBlockedMe
-                    ? localizedText(lang, 'Kullanıcı içeriği şu anda görüntülenemiyor.', 'This content is currently unavailable.')
-                    : localizedText(lang, 'Dolap özetini ve sergilediği parçaları görmek için takip isteği gönder.', 'Send a follow request to view their wardrobe summary and showcase.'))}</p>
-              </div>
-            ` : `
-              ${renderWardrobeSummaryPublicCard(content?.wardrobeSummary, lang, false)}
-              <div id="ppShowcaseWrap"></div>
-            `}
-          `;
+            ${actionButtonsHtml}
+          </div>
 
-          const drawShowcase = () => {
-            const scWrap = mountEl.querySelector('#ppShowcaseWrap');
-            if (!scWrap) return;
-            scWrap.innerHTML = renderShowcaseSectionsHtml(showcaseItems, lang, {
-              activeSection,
-              isSelf: false
-            });
-            scWrap.querySelectorAll('[data-sc-filter]').forEach((chip) => {
-              chip.addEventListener('click', () => {
-                activeSection = chip.dataset.scFilter || 'all';
-                drawShowcase();
-              });
-            });
-            bindShowcaseItemClicks(scWrap, showcaseItems, ctx);
-          };
-          drawShowcase();
+          ${!canViewContent ? `
+            <div class="card" style="text-align:center; padding:28px 16px; display:flex; flex-direction:column; align-items:center; gap:8px;">
+              <span style="color:${(isBlockedByMe || hasBlockedMe) ? 'var(--danger-vivid, #DC2626)' : 'var(--accent)'};">${svgIcon((isBlockedByMe || hasBlockedMe) ? 'block' : 'lock', 32)}</span>
+              <strong>${isBlockedByMe
+                ? localizedText(lang, 'Bu Kullanıcıyı Engelledin', 'You Blocked This User')
+                : (hasBlockedMe
+                  ? localizedText(lang, 'Bu Profile Erişilemiyor', 'Profile Unavailable')
+                  : localizedText(lang, 'Bu Profil Gizli', 'This Account is Private'))}</strong>
+              <p class="muted-note" style="margin:0; font-size:12px;">${isBlockedByMe
+                ? localizedText(lang, 'Engeli kaldırdığında profilini ve paylaşımlarını yeniden görebilirsin.', 'Unblock this user to view their profile and posts again.')
+                : (hasBlockedMe
+                  ? localizedText(lang, 'Kullanıcı içeriği şu anda görüntülenemiyor.', 'This content is currently unavailable.')
+                  : localizedText(lang, 'Dolap özetini ve sergilediği parçaları görmek için takip isteği gönder.', 'Send a follow request to view their wardrobe summary and showcase.'))}</p>
+            </div>
+          ` : `
+            ${renderWardrobeSummaryPublicCard(content?.wardrobeSummary, lang, false)}
+            <div id="ppShowcaseWrap"></div>
+          `}
+        `;
 
-          mountEl.querySelector('#ppAvatarZoomBtn')?.addEventListener('click', () => {
-            openAvatarZoomModal({ avatarSrc: header.avatarBase64, displayName: header.displayName, username: header.username, uid: header.uid, lang });
+        const drawShowcase = () => {
+          const scWrap = mountEl.querySelector('#ppShowcaseWrap');
+          if (!scWrap) return;
+          scWrap.innerHTML = renderShowcaseSectionsHtml(showcaseItems, lang, {
+            activeSection,
+            isSelf: false
           });
-          mountEl.querySelector('#ppShareProfileBtn')?.addEventListener('click', triggerShare);
-          mountEl.querySelector('#ppFollowersBtn')?.addEventListener('click', () => {
-            if (!canViewContent || isBlockedByMe || hasBlockedMe) { showToast(localizedText(lang, 'Takipçi listesi şu anda kapalı', 'Followers unavailable')); return; }
-            openFollowListModal({ targetUid: header.uid, followers: true, openModal, onSelectUser: (t, isU) => openPublicProfileModal({ ...ctx, targetUidOrUsername: t, isUsername: Boolean(isU) }), lang, S });
+          scWrap.querySelectorAll('[data-sc-filter]').forEach((chip) => {
+            chip.addEventListener('click', () => {
+              activeSection = chip.dataset.scFilter || 'all';
+              drawShowcase();
+            });
           });
-          mountEl.querySelector('#ppFollowingBtn')?.addEventListener('click', () => {
-            if (!canViewContent || isBlockedByMe || hasBlockedMe) { showToast(localizedText(lang, 'Takip listesi şu anda kapalı', 'Following unavailable')); return; }
-            openFollowListModal({ targetUid: header.uid, followers: false, openModal, onSelectUser: (t) => openPublicProfileModal({ ...ctx, targetUidOrUsername: t, isUsername: false }), lang, S });
-          });
-          mountEl.querySelector('#ppMessageBtn')?.addEventListener('click', async () => {
-            const ok = await requireUsernameOrPrompt(
-              ctx,
-              localizedText(lang, 'Mesaj göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before sending messages.')
-            );
+          bindShowcaseItemClicks(scWrap, showcaseItems, ctx);
+        };
+        drawShowcase();
+
+        mountEl.querySelector('#ppAvatarZoomBtn')?.addEventListener('click', () => {
+          openAvatarZoomModal({ avatarSrc: header.avatarBase64, displayName: header.displayName, username: header.username, uid: header.uid, lang });
+        });
+        mountEl.querySelector('#ppShareProfileBtn')?.addEventListener('click', triggerShare);
+        mountEl.querySelector('#ppFollowersBtn')?.addEventListener('click', () => {
+          if (!canViewContent || isBlockedByMe || hasBlockedMe) { showToast(localizedText(lang, 'Takipçi listesi şu anda kapalı', 'Followers unavailable')); return; }
+          openFollowListModal({ targetUid: header.uid, followers: true, openModal, onSelectUser: (t, isU) => openPublicProfileModal({ ...ctx, targetUidOrUsername: t, isUsername: Boolean(isU) }), lang, S });
+        });
+        mountEl.querySelector('#ppFollowingBtn')?.addEventListener('click', () => {
+          if (!canViewContent || isBlockedByMe || hasBlockedMe) { showToast(localizedText(lang, 'Takip listesi şu anda kapalı', 'Following unavailable')); return; }
+          openFollowListModal({ targetUid: header.uid, followers: false, openModal, onSelectUser: (t) => openPublicProfileModal({ ...ctx, targetUidOrUsername: t, isUsername: false }), lang, S });
+        });
+        mountEl.querySelector('#ppMessageBtn')?.addEventListener('click', async () => {
+          const ok = await requireUsernameOrPrompt(
+            ctx,
+            localizedText(lang, 'Mesaj göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before sending messages.')
+          );
+          if (!ok) return;
+          const latestUid = getStoredUid();
+          if (latestUid && latestUid === header.uid) {
+            await loadAndRender();
+            return;
+          }
+          close();
+          ctx.onOpenDmChat?.(header.uid);
+        });
+        mountEl.querySelector('#ppFollowActionBtn')?.addEventListener('click', async () => {
+          if (!followStatus) {
+            const ok = await requireUsernameOrPrompt(ctx, localizedText(lang, 'Takip etmek veya istek göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before following users.'));
             if (!ok) return;
-            const latestUid = getStoredUid();
-            if (latestUid && latestUid === header.uid) {
-              await loadAndRender();
-              return;
+          }
+          try {
+            if (followStatus) {
+              await unfollowOrCancel(myUid, header.uid);
+            } else {
+              await followUser(header);
             }
-            close();
-            ctx.onOpenDmChat?.(header.uid);
-          });
-          mountEl.querySelector('#ppFollowActionBtn')?.addEventListener('click', async () => {
-            if (!followStatus) {
-              const ok = await requireUsernameOrPrompt(ctx, localizedText(lang, 'Takip etmek veya istek göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before following users.'));
-              if (!ok) return;
-            }
-            try {
-              if (followStatus) {
-                await unfollowOrCancel(myUid, header.uid);
-              } else {
-                await followUser(header);
-              }
-              await loadAndRender();
-            } catch (e) {
-              if (e?.code === 'USERNAME_REQUIRED' || String(e?.message || '').startsWith('USERNAME_REQUIRED:')) {
-                await requireUsernameOrPrompt(ctx, localizedText(lang, 'Takip etmek için önce kullanıcı adı oluşturmalısın.', 'Create a username before following users.'));
-              } else {
-                showToast(e?.message || 'Hata');
-              }
-            }
-          });
-          mountEl.querySelector('#ppBlockBtn')?.addEventListener('click', async () => {
-            const label = header.displayName || (header.username ? `@${header.username}` : 'Kullanıcı');
-            if (!window.confirm(localizedText(lang, `${label} engellensin mi? Takipler kaldırılır ve birbirinizin içeriklerini göremezsiniz.`, `Block ${label}?`))) return;
-            try {
-              await blockUser(header.uid);
-              showToast(localizedText(lang, 'Kullanıcı engellendi', 'User blocked'));
-              await loadAndRender();
-            } catch (e) {
+            await loadAndRender();
+          } catch (e) {
+            if (e?.code === 'USERNAME_REQUIRED' || String(e?.message || '').startsWith('USERNAME_REQUIRED:')) {
+              await requireUsernameOrPrompt(ctx, localizedText(lang, 'Takip etmek için önce kullanıcı adı oluşturmalısın.', 'Create a username before following users.'));
+            } else {
               showToast(e?.message || 'Hata');
             }
-          });
-          mountEl.querySelector('#ppUnblockBtn')?.addEventListener('click', async () => {
-            try {
-              await unblockUser(header.uid);
-              showToast(localizedText(lang, 'Engel kaldırıldı', 'User unblocked'));
-              await loadAndRender();
-            } catch (e) {
-              showToast(e?.message || 'Hata');
-            }
-          });
+          }
+        });
+        mountEl.querySelector('#ppBlockBtn')?.addEventListener('click', async () => {
+          const label = header.displayName || (header.username ? `@${header.username}` : 'Kullanıcı');
+          if (!window.confirm(localizedText(lang, `${label} engellensin mi? Takipler kaldırılır ve birbirinizin içeriklerini göremezsiniz.`, `Block ${label}?`))) return;
+          try {
+            await blockUser(header.uid);
+            showToast(localizedText(lang, 'Kullanıcı engellendi', 'User blocked'));
+            await loadAndRender();
+          } catch (e) {
+            showToast(e?.message || 'Hata');
+          }
+        });
+        mountEl.querySelector('#ppUnblockBtn')?.addEventListener('click', async () => {
+          try {
+            await unblockUser(header.uid);
+            showToast(localizedText(lang, 'Engel kaldırıldı', 'User unblocked'));
+            await loadAndRender();
+          } catch (e) {
+            showToast(e?.message || 'Hata');
+          }
+        });
+      };
+
+      const loadAndRender = async () => {
+        try {
+          const bundle = await fetchProfileBundle(targetUidOrUsername, isUsername);
+          if (!modalEl.isConnected) return;
+          renderBundle(bundle);
         } catch (err) {
+          if (!modalEl.isConnected || renderedBundle) return;
           mountEl.innerHTML = `
             <div class="card" style="text-align:center; padding:24px; display:flex; flex-direction:column; gap:10px; align-items:center;">
               <div class="muted-note" style="color:var(--danger);">${esc(err?.message || localizedText(lang, 'Profil yüklenemedi', 'Could not load profile'))}</div>
@@ -2189,6 +2216,10 @@ export function openPublicProfileModal(ctx) {
           mountEl.querySelector('#ppRetryBtn')?.addEventListener('click', loadAndRender);
         }
       };
+
+      if (cachedInitialBundle) {
+        renderBundle(cachedInitialBundle);
+      }
       loadAndRender();
     }
   });
@@ -2493,7 +2524,8 @@ export function openProfileHubModal(ctx) {
   let activeSubTab = initialTab === 'edit' ? 'edit' : 'preview';
   let previewSection = 'all';
   let draft = loadLocalProfile();
-  let myBundle = null;
+  let myBundle = getCachedProfileBundle(getStoredUid(), false);
+  let cloudMetaLoaded = Boolean(myBundle);
   let pendingRequests = [];
   let blockedAccounts = [];
   let saving = false;
@@ -2586,15 +2618,26 @@ export function openProfileHubModal(ctx) {
       const loadCloudState = async () => {
         try {
           const authUid = (await ensureFirebaseAuth())?.uid;
-          if (authUid) {
-            myBundle = await fetchProfileBundle(authUid, false).catch(() => null);
+          const [bundleRes, pendingRes, blockedRes] = await Promise.allSettled([
+            authUid ? fetchProfileBundle(authUid, false) : Promise.resolve(null),
+            fetchPendingFollowRequests(),
+            fetchBlockedAccounts()
+          ]);
+          if (bundleRes.status === 'fulfilled' && bundleRes.value) {
+            myBundle = bundleRes.value;
           }
-          pendingRequests = await fetchPendingFollowRequests().catch(() => []);
-          blockedAccounts = await fetchBlockedAccounts().catch(() => []);
+          if (pendingRes.status === 'fulfilled' && Array.isArray(pendingRes.value)) {
+            pendingRequests = pendingRes.value;
+          }
+          if (blockedRes.status === 'fulfilled' && Array.isArray(blockedRes.value)) {
+            blockedAccounts = blockedRes.value;
+          }
+          cloudMetaLoaded = true;
           if (!modalEl.isConnected) return;
           if (activeSubTab === 'edit') bindDraftInputs();
           renderSubTab();
         } catch {
+          cloudMetaLoaded = true;
           // keep local preview usable even offline
         }
       };
@@ -2603,8 +2646,13 @@ export function openProfileHubModal(ctx) {
         const items = appState.items || [];
         const outfits = appState.outfits || [];
         const localSum = computeFilteredWardrobeSummary(items, outfits, draft.statsVisibility || DEFAULT_STATS_VISIBILITY);
-        const followersCnt = myBundle?.followersCount ?? '…';
-        const followingCnt = myBundle?.followingCount ?? '…';
+        const hasCounts = myBundle !== null || cloudMetaLoaded;
+        const followersHtml = hasCounts
+          ? `<strong>${myBundle?.followersCount ?? 0}</strong>`
+          : `<span class="stat-skeleton" aria-hidden="true"></span>`;
+        const followingHtml = hasCounts
+          ? `<strong>${myBundle?.followingCount ?? 0}</strong>`
+          : `<span class="stat-skeleton" aria-hidden="true"></span>`;
         const uid = myBundle?.myUid || getStoredUid();
         const localShowcase = buildLocalPreviewShowcase(items, draft, photoMap, lang);
 
@@ -2624,8 +2672,8 @@ export function openProfileHubModal(ctx) {
             ${draft.styleTags?.length ? `<div class="wrap-row">${draft.styleTags.map((t) => `<span class="style-vibe-tag">${esc(t)}</span>`).join('')}</div>` : ''}
 
             <div class="profile-follow-counts">
-              <button type="button" class="profile-count-btn" id="phFollowersBtn"><strong>${followersCnt}</strong><span>${localizedText(lang, 'Takipçi', 'Followers')}</span></button>
-              <button type="button" class="profile-count-btn" id="phFollowingBtn"><strong>${followingCnt}</strong><span>${localizedText(lang, 'Takip', 'Following')}</span></button>
+              <button type="button" class="profile-count-btn" id="phFollowersBtn">${followersHtml}<span>${localizedText(lang, 'Takipçi', 'Followers')}</span></button>
+              <button type="button" class="profile-count-btn" id="phFollowingBtn">${followingHtml}<span>${localizedText(lang, 'Takip', 'Following')}</span></button>
             </div>
 
             <div class="pp-actions-row-2">

@@ -25,6 +25,9 @@ import com.dresskit.wardrobe.model.StatsVisibilityConfig
 import com.dresskit.wardrobe.model.StyleTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -932,10 +935,68 @@ object SocialProfileService {
     private val UID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
     private const val PROFILE_HEADER_CACHE_TTL_MS = 60_000L
     private const val PROFILE_HEADER_CACHE_MAX = 150
+    private const val PROFILE_BUNDLE_CACHE_TTL_MS = 180_000L
+    private const val PROFILE_BUNDLE_CACHE_MAX = 80
+    private const val BLOCKED_CACHE_TTL_MS = 15_000L
     private val profileHeaderCache = ConcurrentHashMap<String, Pair<Long, PublicProfileHeader>>()
+    private val profileBundleCache = ConcurrentHashMap<String, Pair<Long, LoadedProfileBundle>>()
+    private val usernameToUidCache = ConcurrentHashMap<String, String>()
+    private val blockedUidSetsCache = ConcurrentHashMap<String, Pair<Long, Pair<Set<String>, Set<String>>>>()
 
     fun invalidateProfileHeaderCache(uid: String = "") {
-        if (uid.isBlank()) profileHeaderCache.clear() else profileHeaderCache.remove(uid)
+        if (uid.isBlank()) {
+            profileHeaderCache.clear()
+            profileBundleCache.clear()
+            usernameToUidCache.clear()
+            blockedUidSetsCache.clear()
+        } else {
+            profileHeaderCache.remove(uid)
+            profileBundleCache.remove(uid)
+        }
+    }
+
+    fun invalidateProfileBundleCache(uid: String = "") {
+        if (uid.isBlank()) {
+            profileBundleCache.clear()
+        } else {
+            profileBundleCache.remove(uid)
+        }
+    }
+
+    fun getCachedProfileBundle(
+        targetUidOrUsername: String,
+        isUsername: Boolean,
+        fallbackUid: String = ""
+    ): LoadedProfileBundle? {
+        val cleanTarget = targetUidOrUsername.trim()
+        val cleanFallback = fallbackUid.trim()
+        val resolvedUid = when {
+            cleanFallback.isNotEmpty() && UID_REGEX.matches(cleanFallback) -> cleanFallback
+            !isUsername -> cleanTarget
+            else -> {
+                val norm = normalizeUsername(cleanTarget)
+                usernameToUidCache[norm]
+                    ?: profileBundleCache.values.firstOrNull { it.second.header.usernameLower == norm }?.second?.header?.uid
+                    ?: cleanTarget.takeIf { UID_REGEX.matches(it) }
+                    ?: ""
+            }
+        }
+        if (resolvedUid.isBlank()) return null
+        val entry = profileBundleCache[resolvedUid] ?: return null
+        if ((System.currentTimeMillis() - entry.first) > PROFILE_BUNDLE_CACHE_TTL_MS) return null
+        return entry.second
+    }
+
+    internal fun putCachedProfileBundle(bundle: LoadedProfileBundle) {
+        val uid = bundle.header.uid
+        if (uid.isBlank()) return
+        if (profileBundleCache.size >= PROFILE_BUNDLE_CACHE_MAX) {
+            profileBundleCache.keys.firstOrNull()?.let { profileBundleCache.remove(it) }
+        }
+        profileBundleCache[uid] = System.currentTimeMillis() to bundle
+        if (bundle.header.usernameLower.isNotBlank()) {
+            usernameToUidCache[bundle.header.usernameLower] = uid
+        }
     }
 
     internal fun assembleProfileBundleResilient(
@@ -1054,46 +1115,100 @@ object SocialProfileService {
                 profileHeaderCache.keys.firstOrNull()?.let { profileHeaderCache.remove(it) }
             }
             profileHeaderCache[header.uid] = System.currentTimeMillis() to header
-
-            val blockedResult = runCatching { fetchBlockedUidSets(token, myUid, strict = false) }
-                .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-            val followersResult = runCatching { queryFollowsByField(token, "targetUid", resolvedUid, strict = false) }
-                .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-            val followingResult = runCatching { queryFollowsByField(token, "followerUid", resolvedUid, strict = false) }
-                .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-
-            val preliminary = assembleProfileBundleResilient(
-                myUid = myUid,
-                header = header,
-                blockedResult = blockedResult,
-                followersResult = followersResult,
-                followingResult = followingResult,
-                contentResult = Result.success(null),
-                showcaseResult = Result.success(emptyList())
-            )
-            if (!preliminary.canViewContent) {
-                return@runCatching preliminary
+            if (header.usernameLower.isNotBlank()) {
+                usernameToUidCache[header.usernameLower] = header.uid
             }
 
-            val contentResult = runCatching {
-                val (cCode, cBody) = execFs("GET", "$FS_BASE/public_profiles/${enc(resolvedUid)}/content/main", token, null)
-                if (cCode in 200..299) parseProfileContentDoc(JSONObject(cBody)) else null
-            }.also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+            val canEagerFetchContent = !header.isPrivate || resolvedUid == myUid
+            val bundle = coroutineScope {
+                val blockedDef = async {
+                    runCatching { fetchBlockedUidSetsParallel(token, myUid, strict = false) }
+                        .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                }
+                val followersDef = async {
+                    runCatching { queryFollowsByField(token, "targetUid", resolvedUid, strict = false) }
+                        .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                }
+                val followingDef = async {
+                    runCatching { queryFollowsByField(token, "followerUid", resolvedUid, strict = false) }
+                        .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                }
+                val eagerContentDef = if (canEagerFetchContent) {
+                    async {
+                        runCatching {
+                            val (cCode, cBody) = execFs("GET", "$FS_BASE/public_profiles/${enc(resolvedUid)}/content/main", token, null)
+                            if (cCode in 200..299) parseProfileContentDoc(JSONObject(cBody)) else null
+                        }.also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                    }
+                } else null
+                val eagerShowcaseDef = if (canEagerFetchContent) {
+                    async {
+                        runCatching {
+                            listSubcollection(token, "public_profiles/${enc(resolvedUid)}/showcase", strict = false)
+                                .mapNotNull(::parseShowcaseDoc)
+                        }.also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                    }
+                } else null
 
-            val showcaseResult = runCatching {
-                listSubcollection(token, "public_profiles/${enc(resolvedUid)}/showcase", strict = false)
-                    .mapNotNull(::parseShowcaseDoc)
-            }.also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                val blockedResult = blockedDef.await()
+                val followersResult = followersDef.await()
+                val followingResult = followingDef.await()
 
-            assembleProfileBundleResilient(
-                myUid = myUid,
-                header = header,
-                blockedResult = blockedResult,
-                followersResult = followersResult,
-                followingResult = followingResult,
-                contentResult = contentResult,
-                showcaseResult = showcaseResult
-            )
+                val preliminary = assembleProfileBundleResilient(
+                    myUid = myUid,
+                    header = header,
+                    blockedResult = blockedResult,
+                    followersResult = followersResult,
+                    followingResult = followingResult,
+                    contentResult = Result.success(null),
+                    showcaseResult = Result.success(emptyList())
+                )
+                if (!preliminary.canViewContent) {
+                    eagerContentDef?.cancel()
+                    eagerShowcaseDef?.cancel()
+                    return@coroutineScope preliminary
+                }
+
+                val contentResult = if (eagerContentDef != null) {
+                    eagerContentDef.await()
+                } else {
+                    async {
+                        runCatching {
+                            val (cCode, cBody) = execFs("GET", "$FS_BASE/public_profiles/${enc(resolvedUid)}/content/main", token, null)
+                            if (cCode in 200..299) parseProfileContentDoc(JSONObject(cBody)) else null
+                        }.also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                    }.let { cDef ->
+                        val sDef = async {
+                            runCatching {
+                                listSubcollection(token, "public_profiles/${enc(resolvedUid)}/showcase", strict = false)
+                                    .mapNotNull(::parseShowcaseDoc)
+                            }.also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                        }
+                        return@coroutineScope assembleProfileBundleResilient(
+                            myUid = myUid,
+                            header = header,
+                            blockedResult = blockedResult,
+                            followersResult = followersResult,
+                            followingResult = followingResult,
+                            contentResult = cDef.await(),
+                            showcaseResult = sDef.await()
+                        )
+                    }
+                }
+
+                val showcaseResult = eagerShowcaseDef?.await() ?: Result.success(emptyList())
+                assembleProfileBundleResilient(
+                    myUid = myUid,
+                    header = header,
+                    blockedResult = blockedResult,
+                    followersResult = followersResult,
+                    followingResult = followingResult,
+                    contentResult = contentResult,
+                    showcaseResult = showcaseResult
+                )
+            }
+            putCachedProfileBundle(bundle)
+            bundle
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { err ->
@@ -1140,6 +1255,8 @@ object SocialProfileService {
                 return@withContext Result.failure(IllegalStateException(formatFsError(code, body, "Takip işlemi başarısız")))
             }
             AnalyticsService.trackFeature("user_follow", status)
+            invalidateProfileBundleCache(target.uid)
+            invalidateProfileBundleCache(myUid)
             runCatching {
                 SocialFeedService.sendNotificationBestEffort(
                     context = context,
@@ -1159,8 +1276,11 @@ object SocialProfileService {
             val (_, token) = creds
             val followId = "${followerUid}_${targetUid}"
             val (code, _) = execFs("DELETE", "$FS_BASE/follows/${enc(followId)}", token, null)
-            if (code in 200..299 || code == 404) Result.success(Unit)
-            else Result.failure(IllegalStateException("İşlem başarısız ($code)"))
+            if (code in 200..299 || code == 404) {
+                invalidateProfileBundleCache(targetUid)
+                invalidateProfileBundleCache(followerUid)
+                Result.success(Unit)
+            } else Result.failure(IllegalStateException("İşlem başarısız ($code)"))
         }
 
     suspend fun acceptFollowRequest(context: Context, followerUid: String): Result<Unit> =
@@ -1193,6 +1313,8 @@ object SocialProfileService {
                 )
                 if (pCode !in 200..299) throw IllegalStateException("Onaylanamadı ($pCode)")
                 AnalyticsService.trackFeature("follow_accept")
+                invalidateProfileBundleCache(myUid)
+                invalidateProfileBundleCache(followerUid)
                 val latestMe = loadLocalProfile(context)
                 runCatching {
                     SocialFeedService.sendNotificationBestEffort(
@@ -1218,13 +1340,22 @@ object SocialProfileService {
                 val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                     ?: throw IllegalStateException("Bağlantı kurulamadı")
                 val (myUid, token) = creds
-                val blockedAll = fetchAllBlockedUidsSync(token, myUid, strict = true)
-                val rels = queryFollowsByField(token, "targetUid", myUid, strict = true)
-                    .filter { it.status == "pending" && it.followerUid !in blockedAll }
-                rels.mapNotNull { rel ->
-                    val (c, b) = execFs("GET", "$FS_BASE/public_profiles/${enc(rel.followerUid)}", token, null)
-                    if (c in 200..299) runCatching { parsePublicProfileDoc(JSONObject(b)) }.getOrNull()
-                    else PublicProfileHeader(rel.followerUid, "", "", "Kullanıcı", "", "", emptyList(), false, rel.createdAtMs)
+                val (blockedAll, rawRels) = coroutineScope {
+                    val bDef = async {
+                        val (byMe, againstMe) = fetchBlockedUidSetsParallel(token, myUid, strict = true)
+                        byMe + againstMe
+                    }
+                    val rDef = async { queryFollowsByField(token, "targetUid", myUid, strict = true) }
+                    bDef.await() to rDef.await()
+                }
+                val rels = rawRels.filter { it.status == "pending" && it.followerUid !in blockedAll }
+                coroutineScope {
+                    rels.map { rel ->
+                        async {
+                            fetchPublicProfileHeaderCached(token, rel.followerUid)
+                                ?: PublicProfileHeader(rel.followerUid, "", "", "Kullanıcı", "", "", emptyList(), false, rel.createdAtMs)
+                        }
+                    }.awaitAll()
                 }
             }.fold(
                 onSuccess = { Result.success(it) },
@@ -1244,21 +1375,34 @@ object SocialProfileService {
             ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
         val (myUid, token) = creds
         runCatching {
-            val blockedAll = fetchAllBlockedUidsSync(token, myUid, strict = true)
-            val rels = if (followers) {
-                queryFollowsByField(token, "targetUid", targetUid, strict = true)
-            } else {
-                queryFollowsByField(token, "followerUid", targetUid, strict = true)
-            }.filter { it.status == "accepted" }
-
-            val profiles = rels.mapNotNull { rel ->
-                val otherUid = if (followers) rel.followerUid else rel.targetUid
-                if (otherUid in blockedAll) return@mapNotNull null
-                val (c, b) = execFs("GET", "$FS_BASE/public_profiles/${enc(otherUid)}", token, null)
-                if (c != 404) requireSocialRead(c)
-                if (c in 200..299) parsePublicProfileDoc(JSONObject(b)) else null
+            val (blockedAll, rawRels) = coroutineScope {
+                val bDef = async {
+                    val (byMe, againstMe) = fetchBlockedUidSetsParallel(token, myUid, strict = true)
+                    byMe + againstMe
+                }
+                val rDef = async {
+                    if (followers) {
+                        queryFollowsByField(token, "targetUid", targetUid, strict = true)
+                    } else {
+                        queryFollowsByField(token, "followerUid", targetUid, strict = true)
+                    }
+                }
+                bDef.await() to rDef.await()
             }
-            profiles
+            val rels = rawRels.filter { it.status == "accepted" }
+
+            coroutineScope {
+                rels.mapNotNull { rel ->
+                    val otherUid = if (followers) rel.followerUid else rel.targetUid
+                    if (otherUid in blockedAll) null else otherUid
+                }.distinct().chunked(8).flatMap { batch ->
+                    batch.map { otherUid ->
+                        async {
+                            fetchPublicProfileHeaderCached(token, otherUid)
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+            }
         }
     }
 
@@ -1353,13 +1497,47 @@ object SocialProfileService {
     // ==================== User Blocking ====================
 
     private fun fetchBlockedUidSets(token: String, myUid: String, strict: Boolean = false): Pair<Set<String>, Set<String>> {
+        val now = System.currentTimeMillis()
+        if (!strict) {
+            val cached = blockedUidSetsCache[myUid]
+            if (cached != null && (now - cached.first) < BLOCKED_CACHE_TTL_MS) {
+                return cached.second
+            }
+        }
         val byMe = queryBySingleField(token, "blocks", "blockerUid", myUid, strict).mapNotNull { doc ->
             fsString(doc.optJSONObject("fields"), "blockedUid").ifBlank { null }
         }.toSet()
         val againstMe = queryBySingleField(token, "blocks", "blockedUid", myUid, strict).mapNotNull { doc ->
             fsString(doc.optJSONObject("fields"), "blockerUid").ifBlank { null }
         }.toSet()
-        return byMe to againstMe
+        val result = byMe to againstMe
+        blockedUidSetsCache[myUid] = System.currentTimeMillis() to result
+        return result
+    }
+
+    private suspend fun fetchBlockedUidSetsParallel(token: String, myUid: String, strict: Boolean = false): Pair<Set<String>, Set<String>> {
+        val now = System.currentTimeMillis()
+        if (!strict) {
+            val cached = blockedUidSetsCache[myUid]
+            if (cached != null && (now - cached.first) < BLOCKED_CACHE_TTL_MS) {
+                return cached.second
+            }
+        }
+        val result = coroutineScope {
+            val byMeDef = async {
+                queryBySingleField(token, "blocks", "blockerUid", myUid, strict).mapNotNull { doc ->
+                    fsString(doc.optJSONObject("fields"), "blockedUid").ifBlank { null }
+                }.toSet()
+            }
+            val againstMeDef = async {
+                queryBySingleField(token, "blocks", "blockedUid", myUid, strict).mapNotNull { doc ->
+                    fsString(doc.optJSONObject("fields"), "blockerUid").ifBlank { null }
+                }.toSet()
+            }
+            byMeDef.await() to againstMeDef.await()
+        }
+        blockedUidSetsCache[myUid] = System.currentTimeMillis() to result
+        return result
     }
 
     internal fun fetchAllBlockedUidsSync(token: String, myUid: String, strict: Boolean = false): Set<String> {
@@ -1373,15 +1551,14 @@ object SocialProfileService {
                 val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                     ?: throw IllegalStateException("Bağlantı kurulamadı")
                 val (myUid, token) = creds
-                val (byMe, _) = fetchBlockedUidSets(token, myUid, strict = true)
-                byMe.map { otherUid ->
-                    val (c, b) = execFs("GET", "$FS_BASE/public_profiles/${enc(otherUid)}", token, null)
-                    if (c in 200..299) {
-                        runCatching { parsePublicProfileDoc(JSONObject(b)) }.getOrNull()
-                            ?: PublicProfileHeader(otherUid, "", "", "Kullanıcı", "", "", emptyList(), false, 0L)
-                    } else {
-                        PublicProfileHeader(otherUid, "", "", "Kullanıcı", "", "", emptyList(), false, 0L)
-                    }
+                val (byMe, _) = fetchBlockedUidSetsParallel(token, myUid, strict = true)
+                coroutineScope {
+                    byMe.map { otherUid ->
+                        async {
+                            fetchPublicProfileHeaderCached(token, otherUid)
+                                ?: PublicProfileHeader(otherUid, "", "", "Kullanıcı", "", "", emptyList(), false, 0L)
+                        }
+                    }.awaitAll()
                 }
             }.fold(
                 onSuccess = { Result.success(it) },
@@ -1419,6 +1596,9 @@ object SocialProfileService {
             }
             execFs("DELETE", "$FS_BASE/follows/${enc("${myUid}_${targetUid}")}", token, null)
             execFs("DELETE", "$FS_BASE/follows/${enc("${targetUid}_${myUid}")}", token, null)
+            blockedUidSetsCache.clear()
+            invalidateProfileBundleCache(targetUid)
+            invalidateProfileBundleCache(myUid)
             AnalyticsService.trackFeature("user_block")
             Result.success(Unit)
         }
@@ -1432,6 +1612,9 @@ object SocialProfileService {
             val blockId = "${myUid}_${targetUid}"
             val (code, body) = execFs("DELETE", "$FS_BASE/blocks/${enc(blockId)}", token, null)
             if (code in 200..299 || code == 404) {
+                blockedUidSetsCache.clear()
+                invalidateProfileBundleCache(targetUid)
+                invalidateProfileBundleCache(myUid)
                 AnalyticsService.trackFeature("user_unblock")
                 Result.success(Unit)
             } else {

@@ -955,6 +955,193 @@ export async function toEcommerceFlatLayDataUrl(sourceDataUrl) {
 
 export const removeBackgroundOfflineDataUrl = toEcommerceFlatLayDataUrl;
 
+/**
+ * Extracts a pixel-aligned foreground alpha mask (0..255) for an HTMLImageElement/Canvas
+ * at the exact target dimensions (targetW x targetH) using the same offline CIE Lab
+ * segmentation pipeline as toEcommerceFlatLayDataUrl. Used by the interactive manual
+ * brush mask editor (initial mask & Reset to Auto).
+ */
+export function extractGarmentAlphaMask(img, targetW, targetH) {
+  const tw = Math.max(16, Math.round(targetW || img?.naturalWidth || img?.width || 256));
+  const th = Math.max(16, Math.round(targetH || img?.naturalHeight || img?.height || 256));
+  const fullOpaque = () => {
+    const arr = new Uint8Array(tw * th);
+    arr.fill(255);
+    return arr;
+  };
+  try {
+    const srcW = img?.naturalWidth || img?.width || tw;
+    const srcH = img?.naturalHeight || img?.height || th;
+    const maxWork = 360;
+    const scale = Math.min(1, maxWork / Math.max(srcW, srcH));
+    const w = Math.max(32, Math.round(srcW * scale));
+    const h = Math.max(32, Math.round(srcH * scale));
+    const total = w * h;
+
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = w;
+    workCanvas.height = h;
+    const wCtx = workCanvas.getContext('2d');
+    wCtx.drawImage(img, 0, 0, w, h);
+    const px = wCtx.getImageData(0, 0, w, h).data;
+
+    const L = new Float32Array(total);
+    const A = new Float32Array(total);
+    const B = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+      const p4 = i * 4;
+      const [l, a, b] = rgbToLab(px[p4], px[p4 + 1], px[p4 + 2]);
+      L[i] = l; A[i] = a; B[i] = b;
+    }
+
+    const edgeMarginX = Math.max(2, Math.round(w * 0.07));
+    const edgeMarginY = Math.max(2, Math.round(h * 0.07));
+    const borderIndices = [];
+    const centerCandidates = [];
+    for (let y = 0; y < h; y++) {
+      const inEdgeY = y < edgeMarginY || y >= h - edgeMarginY;
+      const inCoreY = y >= h * 0.20 && y <= h * 0.80;
+      const off = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = off + x;
+        const inEdgeX = x < edgeMarginX || x >= w - edgeMarginX;
+        if (inEdgeY || inEdgeX) borderIndices.push(idx);
+        else if (inCoreY && x >= w * 0.24 && x <= w * 0.76) centerCandidates.push(idx);
+      }
+    }
+
+    let bgClusters = clusterLabPixels(borderIndices, L, A, B, 6);
+    const fgSeedIndices = centerCandidates.filter(
+      (idx) => minLabDistance(L[idx], A[idx], B[idx], bgClusters) >= 14
+    );
+    let fgClusters = clusterLabPixels(
+      fgSeedIndices.length >= 24 ? fgSeedIndices : centerCandidates,
+      L, A, B, 5
+    );
+
+    const spatialEdgeX = Math.max(2, Math.round(w * 0.06));
+    const spatialEdgeY = Math.max(2, Math.round(h * 0.06));
+    const queue = new Int32Array(total);
+    let bgConfirmed = new Uint8Array(total);
+
+    for (let pass = 0; pass < 2; pass++) {
+      const provBg = new Uint8Array(total);
+      for (let y = 0; y < h; y++) {
+        const inEdgeY = y < spatialEdgeY || y >= h - spatialEdgeY;
+        const inCoreY = y >= h * 0.18 && y <= h * 0.82;
+        const off = y * w;
+        for (let x = 0; x < w; x++) {
+          const idx = off + x;
+          const dBg = minLabDistance(L[idx], A[idx], B[idx], bgClusters);
+          const dFg = minLabDistance(L[idx], A[idx], B[idx], fgClusters);
+          let effBg = dBg;
+          let effFg = dFg * 0.94;
+          if (inEdgeY || x < spatialEdgeX || x >= w - spatialEdgeX) effBg -= 6;
+          else if (inCoreY && x >= w * 0.22 && x <= w * 0.78) effFg -= 4;
+          if (effBg < effFg) provBg[idx] = 1;
+        }
+      }
+
+      bgConfirmed = new Uint8Array(total);
+      let head = 0, tail = 0;
+      const seedBorder = (idx) => {
+        if (!bgConfirmed[idx] && provBg[idx]) {
+          bgConfirmed[idx] = 1;
+          queue[tail++] = idx;
+        }
+      };
+      for (let x = 0; x < w; x++) { seedBorder(x); seedBorder((h - 1) * w + x); }
+      for (let y = 0; y < h; y++) { seedBorder(y * w); seedBorder(y * w + (w - 1)); }
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % w, y = (idx / w) | 0;
+        if (x > 0) seedBorder(idx - 1);
+        if (x + 1 < w) seedBorder(idx + 1);
+        if (y > 0) seedBorder(idx - w);
+        if (y + 1 < h) seedBorder(idx + w);
+      }
+
+      if (pass === 0) {
+        const bgSample = [];
+        const fgSample = [];
+        const step = Math.max(1, (total / 8000) | 0);
+        for (let i = 0; i < total; i += step) {
+          if (bgConfirmed[i]) bgSample.push(i);
+          else fgSample.push(i);
+        }
+        if (bgSample.length >= 32) bgClusters = clusterLabPixels(bgSample, L, A, B, 6);
+        if (fgSample.length >= 32) fgClusters = clusterLabPixels(fgSample, L, A, B, 5);
+      }
+    }
+
+    let alpha = new Uint8Array(total);
+    for (let i = 0; i < total; i++) alpha[i] = bgConfirmed[i] ? 0 : 255;
+
+    keepLargestComponent(alpha, w, h);
+    fillInteriorMaskHoles(alpha, w, h);
+    alpha = morphOpenBinaryMask(alpha, w, h);
+    keepLargestComponent(alpha, w, h);
+    fillInteriorMaskHoles(alpha, w, h);
+
+    let bbox = computeForegroundBbox(alpha, w, h);
+    if (!bbox) return fullOpaque();
+    stripTopHangerHook(alpha, w, bbox);
+    bbox = computeForegroundBbox(alpha, w, h);
+    if (!bbox || (bbox.maxX - bbox.minX < 16) || (bbox.maxY - bbox.minY < 16)) return fullOpaque();
+
+    let fgPixels = 0;
+    for (let i = 0; i < total; i++) if (alpha[i] >= 128) fgPixels++;
+    const fgRatio = fgPixels / Math.max(1, total);
+    if (fgRatio < 0.06 || fgRatio > 0.96) return fullOpaque();
+
+    const feathered = new Uint8Array(alpha);
+    for (let y = 1; y < h - 1; y++) {
+      const off = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const idx = off + x;
+        const c = alpha[idx];
+        const hasSame =
+          alpha[idx - 1] === c && alpha[idx + 1] === c &&
+          alpha[idx - w] === c && alpha[idx + w] === c &&
+          alpha[idx - w - 1] === c && alpha[idx - w + 1] === c &&
+          alpha[idx + w - 1] === c && alpha[idx + w + 1] === c;
+        if (!hasSame) {
+          const blur = (
+            alpha[idx - w - 1] + 2 * alpha[idx - w] + alpha[idx - w + 1] +
+            2 * alpha[idx - 1] + 4 * c + 2 * alpha[idx + 1] +
+            alpha[idx + w - 1] + 2 * alpha[idx + w] + alpha[idx + w + 1]
+          ) / 16;
+          feathered[idx] = Math.round(blur);
+        }
+      }
+    }
+
+    const maskSmall = document.createElement('canvas');
+    maskSmall.width = w; maskSmall.height = h;
+    const msCtx = maskSmall.getContext('2d');
+    const msData = msCtx.createImageData(w, h);
+    for (let i = 0; i < total; i++) {
+      const p4 = i * 4;
+      msData.data[p4] = 255; msData.data[p4 + 1] = 255; msData.data[p4 + 2] = 255;
+      msData.data[p4 + 3] = feathered[i];
+    }
+    msCtx.putImageData(msData, 0, 0);
+
+    const maskHi = document.createElement('canvas');
+    maskHi.width = tw; maskHi.height = th;
+    const mhCtx = maskHi.getContext('2d');
+    mhCtx.imageSmoothingEnabled = true;
+    mhCtx.imageSmoothingQuality = 'high';
+    mhCtx.drawImage(maskSmall, 0, 0, tw, th);
+    const mhPx = mhCtx.getImageData(0, 0, tw, th).data;
+    const out = new Uint8Array(tw * th);
+    for (let i = 0; i < tw * th; i++) out[i] = mhPx[i * 4 + 3];
+    return out;
+  } catch {
+    return fullOpaque();
+  }
+}
+
 function keepLargestComponent(alpha, w, h) {
   const total = w * h;
   const labels = new Int32Array(total);

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.290`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.291`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -19,6 +19,7 @@ const APP_SHELL_URLS = [
   './js/recommendation-engine.js',
   './js/pwa-install.js',
   './js/cropper-modal.js',
+  './js/bg-mask-editor.js',
   './js/tryon3d-modal.js',
   './js/analytics.js',
   './js/oauth-auth.js',

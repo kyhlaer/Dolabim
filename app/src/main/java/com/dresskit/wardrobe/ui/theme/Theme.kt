@@ -6,8 +6,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -69,9 +72,72 @@ object DressKitColors {
     val VividRedDark = Color(0xFFFF4D4F)
 }
 
+enum class AppWindowSizeClass {
+    COMPACT,
+    MEDIUM,
+    EXPANDED
+}
+
+@Immutable
+data class ResponsiveMetrics(
+    val sizeClass: AppWindowSizeClass,
+    val gridColumns: Int,
+    val inspirationColumns: Int,
+    val singleColumnMaxWidth: Dp,
+    val dockMaxWidth: Dp,
+    val modalMaxWidth: Dp,
+    val horizontalPadding: Dp,
+    val fontScaleFactor: Float,
+    val bottomClearanceWithFab: Dp,
+    val bottomClearanceNoFab: Dp
+)
+
+fun computeResponsiveMetrics(screenWidthDp: Int): ResponsiveMetrics {
+    val w = screenWidthDp.coerceAtLeast(240)
+    return when {
+        w < 600 -> ResponsiveMetrics(
+            sizeClass = AppWindowSizeClass.COMPACT,
+            gridColumns = 2,
+            inspirationColumns = 1,
+            singleColumnMaxWidth = Dp.Unspecified,
+            dockMaxWidth = 452.dp,
+            modalMaxWidth = 480.dp,
+            horizontalPadding = 20.dp,
+            fontScaleFactor = 1.0f,
+            bottomClearanceWithFab = 168.dp,
+            bottomClearanceNoFab = 124.dp
+        )
+        w <= 840 -> ResponsiveMetrics(
+            sizeClass = AppWindowSizeClass.MEDIUM,
+            gridColumns = 3,
+            inspirationColumns = 3,
+            singleColumnMaxWidth = 700.dp,
+            dockMaxWidth = 480.dp,
+            modalMaxWidth = 640.dp,
+            horizontalPadding = 24.dp,
+            fontScaleFactor = 1.05f,
+            bottomClearanceWithFab = 172.dp,
+            bottomClearanceNoFab = 124.dp
+        )
+        else -> ResponsiveMetrics(
+            sizeClass = AppWindowSizeClass.EXPANDED,
+            gridColumns = 4,
+            inspirationColumns = 4,
+            singleColumnMaxWidth = 800.dp,
+            dockMaxWidth = 520.dp,
+            modalMaxWidth = 720.dp,
+            horizontalPadding = 28.dp,
+            fontScaleFactor = 1.08f,
+            bottomClearanceWithFab = 172.dp,
+            bottomClearanceNoFab = 124.dp
+        )
+    }
+}
+
 val LocalAppThemeMode = compositionLocalOf { AppThemeMode.MODERN }
 val LocalAppLanguage = compositionLocalOf { AppLanguage.TR }
 val LocalWinterThemeEnabled = compositionLocalOf { true }
+val LocalResponsiveMetrics = compositionLocalOf { computeResponsiveMetrics(390) }
 
 object DressKitStyle {
     @Composable
@@ -202,6 +268,9 @@ object DressKitStyle {
 
     @Composable
     fun dangerColor(): Color = if (isDark()) DressKitColors.VividRedDark else DressKitColors.VividRedLight
+
+    @Composable
+    fun responsive(): ResponsiveMetrics = LocalResponsiveMetrics.current
 }
 
 @OptIn(ExperimentalTextApi::class)
@@ -381,6 +450,34 @@ private val CleanCatalogTypography = Typography(
     )
 )
 
+private fun TextStyle.scaleFont(factor: Float): TextStyle {
+    if (factor == 1.0f) return this
+    return copy(
+        fontSize = (fontSize.value * factor).sp,
+        lineHeight = (lineHeight.value * factor).sp
+    )
+}
+
+internal fun scaledCatalogTypography(scale: Float): Typography {
+    val safeScale = scale.coerceIn(0.95f, 1.12f)
+    if (safeScale == 1.0f) return CleanCatalogTypography
+    return Typography(
+        displaySmall = CleanCatalogTypography.displaySmall.scaleFont(safeScale),
+        headlineLarge = CleanCatalogTypography.headlineLarge.scaleFont(safeScale),
+        headlineMedium = CleanCatalogTypography.headlineMedium.scaleFont(safeScale),
+        headlineSmall = CleanCatalogTypography.headlineSmall.scaleFont(safeScale),
+        titleLarge = CleanCatalogTypography.titleLarge.scaleFont(safeScale),
+        titleMedium = CleanCatalogTypography.titleMedium.scaleFont(safeScale),
+        titleSmall = CleanCatalogTypography.titleSmall.scaleFont(safeScale),
+        bodyLarge = CleanCatalogTypography.bodyLarge.scaleFont(safeScale),
+        bodyMedium = CleanCatalogTypography.bodyMedium.scaleFont(safeScale),
+        bodySmall = CleanCatalogTypography.bodySmall.scaleFont(safeScale),
+        labelLarge = CleanCatalogTypography.labelLarge.scaleFont(safeScale),
+        labelMedium = CleanCatalogTypography.labelMedium.scaleFont(safeScale),
+        labelSmall = CleanCatalogTypography.labelSmall.scaleFont(safeScale)
+    )
+}
+
 @Composable
 fun DressKitTheme(
     themeMode: AppThemeMode = AppThemeMode.MODERN,
@@ -388,10 +485,16 @@ fun DressKitTheme(
     winterThemeEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val responsive = remember(screenWidthDp) { computeResponsiveMetrics(screenWidthDp) }
+    val typography = remember(responsive.fontScaleFactor) {
+        scaledCatalogTypography(responsive.fontScaleFactor)
+    }
     CompositionLocalProvider(
         LocalAppThemeMode provides themeMode,
         LocalAppLanguage provides language,
-        LocalWinterThemeEnabled provides winterThemeEnabled
+        LocalWinterThemeEnabled provides winterThemeEnabled,
+        LocalResponsiveMetrics provides responsive
     ) {
         MaterialTheme(
             colorScheme = when (themeMode) {
@@ -399,7 +502,7 @@ fun DressKitTheme(
                 AppThemeMode.MODERN_DARK -> ModernDarkColorScheme
                 AppThemeMode.MODERN -> ModernColorScheme
             },
-            typography = CleanCatalogTypography,
+            typography = typography,
             content = content
         )
     }

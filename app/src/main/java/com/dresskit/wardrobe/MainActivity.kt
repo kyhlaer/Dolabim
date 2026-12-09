@@ -51,6 +51,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -1737,6 +1738,11 @@ private fun DressKitApp(
                     onSelectRemoveBg = { photoIdx ->
                         applyOfflineRemoveBg(item, photoIdx)
                     },
+                    onManualBgEdited = { photoIdx, newCutoutName ->
+                        scope.launch {
+                            repository.replaceCutoutPhotoAtIndex(item.id, photoIdx, newCutoutName)
+                        }
+                    },
                     onSelectOriginal = {
                         scope.launch { repository.setPhotoMode(item.id, useOriginal = true, useCatalog = false) }
                     },
@@ -1867,7 +1873,9 @@ private fun DressKitApp(
                 Box(modifier = Modifier.fillMaxSize()) {
                     BalancedHorizontalPager(
                         state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = if (winterThemeEnabled) 10.dp else 0.dp),
                         beyondViewportPageCount = 1,
                         snapDurationMs = 360
                     ) { page ->
@@ -2617,9 +2625,12 @@ private fun FloatingDock(
         Icons.Outlined.Palette to strings.tabSummary
     )
 
+    val responsive = DressKitStyle.responsive()
+
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .widthIn(max = responsive.dockMaxWidth)
             .graphicsLayer {
                 translationX = shakeX.value.dp.toPx()
                 rotationZ = shakeRot.value
@@ -3638,11 +3649,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.290",
+        version = "v1.43.291",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.290",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Gönderi kaydetme ve Kaydedilenler sekmesi: Sosyal akıştaki gönderileri Paylaş tuşunun yanındaki yer imi ikonuyla kaydet ve Takip sekmesinin yanındaki Kaydedilenler kategorisinden kolayca ulaş.",
+            "Serbest yakınlaştırma (1x–8x) & yüksek çözünürlüklü fotoğraflar: Sosyal gönderi ve profil fotoğrafları çok daha net yüklenir; büyütme ekranında çift dokunuş, iki parmakla zoom ve sürükleyerek detaylı inceleyebilirsin.",
+            "Pürüzsüz dikey kaydırma & yanlışlıkla sekme kayma koruması: Sosyal fotoğraf üstünden akıcı aşağı/yukarı kaydırma ve yalnızca kasıtlı yatay harekette sayfa geçişi."
+        ),
+        bulletsEn = listOf(
+            "Save posts & Saved category: bookmark any social post right next to the Share button and revisit your saved looks in the new Saved tab next to Following.",
+            "1x–8x free zoom & high-resolution photos: sharper social posts and profile photos with pinch-to-zoom, double-tap, smooth pan, and desktop wheel zoom.",
+            "Fluid vertical photo scrolling & accidental swipe protection: scroll smoothly from anywhere on post photos while tabs only switch on deliberate horizontal swipes."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.289",

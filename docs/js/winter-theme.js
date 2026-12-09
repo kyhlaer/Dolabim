@@ -409,14 +409,18 @@ function drawSnowFrame(dt, animate) {
   updateAndDrawShedClumps(ctx, animate ? dt : 0, h, dark);
 }
 
-const TOP_GARLAND_HEIGHT_PX = 26;
+const TOP_GARLAND_HEIGHT_PX = 20;
 let lastGarlandLeftPx = -1;
 let lastGarlandWidthPx = -1;
 
 function getAppShellGarlandBounds() {
-  const shell = document.querySelector('.app-shell') || document.getElementById('mainContent');
-  if (shell) {
-    const r = shell.getBoundingClientRect();
+  const vw = Math.max(320, Math.round(window.innerWidth || 390));
+  const isDesktop = vw >= 1024;
+  const target = isDesktop
+    ? (document.getElementById('mainContent') || document.querySelector('.app-shell'))
+    : (document.querySelector('.app-shell') || document.getElementById('mainContent'));
+  if (target) {
+    const r = target.getBoundingClientRect();
     if (r.width >= 200) {
       return {
         left: Math.max(0, Math.round(r.left)),
@@ -424,7 +428,6 @@ function getAppShellGarlandBounds() {
       };
     }
   }
-  const vw = Math.max(320, Math.round(window.innerWidth || 390));
   const width = Math.min(vw, 480);
   return {
     left: Math.max(0, Math.round((vw - width) * 0.5)),
@@ -465,8 +468,8 @@ function drawTopGarlandCanvas(dark, animate = true) {
   // 1:1 with Android WinterTopGarlandOverlay: proportional arches & fixed ~38px bulb spacing
   const segs = Math.max(5, Math.round(w / 78));
   const bulbCount = Math.max(11, Math.round(w / 38));
-  const sag = 7;
-  const topY = 3;
+  const sag = 6.2;
+  const topY = 2.5;
   const segW = w / segs;
 
   // Delicate sagging wire
@@ -495,8 +498,8 @@ function drawTopGarlandCanvas(dark, animate = true) {
       [224, 82, 82]    // soft red (#E05252)
     ];
 
-  const haloRadius = 7.4;
-  const coreRadius = 2.25;
+  const haloRadius = 6.2;
+  const coreRadius = 2.15;
   const t = elapsedSec;
 
   for (let i = 0; i < bulbCount; i++) {
@@ -504,7 +507,7 @@ function drawTopGarlandCanvas(dark, animate = true) {
     const bx = u * w;
     const segPos = (u * segs) % 1;
     const curveDrop = 4 * segPos * (1 - segPos) * sag * 0.52;
-    const by = topY + curveDrop + 3;
+    const by = topY + curveDrop + 2.6;
     const pulse = animate ? (0.55 + 0.45 * Math.sin(t * 2.1 + i * 0.95)) : 0.82;
     const [r, g, b] = palette[i % 3];
 
@@ -674,6 +677,29 @@ function bindGlobalLifecycleListeners() {
     drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
     drawSnowFrame(0, !prefersReducedMotion());
   });
+  window.addEventListener('dolabim:sidebar-toggled', () => {
+    if (!winterEnabled) return;
+    const syncNow = () => {
+      lastGarlandLeftPx = -1;
+      lastGarlandWidthPx = -1;
+      drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
+    };
+    syncNow();
+    setTimeout(syncNow, 120);
+    setTimeout(syncNow, 260);
+  });
+  if (typeof ResizeObserver === 'function') {
+    const mc = document.getElementById('mainContent');
+    if (mc) {
+      const ro = new ResizeObserver(() => {
+        if (!winterEnabled) return;
+        lastGarlandLeftPx = -1;
+        lastGarlandWidthPx = -1;
+        drawTopGarlandCanvas(isDarkActiveTheme(), !prefersReducedMotion());
+      });
+      ro.observe(mc);
+    }
+  }
   if (typeof window.matchMedia === 'function') {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onChange = () => {
