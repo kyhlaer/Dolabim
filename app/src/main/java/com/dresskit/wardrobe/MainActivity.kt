@@ -3648,11 +3648,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.292",
+        version = "v1.43.293",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.292",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Daha akıcı yatay sekme geçişi: Sekmeler arasında sağa ve sola kaydırma hissi çok daha doğal, hafif ve pürüzsüz hale getirildi; dikey kaydırma ve filtre şeridi korumaları aynen korundu.",
+            "Masaüstü sol menüde sekmeye özel hızlı eylemler (Web): Kombin İlhamı sekmesinde parıltı ikonuyla Stil Keşfi, Kombinler sekmesinde ise doğrudan Kombin Oluştur tek tıkla açılır.",
+            "Kademeli biriken tam opak kış teması: Alt kar örtüsü sıfırdan yumuşakça yükselip birikir; mini yılbaşı süslemeleri, üst ışıklar ve tablet/masaüstü düzeni tüm ekranlarda birebir dengelendi."
+        ),
+        bulletsEn = listOf(
+            "Smoother horizontal tab swiping: switching tabs with a natural thumb swipe now feels effortless and fluid while keeping accidental vertical and filter-strip protections intact.",
+            "Context-aware desktop sidebar actions (Web): Inspiration shows Style Discovery with a sparkle icon to open the swipe deck directly, and Outfits launches Create Outfit in one click.",
+            "Gradual, fully opaque winter snow & layout polish: bottom snow builds smoothly from zero across mobile and desktop with aligned holiday ornaments, twinkling lights, and refined tablet spacing."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.291",

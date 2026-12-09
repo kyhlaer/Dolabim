@@ -93,8 +93,8 @@ object WinterThemePreferences {
  */
 class DockSnowSimulation(
     val bins: Int = 56,
-    val maxHeightDp: Float = 12.5f,
-    private val slopeThresholdDp: Float = 1.45f
+    val maxHeightDp: Float = 7.4f,
+    private val slopeThresholdDp: Float = 0.85f
 ) {
     private val kernel = floatArrayOf(0.14f, 0.38f, 0.72f, 1.0f, 0.72f, 0.38f, 0.14f)
     val heightsDp = FloatArray(bins)
@@ -106,7 +106,7 @@ class DockSnowSimulation(
 
     fun maxCapDpAt(u: Float): Float {
         val clamped = u.coerceIn(0f, 1f)
-        val env = sin(clamped.toDouble() * PI).coerceAtLeast(0.0).pow(0.42).toFloat()
+        val env = sin(clamped.toDouble() * PI).coerceAtLeast(0.0).pow(0.58).toFloat()
         return maxHeightDp * env
     }
 
@@ -168,7 +168,7 @@ class DockSnowSimulation(
         for (i in 2 until bins - 2) {
             val avg = (heightsDp[i - 1] + heightsDp[i + 1]) * 0.5f
             val cap = maxCapDpAt(i.toFloat() / (bins - 1))
-            heightsDp[i] = (heightsDp[i] + (avg - heightsDp[i]) * 0.12f).coerceIn(0f, cap)
+            heightsDp[i] = (heightsDp[i] + (avg - heightsDp[i]) * 0.22f).coerceIn(0f, cap)
         }
         heightsDp[0] = 0f
         heightsDp[bins - 1] = 0f

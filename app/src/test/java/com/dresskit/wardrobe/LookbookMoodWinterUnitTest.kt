@@ -228,6 +228,24 @@ class LookbookMoodWinterUnitTest {
         val builtPeak = sim.peakHeightDp()
         assertTrue("Snow should accumulate higher than initial dusting", builtPeak > initialPeak)
         assertTrue("Snow height must obey tasteful cap", builtPeak <= sim.maxHeightDp + 0.01f)
+        // Heavy prolonged snowfall across entire width must strictly obey Reference Photo 3 ceiling (7.4dp)
+        // and leave ornaments clearly visible (never burying pine tree, santa hat, reindeer or gift box)
+        assertEquals(7.4f, sim.maxHeightDp, 0.001f)
+        repeat(500) { idx ->
+            val u = ((idx * 17) % 100) / 100f
+            sim.deposit(u, 3.6f)
+        }
+        repeat(80) { sim.stepSmooth(0.05f) }
+        val saturatedPeak = sim.peakHeightDp()
+        val saturatedDisplayPeak = sim.displayPeakHeightDp()
+        assertTrue("Saturated snow peak ($saturatedPeak) must never exceed 7.4dp ceiling", saturatedPeak <= 7.41f)
+        assertTrue("Saturated display peak ($saturatedDisplayPeak) must never exceed 7.4dp ceiling", saturatedDisplayPeak <= 7.41f)
+        assertTrue("Saturated center snow should build up cleanly toward ceiling ($saturatedPeak)", saturatedPeak >= 6.5f)
+        assertTrue("Pine tree (u=0.11, h=17.5dp) must remain mostly visible", sim.sampleHeightDp(0.11f) <= 4.5f)
+        assertTrue("Santa hat crown (u=0.34, h=10.5dp) must remain visible", sim.sampleHeightDp(0.34f) <= 7.0f)
+        assertTrue("Reindeer head/antlers (u=0.74, h=11.8-15.6dp) must remain visible", sim.sampleHeightDp(0.74f) <= 6.5f)
+        assertTrue("Gift box ribbon/bow (u=0.88, h=9.6-12.4dp) must remain visible", sim.sampleHeightDp(0.88f) <= 4.6f)
+
         // Rounded dock ends stay cleanly tapered to 0
         assertEquals(0f, sim.heightsDp.first(), 0.001f)
         assertEquals(0f, sim.heightsDp.last(), 0.001f)

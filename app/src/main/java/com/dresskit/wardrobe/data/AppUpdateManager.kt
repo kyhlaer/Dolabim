@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Daha akıcı yatay sekme geçişi: Sekmeler arasında sağa ve sola kaydırma hissi çok daha doğal, hafif ve pürüzsüz hale getirildi; dikey kaydırma ve filtre şeridi korumaları aynen korundu.",
-        "Masaüstü sol menüde sekmeye özel hızlı eylemler (Web): Kombin İlhamı sekmesinde parıltı ikonuyla Stil Keşfi, Kombinler sekmesinde ise doğrudan Kombin Oluştur tek tıkla açılır.",
-        "Kademeli biriken tam opak kış teması: Alt kar örtüsü sıfırdan yumuşakça yükselip birikir; mini yılbaşı süslemeleri, üst ışıklar ve tablet/masaüstü düzeni tüm ekranlarda birebir dengelendi."
+        "Masaüstü sol menü butonunda kış teması (Web): Ana aksiyon butonunun üzerinde sıfırdan yavaşça kar birikir ve mini yılbaşı süslemeleri yer alır; sekme değiştirildiğinde kar dökülüp yeniden birikir.",
+        "Dengeli ve doğal kar yüksekliği: Hem mobilde hem Web'de alt menü ve buton üzerindeki kar artık daha pürüzsüz, yayvan bir tepe formunda birikir ve en dolu halinde bile süslemeleri kapatmaz.",
+        "Masaüstü buton köşe ve süsleme hizalaması: Yuvarlatılmış köşelerdeki kar taşması giderildi ve süslemelerin taban hizası mobil menüyle birebir eşitlendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Smoother horizontal tab swiping: switching tabs with a natural thumb swipe now feels effortless and fluid while keeping accidental vertical and filter-strip protections intact.",
-        "Context-aware desktop sidebar actions (Web): Inspiration shows Style Discovery with a sparkle icon to open the swipe deck directly, and Outfits launches Create Outfit in one click.",
-        "Gradual, fully opaque winter snow & layout polish: bottom snow builds smoothly from zero across mobile and desktop with aligned holiday ornaments, twinkling lights, and refined tablet spacing."
+        "Desktop sidebar button winter snow (Web): the primary action button now gently accumulates snow from zero with mini holiday ornaments, adapts cleanly when collapsed, and sheds & rebuilds on tab switches.",
+        "Balanced natural snow height: snow across both Android and Web settles into a smoother, gentler dome with a natural height cap so ornaments always stay clearly visible.",
+        "Desktop button corner & ornament alignment: fixed rounded-corner snow tapering and matched ornament baseline alignment with the mobile dock."
     )
 
     /**

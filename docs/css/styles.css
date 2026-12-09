@@ -5045,13 +5045,23 @@ body[data-theme="MODERN"] .modal-panel.whats-new-dialog {
 .floating-dock.dock-winter-shake {
   animation: dockWinterShake 0.19s cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
 }
+@keyframes ctaWinterShake {
+  0% { transform: translateX(0) rotate(0deg); }
+  22% { transform: translateX(-1.15px) rotate(-0.18deg); }
+  48% { transform: translateX(1.0px) rotate(0.15deg); }
+  74% { transform: translateX(-0.45px) rotate(-0.07deg); }
+  100% { transform: translateX(0) rotate(0deg); }
+}
+.desktop-primary-cta.cta-winter-shake {
+  animation: ctaWinterShake 0.19s cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+}
 .winter-snow-canvas {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 62;
+  z-index: 66;
 }
 .winter-dock-snow-canvas {
   position: absolute;
@@ -5139,10 +5149,40 @@ body.winter-theme-on .install-banner {
   pointer-events: none;
   z-index: 2;
 }
+.winter-desktop-cta-ornaments {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  top: -19px;
+  height: 22px;
+  display: block;
+  pointer-events: none;
+  z-index: 4;
+}
+.winter-desktop-cta-snow-canvas {
+  position: absolute;
+  left: 0;
+  top: -16px;
+  width: 100%;
+  height: 26px;
+  opacity: 1;
+  display: block;
+  pointer-events: none;
+  z-index: 5;
+}
+body.sidebar-collapsed .winter-desktop-cta-ornaments {
+  top: -18px;
+  height: 20px;
+}
+body.sidebar-collapsed .winter-desktop-cta-snow-canvas {
+  top: -14px;
+  height: 24px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   #moodDetails, .mood-arrow { transition: none; }
-  .floating-dock.dock-winter-shake { animation: none; }
+  .floating-dock.dock-winter-shake,
+  .desktop-primary-cta.cta-winter-shake { animation: none; }
 }
 
 /* Cross-Platform Account Auth UI */
@@ -6050,6 +6090,11 @@ body.winter-theme-on .install-banner {
     border-top: 1px solid var(--border);
     display: flex;
     justify-content: flex-start;
+    overflow: visible;
+  }
+
+  body.winter-theme-on .desktop-sidebar-cta-wrap {
+    padding-top: 24px;
   }
 
   .desktop-primary-cta {
@@ -6070,6 +6115,7 @@ body.winter-theme-on .install-banner {
     gap: 0;
     cursor: pointer;
     box-sizing: border-box;
+    overflow: visible;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
     transition: opacity 0.14s ease, transform 0.12s ease, border-radius 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
