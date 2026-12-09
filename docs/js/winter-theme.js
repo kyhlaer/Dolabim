@@ -240,48 +240,49 @@ function drawDockSnowBlanket(ctx, span, dark) {
   }
   if (maxH < 0.04) return;
 
-  // Smooth frost-in alpha (0 -> 1) so snow emerges organically from zero without any sudden jump
+  // Smooth vertical lip growth (0 -> 1) while keeping snow fill 100% opaque (alpha = 1)
   const rawT = Math.max(0, Math.min(1, (maxH - 0.04) / 1.45));
-  const fadeAlpha = rawT * rawT * (3 - 2 * rawT);
+  const lipScale = rawT * rawT * (3 - 2 * rawT);
 
   ctx.save();
-  ctx.globalAlpha = fadeAlpha;
+  ctx.globalAlpha = 1;
 
-  // 1) Soft icy shadow rim right beneath/behind crest for depth
-  traceDockSnowCurve(ctx, span, 0.75 * fadeAlpha, fadeAlpha);
-  ctx.lineTo(span.right, span.top + 1.6 * fadeAlpha);
-  ctx.lineTo(span.left, span.top + 1.6 * fadeAlpha);
+  // 1) Crisp icy shadow bevel right behind the crest for depth
+  traceDockSnowCurve(ctx, span, 0.75 * lipScale, lipScale);
+  ctx.lineTo(span.right, span.top + 1.6 * lipScale);
+  ctx.lineTo(span.left, span.top + 1.6 * lipScale);
   ctx.closePath();
-  ctx.fillStyle = dark ? 'rgba(170, 200, 234, 0.28)' : 'rgba(136, 172, 210, 0.34)';
+  ctx.fillStyle = dark ? '#8AAAD0' : '#88ACD2';
   ctx.fill();
 
-  // 2) Main smooth organic snow cushion hugging dock upper rim
-  traceDockSnowCurve(ctx, span, 0, fadeAlpha);
-  ctx.lineTo(span.right, span.top + 1.5 * fadeAlpha);
+  // 2) Main smooth organic snow cushion hugging dock upper rim (100% opaque solid gradient)
+  traceDockSnowCurve(ctx, span, 0, lipScale);
+  ctx.lineTo(span.right, span.top + 1.5 * lipScale);
   ctx.quadraticCurveTo(
     span.left + span.width * 0.5,
-    span.top + 2.4 * fadeAlpha,
+    span.top + 2.4 * lipScale,
     span.left,
-    span.top + 1.5 * fadeAlpha
+    span.top + 1.5 * lipScale
   );
   ctx.closePath();
   const grad = ctx.createLinearGradient(0, span.top - maxH - 1, 0, span.top + 2.5);
   if (dark) {
-    grad.addColorStop(0, 'rgba(252, 254, 255, 0.96)');
-    grad.addColorStop(0.58, 'rgba(232, 242, 254, 0.92)');
-    grad.addColorStop(1, 'rgba(196, 216, 240, 0.84)');
+    grad.addColorStop(0, '#FCFEFF');
+    grad.addColorStop(0.58, '#E8F2FE');
+    grad.addColorStop(1, '#C4D8F0');
   } else {
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.99)');
-    grad.addColorStop(0.62, 'rgba(238, 246, 255, 0.96)');
-    grad.addColorStop(1, 'rgba(202, 222, 244, 0.92)');
+    grad.addColorStop(0, '#FFFFFF');
+    grad.addColorStop(0.62, '#EEF6FF');
+    grad.addColorStop(1, '#CADFF4');
   }
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // 3) Delicate luminous frost highlight crest
-  traceDockSnowCurve(ctx, span, 0, fadeAlpha);
-  ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.72)' : 'rgba(154, 188, 224, 0.65)';
-  ctx.lineWidth = 0.95;
+  // 3) Clean upper edge frost highlight contour
+  traceDockSnowCurve(ctx, span, 0, lipScale);
+  ctx.strokeStyle = dark ? '#FFFFFF' : '#9ABCE0';
+  ctx.lineWidth = 1.0;
+  ctx.lineCap = 'round';
   ctx.stroke();
 
   // 4) Subtle twinkling ice glints along the snow peak
@@ -342,7 +343,7 @@ function drawSnowFrame(dt, animate) {
     flakes = createFlakePool(w, h);
   }
   if (!snowInitialized) {
-    initDockHeights(animate ? 0 : 0.65);
+    initDockHeights(animate ? 0.24 : 0.65);
   }
   const span = getDockSnowSpan(rect);
 
@@ -638,7 +639,7 @@ function startSnowLoop() {
     drawSnowFrame(0, false);
     return;
   }
-  if (!snowInitialized) initDockHeights(0);
+  if (!snowInitialized) initDockHeights(0.24);
   lastTickMs = performance.now();
   const tick = (nowMs) => {
     if (!winterEnabled || document.hidden) {

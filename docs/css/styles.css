@@ -5059,6 +5059,7 @@ body[data-theme="MODERN"] .modal-panel.whats-new-dialog {
   bottom: calc(100% - 3px);
   width: 100%;
   height: 20px;
+  opacity: 1;
   pointer-events: none;
   z-index: 5;
 }
@@ -5114,7 +5115,7 @@ body.winter-theme-on .install-banner {
 }
 .winter-orn-pine { fill: #2B6F4B; }
 .winter-orn-trunk { fill: #5D3A22; }
-.winter-orn-snowtip { fill: rgba(246, 250, 255, 0.94); }
+.winter-orn-snowtip { fill: #F6FAFF; }
 .winter-orn-star { fill: #F3C55E; }
 .winter-orn-gold { fill: #F3C55E; }
 .winter-orn-red { fill: #E5484D; }
@@ -5639,11 +5640,20 @@ body[data-theme="STREET"] .winter-orn-antler { stroke: #D2A97E; }
 }
 
 @media (min-width: 600px) and (max-width: 1023px) {
+  body {
+    background: var(--bg);
+  }
+
   .app-shell {
     max-width: 100%;
     border-left: none;
     border-right: none;
     box-shadow: none;
+  }
+
+  .install-banner {
+    margin-left: 24px;
+    margin-right: 24px;
   }
 
   .screen-pad {
@@ -5696,19 +5706,88 @@ body[data-theme="STREET"] .winter-orn-antler { stroke: #D2A97E; }
     gap: 6px;
   }
 
+  /* Tab 0 (Dolabım) & Tab 3 (Kombin İlhamı): Flush full-tablet width alignment */
+  .main-content[data-active-tab="0"] > *,
+  .main-content[data-active-tab="3"] > * {
+    max-width: 960px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+    box-sizing: border-box;
+  }
+
+  /* Tab 1 (Kombinler) & Tab 4 (Dolap Özeti): Centered 720px column */
   .main-content[data-active-tab="1"] > .screen-pad,
   .main-content[data-active-tab="1"] > .stack,
-  .main-content[data-active-tab="2"] > .screen-pad,
-  .main-content[data-active-tab="2"] > .chip-row,
-  .main-content[data-active-tab="2"] > .stack,
-  .main-content[data-active-tab="3"] > .screen-pad,
   .main-content[data-active-tab="4"] > .screen-pad,
   .main-content[data-active-tab="4"] > .stack {
-    max-width: 700px;
+    max-width: 720px;
     margin-left: auto;
     margin-right: auto;
     box-sizing: border-box;
     width: 100%;
+  }
+
+  .main-content[data-active-tab="1"] > .stack,
+  .main-content[data-active-tab="4"] > .stack {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  /* Tab 2 (Sosyal): Centered 640px feed with aspect-ratio preserved media */
+  .main-content[data-active-tab="2"] > .screen-pad,
+  .main-content[data-active-tab="2"] > .chip-row,
+  .main-content[data-active-tab="2"] > .stack {
+    max-width: 640px;
+    margin-left: auto;
+    margin-right: auto;
+    box-sizing: border-box;
+    width: 100%;
+  }
+
+  .main-content[data-active-tab="2"] > .chip-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 6px;
+    align-items: center;
+  }
+
+  .main-content[data-active-tab="2"] > .stack {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  .social-media-stage {
+    background: var(--photo-surface, var(--secondary));
+  }
+
+  .social-single-photo,
+  .social-carousel-slide {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--photo-surface, var(--secondary));
+  }
+
+  .social-single-photo img,
+  .social-carousel-slide img {
+    width: 100%;
+    height: auto;
+    max-height: 520px;
+    object-fit: contain;
+    margin: 0 auto;
+    background: var(--photo-surface, var(--secondary));
+  }
+
+  .social-video-poster {
+    height: auto;
+    min-height: 280px;
+    max-height: 500px;
+  }
+
+  .comments-post-media-img {
+    object-fit: contain;
+    background: #0b0b0c;
   }
 
   .floating-dock {
@@ -5720,8 +5799,17 @@ body[data-theme="STREET"] .winter-orn-antler { stroke: #D2A97E; }
     right: 24px;
   }
 
-  .modal-panel {
+  .modal-panel,
+  .modal-backdrop.fullscreen-backdrop .modal-panel.fullscreen {
     max-width: 640px;
+  }
+
+  .modal-panel.settings-modal-panel {
+    max-width: 520px;
+  }
+
+  .modal-panel .stat-grid {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   }
 
   .modal-panel.fullscreen > .modal-body {
@@ -6283,8 +6371,17 @@ body[data-theme="STREET"] .winter-orn-antler { stroke: #D2A97E; }
     max-height: 560px;
   }
 
-  .modal-panel {
+  .modal-panel,
+  .modal-backdrop.fullscreen-backdrop .modal-panel.fullscreen {
     max-width: 680px;
+  }
+
+  .modal-panel.settings-modal-panel {
+    max-width: 540px;
+  }
+
+  .modal-panel .stat-grid {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   }
 
   .modal-panel.fullscreen > .modal-body {

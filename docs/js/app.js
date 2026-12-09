@@ -692,12 +692,17 @@ function syncDesktopSidebar() {
   const ctaBtn = document.getElementById('desktopPrimaryCta');
   const ctaLbl = document.getElementById('desktopPrimaryCtaLabel');
   if (ctaBtn && ctaLbl) {
-    const isSocial = currentTab === 2;
-    const text = isSocial
-      ? localizedText(lang, 'Paylaş', 'Share')
-      : localizedText(lang, 'Kıyafet Ekle', 'Add Garment');
+    let action = 'garment';
+    let text = localizedText(lang, 'Kıyafet Ekle', 'Add Garment');
+    if (currentTab === 1) {
+      action = 'outfit';
+      text = localizedText(lang, 'Kombin Oluştur', 'Create Outfit');
+    } else if (currentTab === 2) {
+      action = 'social';
+      text = localizedText(lang, 'Paylaş', 'Post');
+    }
     ctaLbl.textContent = text;
-    ctaBtn.dataset.action = isSocial ? 'social' : 'garment';
+    ctaBtn.dataset.action = action;
     ctaBtn.setAttribute('data-tooltip', text);
     ctaBtn.setAttribute('aria-label', text);
     ctaBtn.title = isCol ? '' : text;
@@ -815,9 +820,10 @@ function switchTab(tabIdx, { fromHistory = false, swipeDir = null, fromDock = fa
       clearTimeout(tabEnterAnimTimer);
       tabEnterAnimTimer = null;
       mainContent?.classList.remove('tab-enter-left', 'tab-enter-right');
+      clearBounceImmediate(mainContent);
     };
     mainContent.addEventListener('animationend', cleanupEnterAnim, { once: true });
-    tabEnterAnimTimer = setTimeout(cleanupEnterAnim, 230);
+    tabEnterAnimTimer = setTimeout(cleanupEnterAnim, 380);
   }
 }
 
@@ -908,16 +914,29 @@ function clearBounceImmediate(el) {
 function releaseBounce(el) {
   if (!el) return;
   const prevTimer = bounceReleaseTimers.get(el);
-  if (prevTimer) clearTimeout(prevTimer);
-  el.style.transition = 'transform 420ms cubic-bezier(0.22, 1.45, 0.36, 1)';
-  el.style.transform = 'translate3d(0px, 0px, 0) scale(1, 1)';
-  const timer = setTimeout(() => {
+  if (prevTimer) {
+    clearTimeout(prevTimer);
     bounceReleaseTimers.delete(el);
+  }
+  const finish = () => {
+    const t = bounceReleaseTimers.get(el);
+    if (t) {
+      clearTimeout(t);
+      bounceReleaseTimers.delete(el);
+    }
+    el.removeEventListener('transitionend', onEnd);
     el.style.transition = '';
     el.style.transform = '';
     el.style.transformOrigin = '';
     el.style.willChange = '';
-  }, 440);
+  };
+  const onEnd = (ev) => {
+    if (ev.target === el && ev.propertyName === 'transform') finish();
+  };
+  el.addEventListener('transitionend', onEnd);
+  el.style.transition = 'transform 320ms cubic-bezier(0.22, 1.25, 0.36, 1)';
+  el.style.transform = 'translate3d(0px, 0px, 0) scale(1, 1)';
+  const timer = setTimeout(finish, 360);
   bounceReleaseTimers.set(el, timer);
 }
 
@@ -925,9 +944,11 @@ function installTabSwipeGestures() {
   if (!mainContent || tabSwipeGesturesInstalled) return;
   tabSwipeGesturesInstalled = true;
   let startX = 0, startY = 0, lastX = 0, lastY = 0, startTime = 0;
+  let sampleX = 0, sampleTime = 0;
   let tracking = false;
-  let lock = null; // null | 'x' | 'y'
+  let lock = 'none'; // 'none' | 'x' | 'y'
   let rowScrollInfo = null; // { el, isInteractiveStage }
+  let blockedByHorizontalRow = false;
   let activeModalBody = null;
   let rawPullY = 0;
   let rawPullX = 0;
@@ -939,10 +960,11 @@ function installTabSwipeGestures() {
 
   resetTabGestureState = () => {
     tracking = false;
-    lock = null;
+    lock = 'none';
     if (rowScrollInfo?.el && didBounceX) clearBounceImmediate(rowScrollInfo.el);
     if (activeModalBody && didBounceY) clearBounceImmediate(activeModalBody);
     rowScrollInfo = null;
+    blockedByHorizontalRow = false;
     activeModalBody = null;
     rawPullY = 0;
     rawPullX = 0;
@@ -959,17 +981,30 @@ function installTabSwipeGestures() {
 
   const inspectHorizontalTarget = (target, rootBoundary) => {
     let el = target instanceof Element ? target : null;
-    while (el && el !== rootBoundary && el !== document.documentElement) {
-      if (el.matches('.swipe-stage, .canvas-stage, .social-carousel, .chip-row, .look-filter-row, .look-filter-capsule, .color-swatch-strip, .zoom-lightbox-backdrop, .avatar-lightbox-backdrop, .modal-backdrop, input, textarea, select, [data-no-tab-swipe]')) {
+    while (el && el !== rootBoundary && el !== document.body && el !== document.documentElement) {
+      if (el.matches('.swipe-stage, .canvas-stage, .zoom-lightbox-backdrop, .avatar-lightbox-backdrop, .modal-backdrop, input, textarea, select, [data-no-tab-swipe]')) {
         return { el, isInteractiveStage: true };
       }
-      if (el.scrollWidth > el.clientWidth + 2) {
+      if (el.scrollWidth > el.clientWidth + 8) {
         const ox = window.getComputedStyle(el).overflowX;
-        if (ox === 'auto' || ox === 'scroll') return { el, isInteractiveStage: false };
+        if (ox === 'auto' || ox === 'scroll') {
+          return { el, isInteractiveStage: false };
+        }
       }
       el = el.parentElement;
     }
     return null;
+  };
+
+  const canHorizontalScrollInDirection = (info, dx) => {
+    if (!info || !info.el) return false;
+    if (info.isInteractiveStage) return true;
+    const el = info.el;
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    if (maxScrollLeft <= 8) return false;
+    if (dx < 0) return el.scrollLeft < maxScrollLeft - 2;
+    if (dx > 0) return el.scrollLeft > 2;
+    return false;
   };
 
   window.addEventListener('scroll', () => {
@@ -981,12 +1016,13 @@ function installTabSwipeGestures() {
   document.addEventListener('touchstart', (e) => {
     if (isDraggingWardrobeCard) {
       tracking = false;
+      lock = 'none';
       return;
     }
     programmaticScrollUntil = 0;
     const modalOpen = modalStack.length > 0 || modalRoot.childElementCount > 0;
     if (e.touches.length !== 1) {
-      tracking = false;
+      resetTabGestureState();
       return;
     }
     const targetEl = e.target instanceof Element ? e.target : null;
@@ -994,6 +1030,7 @@ function installTabSwipeGestures() {
       activeModalBody = targetEl ? targetEl.closest('.modal-body') : null;
       if (!activeModalBody || !targetEl || targetEl.closest('.swipe-stage, .canvas-stage, input, textarea, select')) {
         tracking = false;
+        lock = 'none';
         return;
       }
       rowScrollInfo = inspectHorizontalTarget(targetEl, activeModalBody);
@@ -1001,57 +1038,73 @@ function installTabSwipeGestures() {
       activeModalBody = null;
       if (!targetEl || (!mainContent.contains(targetEl) && targetEl !== mainContent)) {
         tracking = false;
+        lock = 'none';
         return;
       }
+      clearBounceImmediate(mainContent);
       rowScrollInfo = inspectHorizontalTarget(targetEl, mainContent);
     }
 
     const t = e.touches[0];
+    const now = performance.now();
     startX = t.clientX;
     startY = t.clientY;
     lastX = t.clientX;
     lastY = t.clientY;
-    startTime = Date.now();
+    sampleX = t.clientX;
+    sampleTime = now;
+    startTime = now;
     tracking = true;
-    lock = null;
+    lock = 'none';
+    blockedByHorizontalRow = false;
     rawPullY = 0;
     rawPullX = 0;
     didBounceY = false;
     didBounceX = false;
   }, { passive: true });
 
-  const SWIPE_HORIZONTAL_RATIO = 2.8;
-  const SWIPE_LOCK_HORIZONTAL_PX = 56;
-  const SWIPE_LOCK_VERTICAL_PX = 12;
-  const SWIPE_TRIGGER_HORIZONTAL_PX = 88;
+  const SWIPE_LOCK_X_PX = 16;
+  const SWIPE_LOCK_X_RATIO = 1.75;
+  const SWIPE_LOCK_Y_PX = 14;
+  const SWIPE_TRIGGER_DISTANCE_PX = 56;
+  const SWIPE_FLICK_MIN_PX = 32;
+  const SWIPE_FLICK_VELOCITY = 0.45; // px/ms
 
-  const resolveTouchSwipeAxis = (dx, dy, minHorizPx = SWIPE_LOCK_HORIZONTAL_PX, minVertPx = SWIPE_LOCK_VERTICAL_PX) => {
+  const resolveTouchSwipeAxis = (dx, dy) => {
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
-    if (absY >= minVertPx) return 'y';
-    if (absX >= minHorizPx && absX > absY * SWIPE_HORIZONTAL_RATIO) return 'x';
-    if (absX >= minHorizPx && absX <= absY * SWIPE_HORIZONTAL_RATIO) return 'y';
-    return null;
+    if (absX >= SWIPE_LOCK_X_PX && absX > absY * SWIPE_LOCK_X_RATIO) return 'x';
+    if (absY >= SWIPE_LOCK_Y_PX && absY >= absX) return 'y';
+    if (absY >= 24 && absX <= absY * SWIPE_LOCK_X_RATIO) return 'y';
+    return 'none';
   };
 
   document.addEventListener('touchmove', (e) => {
     if (isDraggingWardrobeCard) {
-      tracking = false;
+      resetTabGestureState();
       return;
     }
     if (!tracking || e.touches.length !== 1) return;
     const t = e.touches[0];
+    const now = performance.now();
     const dx = t.clientX - startX;
     const dy = t.clientY - startY;
-    const stepX = t.clientX - lastX;
     const stepY = t.clientY - lastY;
+    if (now - sampleTime > 90) {
+      sampleX = lastX;
+      sampleTime = now - 16;
+    }
     lastX = t.clientX;
     lastY = t.clientY;
 
-    if (!lock) {
-      lock = resolveTouchSwipeAxis(dx, dy);
+    if (lock === 'none') {
+      const decided = resolveTouchSwipeAxis(dx, dy);
+      if (decided === 'none') return;
+      lock = decided;
+      if (lock === 'x') {
+        blockedByHorizontalRow = canHorizontalScrollInDirection(rowScrollInfo, dx);
+      }
     }
-    if (!lock) return;
 
     if (lock === 'y') {
       if (activeModalBody) {
@@ -1110,25 +1163,19 @@ function installTabSwipeGestures() {
       return;
     }
 
-    // lock === 'x': completely ignore tab swipe if touch began in any horizontal container
-    if (rowScrollInfo) {
+    // lock === 'x': strictly isolated from vertical scroll/overscroll
+    if (activeModalBody || blockedByHorizontalRow) {
       return;
     }
 
-    if (activeModalBody) return;
-    if (Math.abs(dy) >= SWIPE_LOCK_VERTICAL_PX) {
-      lock = 'y';
-      if (didBounceX) {
-        clearBounceImmediate(mainContent);
-        didBounceX = false;
-      }
-      return;
+    if (e.cancelable) {
+      e.preventDefault();
     }
 
     // Horizontal bounce or preview pull on tabs
     const isOuterEdge = (currentTab === 0 && dx > 0) || (currentTab === 4 && dx < 0);
-    const maxPx = isOuterEdge ? 52 : 42;
-    const xOff = dampOverscroll(isOuterEdge ? dx : dx * 0.55, maxPx);
+    const maxPx = isOuterEdge ? 52 : 46;
+    const xOff = dampOverscroll(isOuterEdge ? dx : dx * 0.65, maxPx);
     const stretchX = isOuterEdge ? (1 + (Math.abs(xOff) / maxPx) * 0.020) : 1;
     applyBounceTransform(
       mainContent,
@@ -1139,47 +1186,65 @@ function installTabSwipeGestures() {
       xOff >= 0 ? '0% 50%' : '100% 50%'
     );
     didBounceX = true;
-  }, { passive: true });
+  }, { passive: false });
 
   const finishTouch = (e, cancelled = false) => {
-    if (!tracking) return;
+    if (!tracking) {
+      clearBounceImmediate(mainContent);
+      return;
+    }
     const t = e.changedTouches?.[0];
-    const dx = t ? t.clientX - startX : 0;
-    const dy = t ? t.clientY - startY : 0;
-    const dt = Date.now() - startTime;
+    const endX = t ? t.clientX : lastX;
+    const dx = endX - startX;
+    const now = performance.now();
+    const totalDt = Math.max(16, now - startTime);
+    const overallVx = Math.abs(dx) / totalDt;
+    const recentDx = endX - sampleX;
+    const recentDt = Math.max(16, now - sampleTime);
+    const recentVx = Math.sign(recentDx) === Math.sign(dx) ? (Math.abs(recentDx) / recentDt) : 0;
+    const vx = Math.max(overallVx, recentVx);
+
     const wasLockedX = lock === 'x';
+    const wasBlockedByRow = blockedByHorizontalRow;
     const modalBodySnapshot = activeModalBody;
     const rowSnapshot = rowScrollInfo;
     const bouncedY = didBounceY;
     const bouncedX = didBounceX;
 
     tracking = false;
-    lock = null;
+    lock = 'none';
     rowScrollInfo = null;
+    blockedByHorizontalRow = false;
     activeModalBody = null;
     rawPullY = 0;
     rawPullX = 0;
     didBounceY = false;
     didBounceX = false;
 
-    if (bouncedY) {
-      releaseBounce(modalBodySnapshot || mainContent);
-    }
-
-    if (rowSnapshot) {
-      if (bouncedX) releaseBounce(rowSnapshot.el);
+    if (cancelled) {
+      if (modalBodySnapshot) clearBounceImmediate(modalBodySnapshot);
+      if (rowSnapshot?.el) clearBounceImmediate(rowSnapshot.el);
+      clearBounceImmediate(mainContent);
       return;
     }
 
+    if (bouncedY) {
+      releaseBounce(modalBodySnapshot || mainContent);
+      return;
+    }
+
+    if (wasBlockedByRow) {
+      clearBounceImmediate(mainContent);
+      return;
+    }
+
+    const shouldSwitch = Math.abs(dx) >= SWIPE_TRIGGER_DISTANCE_PX
+      || (vx >= SWIPE_FLICK_VELOCITY && Math.abs(dx) >= SWIPE_FLICK_MIN_PX);
+
     if (
-      !cancelled &&
       !modalBodySnapshot &&
-      !rowSnapshot &&
       wasLockedX &&
-      dt < 700 &&
-      Math.abs(dx) >= SWIPE_TRIGGER_HORIZONTAL_PX &&
-      Math.abs(dx) > Math.abs(dy) * SWIPE_HORIZONTAL_RATIO &&
-      Math.abs(dy) < SWIPE_LOCK_VERTICAL_PX
+      shouldSwitch
     ) {
       if (dx < 0 && currentTab < 4) {
         clearBounceImmediate(mainContent);
@@ -1194,6 +1259,8 @@ function installTabSwipeGestures() {
 
     if (bouncedX) {
       releaseBounce(mainContent);
+    } else {
+      clearBounceImmediate(mainContent);
     }
   };
 
@@ -3619,9 +3686,7 @@ function renderOutfitsTab() {
     if (pick) openOutfitBuilderModal({ title: pick.title, initialItems: pick.items, existingOutfitId: null });
   });
   document.getElementById('oCreateBtn')?.addEventListener('click', () => {
-    if (closet.length === 0) { showToast(st.needTwoItemsTitle); return; }
-    trackFeature('outfit_builder');
-    openCreateOutfitModal();
+    triggerCreateOutfitFlow();
   });
   document.getElementById('oCitySelect')?.addEventListener('change', (e) => {
     const val = e.target.value;
@@ -3822,6 +3887,16 @@ function renderOutfitsTab() {
       () => openWearCountEditorModal(ofItems, () => renderOutfitsTab())
     );
   });
+}
+
+function triggerCreateOutfitFlow() {
+  const closet = (appState.items || []).filter((i) => !i.isWishlist);
+  if (closet.length === 0) {
+    showToast(S().needTwoItemsTitle);
+    return;
+  }
+  trackFeature('outfit_builder');
+  openCreateOutfitModal();
 }
 
 function openCreateOutfitModal() {
@@ -6112,7 +6187,8 @@ async function bootstrap() {
     btn.addEventListener('click', () => switchTab(Number(btn.dataset.tab), { fromDock: true }));
   });
   document.getElementById('desktopPrimaryCta')?.addEventListener('click', () => {
-    if (currentTab === 2) openSocialPostComposer();
+    if (currentTab === 1) triggerCreateOutfitFlow();
+    else if (currentTab === 2) openSocialPostComposer();
     else triggerNewGarmentPick('gallery');
   });
   document.getElementById('desktopProfileBtn')?.addEventListener('click', () => openProfileHub('preview'));
