@@ -688,11 +688,17 @@ export function openPostCommentsModal({
   const likeState = feedLikesCache.get(post.postId) || { count: Number(post.likeCount) || 0, liked: false };
   let currentCommentCount = getResolvedCommentCount(post);
 
+  let cleanupKeyboardAvoidance = null;
+
   openModal({
     title: '',
     hideCloseX: true,
     fullscreen: false,
     panelClass: 'comments-split-modal',
+    onClose: () => {
+      cleanupKeyboardAvoidance?.();
+      cleanupKeyboardAvoidance = null;
+    },
     bodyHtml: `
       <div class="comments-split-shell" id="cmSplitShell">
         <section class="comments-post-pane" aria-label="${localizedText(lang, 'Gönderi Önizlemesi', 'Post Preview')}">
@@ -765,13 +771,14 @@ export function openPostCommentsModal({
               </div>
             </div>
             <div id="cmDraftMedia" style="display:none; align-items:center; gap:8px; margin-bottom:6px;" class="card"></div>
+            <div id="cmReplyBar" class="comments-reply-bar" style="display:none;"></div>
           </div>
 
           <div class="comments-composer-bar">
             <button type="button" class="btn-icon-ghost" id="cmCamBtn" title="${localizedText(lang, 'Kamera', 'Camera')}">${svgIcon('camera', 20)}</button>
             <button type="button" class="btn-icon-ghost" id="cmGalBtn" title="${localizedText(lang, 'Galeri / GIF', 'Gallery / GIF')}">${svgIcon('photoLibrary', 20)}</button>
             <button type="button" class="btn-icon-ghost" id="cmGifBtn" title="GIF" style="color:var(--accent);">${svgIcon('gif', 22)}</button>
-            <input id="cmTextInput" class="input-field" maxlength="500" placeholder="${localizedText(lang, 'Yorum yaz...', 'Add a comment...')}" />
+            <textarea id="cmTextInput" class="input-field comments-text-input" rows="1" maxlength="500" placeholder="${localizedText(lang, 'Yorum yaz...', 'Add a comment...')}"></textarea>
             <button type="button" class="comments-send-btn" id="cmSendBtn" aria-label="${localizedText(lang, 'Gönder', 'Send')}">${svgIcon('send', 17)}</button>
           </div>
         </section>
@@ -786,8 +793,11 @@ export function openPostCommentsModal({
       const titleEl = modalEl.querySelector('#cmHeaderTitle');
       const gifDrawer = modalEl.querySelector('#cmGifDrawer');
       const draftBox = modalEl.querySelector('#cmDraftMedia');
+      const replyBarEl = modalEl.querySelector('#cmReplyBar');
       const textInputEl = modalEl.querySelector('#cmTextInput');
+      const extGifInputEl = modalEl.querySelector('#cmExtGifUrl');
 
+      modalEl.classList.add('comments-modal-backdrop');
       modalEl.querySelector('#cmCloseBtn')?.addEventListener('click', close);
 
       const openProfile = (uid) => {
@@ -886,32 +896,163 @@ export function openPostCommentsModal({
         dragZone.addEventListener('pointercancel', finishSheetDrag);
       }
 
-      // Keyboard open compact preview detection on mobile (visualViewport + focus)
-      const syncCompactKeyboardMode = () => {
-        if (!panelEl) return;
-        const isMobile = window.innerWidth <= 768;
-        const vv = window.visualViewport;
-        const kbOpen = isMobile && (
-          (vv && (window.innerHeight - vv.height) > 110) ||
-          (document.activeElement === textInputEl && window.innerHeight < 580)
-        );
-        panelEl.classList.toggle('is-kb-open', Boolean(kbOpen));
-      };
-      window.visualViewport?.addEventListener('resize', syncCompactKeyboardMode, { passive: true });
-      window.addEventListener('resize', syncCompactKeyboardMode, { passive: true });
-      textInputEl?.addEventListener('focus', syncCompactKeyboardMode);
-      textInputEl?.addEventListener('blur', () => setTimeout(syncCompactKeyboardMode, 80));
+      // Dynamic visualViewport-based keyboard avoidance on mobile (1:1 Android IME parity)
+      const savedScrollY = window.scrollY || window.pageYOffset || 0;
+      const pendingTimers = new Set();
+      let pendingRaf = 0;
+      let baselineViewportHeight = Math.max(window.innerHeight || 0, window.visualViewport?.height || 0);
+      let lastViewportWidth = window.innerWidth || 0;
+      let replyTargetHandle = '';
 
-      const cleanupListeners = () => {
-        window.visualViewport?.removeEventListener('resize', syncCompactKeyboardMode);
-        window.removeEventListener('resize', syncCompactKeyboardMode);
+      const scheduleTimer = (fn, delayMs) => {
+        const id = window.setTimeout(() => {
+          pendingTimers.delete(id);
+          fn();
+        }, delayMs);
+        pendingTimers.add(id);
       };
-      const origClose = close;
-      const wrappedClose = (...args) => {
-        cleanupListeners();
-        return origClose(...args);
+
+      const autoResizeCommentInput = () => {
+        if (!textInputEl) return;
+        textInputEl.style.height = 'auto';
+        const nextH = Math.min(112, Math.max(40, textInputEl.scrollHeight || 40));
+        textInputEl.style.height = `${nextH}px`;
       };
-      modalEl.querySelector('#cmCloseBtn')?.addEventListener('click', () => cleanupListeners(), { once: true });
+
+      const updateReplyBar = () => {
+        if (!replyBarEl) return;
+        if (!replyTargetHandle) {
+          replyBarEl.style.display = 'none';
+          replyBarEl.innerHTML = '';
+          return;
+        }
+        replyBarEl.style.display = 'flex';
+        replyBarEl.innerHTML = `
+          <span class="comments-reply-label">${escHtml(localizedText(lang, `Yanıtlanıyor: ${replyTargetHandle}`, `Replying to ${replyTargetHandle}`))}</span>
+          <button type="button" class="btn-icon-ghost comments-reply-clear" id="cmClearReplyBtn" aria-label="${localizedText(lang, 'Yanıtı iptal et', 'Cancel reply')}">${svgIcon('close', 14)}</button>
+        `;
+        replyBarEl.querySelector('#cmClearReplyBtn')?.addEventListener('click', () => {
+          replyTargetHandle = '';
+          updateReplyBar();
+        });
+      };
+
+      const clearCommentsViewportStyles = () => {
+        modalEl.classList.remove('is-kb-open');
+        panelEl?.classList.remove('is-kb-open');
+        modalEl.style.removeProperty('--cm-vv-height');
+        modalEl.style.removeProperty('--cm-vv-top');
+        modalEl.style.removeProperty('--cm-kb-height');
+      };
+
+      const applyBackgroundScrollLock = (locked) => {
+        document.documentElement.classList.toggle('comments-scroll-lock', locked);
+        document.body.classList.toggle('comments-scroll-lock', locked);
+      };
+      applyBackgroundScrollLock(window.innerWidth <= 768);
+
+      const syncKeyboardAvoidance = () => {
+        if (!modalEl.isConnected || !panelEl) return;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        const isMobile = vw <= 768;
+        applyBackgroundScrollLock(isMobile);
+        if (!isMobile) {
+          clearCommentsViewportStyles();
+          return;
+        }
+        const vv = window.visualViewport;
+        const innerH = window.innerHeight || document.documentElement.clientHeight || 0;
+        const vvH = vv ? Math.max(180, Math.round(vv.height)) : innerH;
+        const vvTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+        const kbFromVv = vv ? Math.max(0, Math.round(innerH - vv.height - vv.offsetTop)) : 0;
+        const activeEl = document.activeElement;
+        const isComposerFocused = activeEl === textInputEl || activeEl === extGifInputEl;
+
+        if (Math.abs(vw - lastViewportWidth) > 40) {
+          lastViewportWidth = vw;
+          baselineViewportHeight = Math.max(innerH, vvH);
+        } else if (kbFromVv === 0 && !isComposerFocused) {
+          baselineViewportHeight = Math.max(innerH, vvH);
+        }
+
+        const kbFromResize = (isComposerFocused && baselineViewportHeight - vvH > 110)
+          ? Math.max(0, Math.round(baselineViewportHeight - vvH))
+          : 0;
+        const kbHeight = Math.max(kbFromVv, kbFromResize);
+        const kbOpen = kbHeight > 80 || (isComposerFocused && vvH < Math.max(540, baselineViewportHeight - 100));
+
+        if (kbOpen) {
+          modalEl.style.setProperty('--cm-vv-height', `${vvH}px`);
+          modalEl.style.setProperty('--cm-vv-top', `${vvTop}px`);
+          modalEl.style.setProperty('--cm-kb-height', `${kbHeight}px`);
+          modalEl.classList.add('is-kb-open');
+          panelEl.classList.add('is-kb-open');
+          if (isComposerFocused && typeof activeEl?.scrollIntoView === 'function') {
+            activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
+        } else {
+          clearCommentsViewportStyles();
+          if (sheetPane && !sheetPane.style.transition.includes('none')) {
+            sheetPane.style.transform = '';
+          }
+          if (Math.abs((window.scrollY || 0) - savedScrollY) > 1) {
+            window.scrollTo(0, savedScrollY);
+          }
+        }
+      };
+
+      const handleComposerFocus = () => {
+        syncKeyboardAvoidance();
+        if (pendingRaf) cancelAnimationFrame(pendingRaf);
+        pendingRaf = requestAnimationFrame(() => {
+          pendingRaf = 0;
+          syncKeyboardAvoidance();
+        });
+        scheduleTimer(syncKeyboardAvoidance, 120);
+        scheduleTimer(syncKeyboardAvoidance, 300);
+      };
+
+      const handleComposerBlur = () => {
+        scheduleTimer(syncKeyboardAvoidance, 90);
+        scheduleTimer(syncKeyboardAvoidance, 220);
+      };
+
+      window.visualViewport?.addEventListener('resize', syncKeyboardAvoidance, { passive: true });
+      window.visualViewport?.addEventListener('scroll', syncKeyboardAvoidance, { passive: true });
+      window.addEventListener('resize', syncKeyboardAvoidance, { passive: true });
+      textInputEl?.addEventListener('focus', handleComposerFocus);
+      textInputEl?.addEventListener('blur', handleComposerBlur);
+      textInputEl?.addEventListener('input', () => {
+        autoResizeCommentInput();
+        if (!textInputEl.value) {
+          replyTargetHandle = '';
+          updateReplyBar();
+        }
+      });
+      extGifInputEl?.addEventListener('focus', handleComposerFocus);
+      extGifInputEl?.addEventListener('blur', handleComposerBlur);
+
+      cleanupKeyboardAvoidance = () => {
+        pendingTimers.forEach((id) => window.clearTimeout(id));
+        pendingTimers.clear();
+        if (pendingRaf) {
+          cancelAnimationFrame(pendingRaf);
+          pendingRaf = 0;
+        }
+        window.visualViewport?.removeEventListener('resize', syncKeyboardAvoidance);
+        window.visualViewport?.removeEventListener('scroll', syncKeyboardAvoidance);
+        window.removeEventListener('resize', syncKeyboardAvoidance);
+        textInputEl?.removeEventListener('focus', handleComposerFocus);
+        textInputEl?.removeEventListener('blur', handleComposerBlur);
+        extGifInputEl?.removeEventListener('focus', handleComposerFocus);
+        extGifInputEl?.removeEventListener('blur', handleComposerBlur);
+        clearCommentsViewportStyles();
+        applyBackgroundScrollLock(false);
+        if (Math.abs((window.scrollY || 0) - savedScrollY) > 1) {
+          window.scrollTo(0, savedScrollY);
+        }
+      };
+      const wrappedClose = (...args) => close(...args);
 
       const updateDraftPreview = () => {
         const src = mediaType === 'gif' && mediaUrl ? mediaUrl : mediaBase64;
@@ -1011,10 +1152,18 @@ export function openPostCommentsModal({
           const handle = btn.dataset.cmReply || '';
           if (!textInputEl || !handle) return;
           const prefix = `${handle} `;
+          replyTargetHandle = handle;
+          updateReplyBar();
           if (!textInputEl.value.startsWith(prefix)) {
             textInputEl.value = `${prefix}${textInputEl.value}`.slice(0, 500);
           }
+          autoResizeCommentInput();
           textInputEl.focus();
+          const len = textInputEl.value.length;
+          if (typeof textInputEl.setSelectionRange === 'function') {
+            textInputEl.setSelectionRange(len, len);
+          }
+          handleComposerFocus();
         }));
         listEl.querySelectorAll('[data-cm-del]').forEach((btn) => btn.addEventListener('click', async () => {
           try {
@@ -1114,7 +1263,12 @@ export function openPostCommentsModal({
           comments = [...comments, added];
           syncCommentCountUi(adjustCommentCount(currentCommentCount, +1), true);
           renderComments(comments);
-          if (textInputEl) textInputEl.value = '';
+          if (textInputEl) {
+            textInputEl.value = '';
+            autoResizeCommentInput();
+          }
+          replyTargetHandle = '';
+          updateReplyBar();
           mediaType = 'none'; mediaBase64 = ''; mediaUrl = '';
           updateDraftPreview();
           listEl.scrollTop = listEl.scrollHeight;

@@ -3285,11 +3285,24 @@ input[type="range"] {
 }
 
 /* Split / Sheet Comments Experience (1:1 Android & Web) */
+html.comments-scroll-lock,
+body.comments-scroll-lock {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.modal-backdrop.comments-modal-backdrop,
 .modal-backdrop:has(> .comments-split-modal) {
   padding: 0;
   align-items: flex-end;
   justify-content: center;
   background: rgba(0, 0, 0, 0.66);
+}
+
+.modal-backdrop.comments-modal-backdrop.is-kb-open {
+  top: var(--cm-vv-top, var(--vv-top, 0px));
+  height: var(--cm-vv-height, var(--vv-height, 100dvh));
+  bottom: auto;
 }
 
 .modal-panel.comments-split-modal {
@@ -3603,10 +3616,49 @@ input[type="range"] {
   gap: 6px;
 }
 
+.modal-panel.comments-split-modal.is-kb-open .comments-sheet-pane {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.modal-panel.comments-split-modal.is-kb-open .comments-composer-bar {
+  padding-bottom: 8px;
+}
+
+.comments-reply-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+}
+
+.comments-reply-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.comments-reply-clear {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
 .comments-composer-bar {
   flex-shrink: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
   padding: 10px 10px calc(12px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   border-top: 1px solid var(--border);
@@ -3616,6 +3668,7 @@ input[type="range"] {
 .comments-composer-bar .btn-icon-ghost {
   width: 34px;
   height: 34px;
+  margin-bottom: 3px;
   flex-shrink: 0;
   color: var(--ink);
 }
@@ -3624,18 +3677,25 @@ input[type="range"] {
   flex: 1;
   min-width: 0;
   height: 40px;
-  padding: 0 14px;
+  min-height: 40px;
+  max-height: 112px;
+  padding: 9px 14px;
+  line-height: 20px;
   border-radius: 20px;
   background: var(--secondary);
   border: 1px solid var(--border);
   color: var(--ink);
   font-size: 13px;
+  font-family: inherit;
+  resize: none;
+  overflow-y: auto;
   box-sizing: border-box;
 }
 
 .comments-send-btn {
   width: 36px;
   height: 36px;
+  margin-bottom: 2px;
   border-radius: 50%;
   border: none;
   background: var(--accent);
@@ -3660,6 +3720,7 @@ input[type="range"] {
 
 /* Desktop (> 768px): Centered Split Modal (Left Post, Right Comments) */
 @media (min-width: 769px) {
+  .modal-backdrop.comments-modal-backdrop,
   .modal-backdrop:has(> .comments-split-modal) {
     align-items: center;
     padding: 24px;

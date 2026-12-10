@@ -3648,11 +3648,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.293",
+        version = "v1.43.294",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.293",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Masaüstü sol menü butonunda kış teması (Web): Ana aksiyon butonunun üzerinde sıfırdan yavaşça kar birikir ve mini yılbaşı süslemeleri yer alır; sekme değiştirildiğinde kar dökülüp yeniden birikir.",
+            "Dengeli ve doğal kar yüksekliği: Hem mobilde hem Web'de alt menü ve buton üzerindeki kar artık daha pürüzsüz, yayvan bir tepe formunda birikir ve en dolu halinde bile süslemeleri kapatmaz.",
+            "Masaüstü buton köşe ve süsleme hizalaması: Yuvarlatılmış köşelerdeki kar taşması giderildi ve süslemelerin taban hizası mobil menüyle birebir eşitlendi."
+        ),
+        bulletsEn = listOf(
+            "Desktop sidebar button winter snow (Web): the primary action button now gently accumulates snow from zero with mini holiday ornaments, adapts cleanly when collapsed, and sheds & rebuilds on tab switches.",
+            "Balanced natural snow height: snow across both Android and Web settles into a smoother, gentler dome with a natural height cap so ornaments always stay clearly visible.",
+            "Desktop button corner & ornament alignment: fixed rounded-corner snow tapering and matched ornament baseline alignment with the mobile dock."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.292",

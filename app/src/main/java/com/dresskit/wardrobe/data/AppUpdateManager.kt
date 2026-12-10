@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Masaüstü sol menü butonunda kış teması (Web): Ana aksiyon butonunun üzerinde sıfırdan yavaşça kar birikir ve mini yılbaşı süslemeleri yer alır; sekme değiştirildiğinde kar dökülüp yeniden birikir.",
-        "Dengeli ve doğal kar yüksekliği: Hem mobilde hem Web'de alt menü ve buton üzerindeki kar artık daha pürüzsüz, yayvan bir tepe formunda birikir ve en dolu halinde bile süslemeleri kapatmaz.",
-        "Masaüstü buton köşe ve süsleme hizalaması: Yuvarlatılmış köşelerdeki kar taşması giderildi ve süslemelerin taban hizası mobil menüyle birebir eşitlendi."
+        "Yorum ekranında klavye uyumu: Hem Android uygulamasında hem mobil Web'de yorum yazarken metin alanı ve gönder butonu klavyenin altında kalmadan tam görünür konumda kalır.",
+        "Klavye kapandığında temiz geri dönüş: Klavye indirildiğinde veya yorum gönderildiğinde yorum penceresi takılma ve artık boşluk bırakmadan eski düzenine döner.",
+        "Çok satırlı yorum ve kolay yanıtlama: Uzun yorumlar birden fazla satıra rahatça genişler; bir yoruma yanıt verirken kime yanıt verdiğinizi gösteren şerit görünür ve yazma alanı otomatik odaklanır."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Desktop sidebar button winter snow (Web): the primary action button now gently accumulates snow from zero with mini holiday ornaments, adapts cleanly when collapsed, and sheds & rebuilds on tab switches.",
-        "Balanced natural snow height: snow across both Android and Web settles into a smoother, gentler dome with a natural height cap so ornaments always stay clearly visible.",
-        "Desktop button corner & ornament alignment: fixed rounded-corner snow tapering and matched ornament baseline alignment with the mobile dock."
+        "Comments keyboard avoidance: on both Android and mobile Web, the comment input and send button stay cleanly above the soft keyboard while keeping the header and comment list scrollable.",
+        "Clean layout restoration: dismissing the keyboard or sending a comment smoothly returns the comments sheet to its original layout with zero leftover gap.",
+        "Multi-line comments & quick replies: longer comments expand smoothly across multiple lines, and tapping Reply shows a clear reply banner while focusing the composer immediately."
     )
 
     /**

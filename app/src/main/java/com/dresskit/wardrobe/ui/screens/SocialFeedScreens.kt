@@ -18,6 +18,7 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.MediaController
@@ -55,7 +56,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -126,6 +126,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -139,6 +140,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
@@ -147,6 +150,7 @@ import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -2309,6 +2313,48 @@ fun PostPhotoEditorDialog(
     }
 }
 
+@Suppress("DEPRECATION")
+internal const val COMMENTS_DIALOG_SOFT_INPUT_MODE = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+
+internal data class CommentsKeyboardLayoutMetrics(
+    val isKeyboardVisible: Boolean,
+    val composerBottomPaddingPx: Int,
+    val effectiveImeBottomPx: Int
+)
+
+internal fun resolveCommentsKeyboardLayoutMetrics(
+    composeImeBottomPx: Int,
+    rootImeBottomPx: Int,
+    navBottomPx: Int,
+    dialogWindowShrunkPx: Int,
+    keyboardExtraBottomPx: Int,
+    restExtraBottomPx: Int,
+    shrinkDetectionThresholdPx: Int
+): CommentsKeyboardLayoutMetrics {
+    val safeComposeIme = composeImeBottomPx.coerceAtLeast(0)
+    val safeRootIme = rootImeBottomPx.coerceAtLeast(0)
+    val safeNav = navBottomPx.coerceAtLeast(0)
+    val safeShrunk = dialogWindowShrunkPx.coerceAtLeast(0)
+    val rawImePx = maxOf(safeComposeIme, safeRootIme)
+    val windowShrunkForIme = safeShrunk >= shrinkDetectionThresholdPx.coerceAtLeast(1)
+    val isKeyboardVisible = rawImePx > 0 || windowShrunkForIme
+    val effectiveImeBottomPx = if (isKeyboardVisible) {
+        (rawImePx - safeShrunk).coerceAtLeast(0)
+    } else {
+        0
+    }
+    val composerBottomPaddingPx = if (isKeyboardVisible) {
+        effectiveImeBottomPx + keyboardExtraBottomPx.coerceAtLeast(0)
+    } else {
+        safeNav + restExtraBottomPx.coerceAtLeast(0)
+    }
+    return CommentsKeyboardLayoutMetrics(
+        isKeyboardVisible = isKeyboardVisible,
+        composerBottomPaddingPx = composerBottomPaddingPx,
+        effectiveImeBottomPx = effectiveImeBottomPx
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PostCommentsDialog(
@@ -2338,6 +2384,7 @@ fun PostCommentsDialog(
     var comments by remember { mutableStateOf<List<PostCommentData>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
+    var replyTargetHandle by remember { mutableStateOf<String?>(null) }
     var mediaType by remember { mutableStateOf("none") } // "none" | "image" | "gif"
     var mediaBase64 by remember { mutableStateOf("") }
     var mediaUrl by remember { mutableStateOf("") }
@@ -2353,6 +2400,13 @@ fun PostCommentsDialog(
     var togglingLike by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val commentFocusRequester = remember { FocusRequester() }
+    val commentsListState = rememberLazyListState()
+    val dismissComments = {
+        keyboardController?.hide()
+        onDismiss()
+    }
     val hostActivity = remember(context) {
         var c: Context = context
         while (c is ContextWrapper) {
@@ -2471,13 +2525,19 @@ fun PostCommentsDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissComments,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         val dialogView = LocalView.current
+        var liveRootImeBottomPx by remember { mutableIntStateOf(0) }
+        var liveRootStatusTopPx by remember { mutableIntStateOf(0) }
+        var liveRootNavBottomPx by remember { mutableIntStateOf(0) }
+        var dialogWindowShrunkPx by remember { mutableIntStateOf(0) }
+
         SideEffect {
             (dialogView.parent as? DialogWindowProvider)?.window?.let { win ->
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                win.setSoftInputMode(COMMENTS_DIALOG_SOFT_INPUT_MODE)
                 win.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT
@@ -2486,26 +2546,57 @@ fun PostCommentsDialog(
             }
         }
 
+        DisposableEffect(dialogView, hostActivity) {
+            fun syncWindowInsets() {
+                val dialogInsets = ViewCompat.getRootWindowInsets(dialogView)
+                val activityInsets = hostActivity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
+                liveRootImeBottomPx = maxOf(
+                    dialogInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
+                    activityInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                )
+                liveRootStatusTopPx = maxOf(
+                    dialogInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0,
+                    activityInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+                )
+                liveRootNavBottomPx = maxOf(
+                    dialogInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0,
+                    activityInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                )
+                val hostDecorHeight = hostActivity?.window?.decorView?.height ?: 0
+                val currentDialogHeight = dialogView.height
+                dialogWindowShrunkPx = if (hostDecorHeight > 0 && currentDialogHeight > 0 && hostDecorHeight > currentDialogHeight) {
+                    hostDecorHeight - currentDialogHeight
+                } else {
+                    0
+                }
+            }
+            val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { syncWindowInsets() }
+            syncWindowInsets()
+            ViewCompat.requestApplyInsets(dialogView)
+            dialogView.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+            onDispose {
+                if (dialogView.viewTreeObserver.isAlive) {
+                    dialogView.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+                }
+            }
+        }
+
         val composeStatusTopPx = WindowInsets.statusBars.getTop(density)
         val composeNavBottomPx = WindowInsets.navigationBars.getBottom(density)
-        val composeSafeBottomPx = WindowInsets.safeDrawing.getBottom(density)
         val composeImeBottomPx = WindowInsets.ime.getBottom(density)
-        val activityRootInsets = remember(hostActivity, dialogView) {
-            hostActivity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
-        }
-        val activityStatusTopPx = activityRootInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
-        val activityNavBottomPx = activityRootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
 
-        val effectiveTopPad = with(density) { maxOf(composeStatusTopPx, activityStatusTopPx).toDp() }
-        val effectiveNavBottomPad = with(density) {
-            maxOf(composeNavBottomPx, composeSafeBottomPx, activityNavBottomPx).toDp()
-        }
-        val isKeyboardVisible = composeImeBottomPx > 0
-        val effectiveComposerBottomPad = if (isKeyboardVisible) {
-            with(density) { composeImeBottomPx.toDp() } + 10.dp
-        } else {
-            effectiveNavBottomPad + 12.dp
-        }
+        val effectiveTopPad = with(density) { maxOf(composeStatusTopPx, liveRootStatusTopPx).toDp() }
+        val keyboardMetrics = resolveCommentsKeyboardLayoutMetrics(
+            composeImeBottomPx = composeImeBottomPx,
+            rootImeBottomPx = liveRootImeBottomPx,
+            navBottomPx = maxOf(composeNavBottomPx, liveRootNavBottomPx),
+            dialogWindowShrunkPx = dialogWindowShrunkPx,
+            keyboardExtraBottomPx = with(density) { 8.dp.roundToPx() },
+            restExtraBottomPx = with(density) { 12.dp.roundToPx() },
+            shrinkDetectionThresholdPx = with(density) { 110.dp.roundToPx() }
+        )
+        val isKeyboardVisible = keyboardMetrics.isKeyboardVisible
+        val effectiveComposerBottomPad = with(density) { keyboardMetrics.composerBottomPaddingPx.toDp() }
 
         Box(
             modifier = Modifier
@@ -2845,7 +2936,7 @@ fun PostCommentsDialog(
                                         onDragEnd = {
                                             if (sheetDragY > dismissDragThresholdPx) {
                                                 sheetDragY = 0f
-                                                onDismiss()
+                                                dismissComments()
                                             } else {
                                                 sheetDragY = 0f
                                             }
@@ -2883,7 +2974,7 @@ fun PostCommentsDialog(
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = primaryInk
                                 )
-                                IconButton(onClick = onDismiss) {
+                                IconButton(onClick = dismissComments) {
                                     Icon(Icons.Outlined.Close, contentDescription = localizedText(lang, "Kapat", "Close"), tint = primaryInk)
                                 }
                             }
@@ -2902,6 +2993,7 @@ fun PostCommentsDialog(
                                 )
                             } else {
                                 LazyColumn(
+                                    state = commentsListState,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxSize()
@@ -2960,9 +3052,12 @@ fun PostCommentsDialog(
                                                                 fontWeight = FontWeight.Medium,
                                                                 modifier = Modifier.clickable {
                                                                     val prefix = "$cHandle "
+                                                                    replyTargetHandle = cHandle
                                                                     if (!textInput.startsWith(prefix)) {
                                                                         textInput = "$prefix$textInput".take(500)
                                                                     }
+                                                                    commentFocusRequester.requestFocus()
+                                                                    keyboardController?.show()
                                                                 }
                                                             )
                                                             if (canDel) {
@@ -3095,6 +3190,38 @@ fun PostCommentsDialog(
                             }
                         }
 
+                        replyTargetHandle?.let { replyHandle ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(DressKitStyle.secondarySurface().copy(alpha = 0.72f))
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = localizedText(lang, "Yanıtlanıyor: $replyHandle", "Replying to $replyHandle"),
+                                    color = DressKitStyle.accentColor(),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { replyTargetHandle = null },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = localizedText(lang, "Yanıtı iptal et", "Cancel reply"),
+                                        tint = secondaryInk,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         HorizontalDivider(thickness = 1.dp, color = DressKitStyle.borderColor())
 
                         Surface(color = DressKitStyle.cardSurface(), modifier = Modifier.fillMaxWidth()) {
@@ -3107,7 +3234,7 @@ fun PostCommentsDialog(
                                         top = 10.dp,
                                         bottom = effectiveComposerBottomPad
                                     ),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 IconButton(onClick = {
@@ -3116,13 +3243,13 @@ fun PostCommentsDialog(
                                     } else {
                                         commentCamPermLauncher.launch(Manifest.permission.CAMERA)
                                     }
-                                }, modifier = Modifier.size(34.dp)) {
+                                }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
                                     Icon(Icons.Outlined.PhotoCamera, contentDescription = localizedText(lang, "Kamera", "Camera"), tint = primaryInk, modifier = Modifier.size(20.dp))
                                 }
-                                IconButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.size(34.dp)) {
+                                IconButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
                                     Icon(Icons.Outlined.PhotoLibrary, contentDescription = localizedText(lang, "Galeri", "Gallery"), tint = primaryInk, modifier = Modifier.size(20.dp))
                                 }
-                                IconButton(onClick = { showGifDrawer = !showGifDrawer }, modifier = Modifier.size(34.dp)) {
+                                IconButton(onClick = { showGifDrawer = !showGifDrawer }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
                                     Icon(Icons.Outlined.Gif, contentDescription = "GIF", tint = DressKitStyle.accentColor(), modifier = Modifier.size(22.dp))
                                 }
                                 Surface(
@@ -3131,7 +3258,7 @@ fun PostCommentsDialog(
                                     border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 40.dp)
+                                        .heightIn(min = 40.dp, max = 112.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -3150,14 +3277,20 @@ fun PostCommentsDialog(
                                         }
                                         BasicTextField(
                                             value = textInput,
-                                            onValueChange = { textInput = it.take(500) },
-                                            singleLine = true,
+                                            onValueChange = { next ->
+                                                textInput = next.take(500)
+                                                if (next.isEmpty()) replyTargetHandle = null
+                                            },
+                                            singleLine = false,
+                                            maxLines = 4,
                                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                                 color = primaryInk,
                                                 fontSize = 13.sp
                                             ),
                                             cursorBrush = SolidColor(DressKitStyle.accentColor()),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(commentFocusRequester)
                                         )
                                     }
                                 }
@@ -3165,6 +3298,7 @@ fun PostCommentsDialog(
                                     shape = CircleShape,
                                     color = if (sending) DressKitStyle.accentColor().copy(alpha = 0.5f) else DressKitStyle.accentColor(),
                                     modifier = Modifier
+                                        .padding(bottom = 2.dp)
                                         .size(36.dp)
                                         .clip(CircleShape)
                                         .clickable(enabled = !sending) {
@@ -3188,9 +3322,13 @@ fun PostCommentsDialog(
                                                     displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, +1)
                                                     onCommentCountChanged(displayedCommentCount)
                                                     textInput = ""
+                                                    replyTargetHandle = null
                                                     mediaType = "none"
                                                     mediaBase64 = ""
                                                     mediaUrl = ""
+                                                    if (comments.isNotEmpty()) {
+                                                        commentsListState.animateScrollToItem(comments.lastIndex)
+                                                    }
                                                 }.onFailure { err ->
                                                     if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
                                                     else Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
