@@ -14,10 +14,12 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.view.Gravity
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.ImageView
@@ -52,6 +54,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -186,6 +189,7 @@ import com.dresskit.wardrobe.ui.components.FilterChipPill
 import com.dresskit.wardrobe.ui.components.WinterTitleWithSantaHat
 import com.dresskit.wardrobe.ui.components.bouncyOverscroll
 import com.dresskit.wardrobe.ui.components.consumeRemainingHorizontalScroll
+import com.dresskit.wardrobe.ui.theme.AppWindowSizeClass
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import com.dresskit.wardrobe.ui.theme.appStrings
@@ -970,16 +974,26 @@ fun SocialFeedScreen(
     }
 
     val responsive = DressKitStyle.responsive()
-    val colLimitMod = if (responsive.singleColumnMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
-        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    val isTabletFeed = responsive.sizeClass != AppWindowSizeClass.COMPACT
+    val feedColumnMaxWidth = if (isTabletFeed) {
+        if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
+            minOf(responsive.singleColumnMaxWidth, 640.dp)
+        } else {
+            640.dp
+        }
+    } else {
+        Dp.Unspecified
+    }
+    val colLimitMod = if (feedColumnMaxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = feedColumnMaxWidth)
     } else {
         Modifier
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .then(colLimitMod)
+                .fillMaxSize()
                 .padding(horizontal = responsive.horizontalPadding)
         ) {
             Spacer(modifier = Modifier.height(14.dp))
@@ -1478,25 +1492,36 @@ fun SocialPostCard(
                 }
             }
 
+            val isTabletMedia = DressKitStyle.responsive().sizeClass != AppWindowSizeClass.COMPACT
             if (post.mediaType == "photo" && post.photos.isNotEmpty()) {
+                val firstPhotoUrl = post.photos[0]
+                val firstPhotoBmp = remember(firstPhotoUrl) {
+                    SocialProfileService.decodeDataUrlToBitmap(firstPhotoUrl)?.asImageBitmap()
+                }
+                val mediaSpec = remember(firstPhotoBmp, isTabletMedia) {
+                    resolveSocialPostMediaLayout(
+                        bitmapWidth = firstPhotoBmp?.width ?: 0,
+                        bitmapHeight = firstPhotoBmp?.height ?: 0,
+                        isTablet = isTabletMedia
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 210.dp, max = 340.dp)
+                        .heightIn(min = mediaSpec.minHeightDp.dp, max = mediaSpec.maxHeightDp.dp)
+                        .aspectRatio(mediaSpec.aspectRatio, matchHeightConstraintsFirst = false)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(DressKitStyle.secondarySurface())
+                        .background(DressKitStyle.secondarySurface()),
+                    contentAlignment = Alignment.Center
                 ) {
                     if (post.photos.size == 1) {
-                        val url = post.photos[0]
-                        val bmp = remember(url) { SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap() }
-                        if (bmp != null) {
+                        if (firstPhotoBmp != null) {
                             Image(
-                                bitmap = bmp,
+                                bitmap = firstPhotoBmp,
                                 contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                                contentScale = if (mediaSpec.useFitScale) ContentScale.Fit else ContentScale.Crop,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(290.dp)
+                                    .fillMaxSize()
                                     .clickable { onInspectPhoto(0) }
                             )
                         }
@@ -1505,19 +1530,21 @@ fun SocialPostCard(
                         BalancedHorizontalPager(
                             state = photoPager,
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxSize()
                                 .consumeRemainingHorizontalScroll()
                         ) { page ->
                             val url = post.photos[page]
                             val bmp = remember(url) { SocialProfileService.decodeDataUrlToBitmap(url)?.asImageBitmap() }
                             if (bmp != null) {
+                                val pageSpec = remember(bmp, isTabletMedia) {
+                                    resolveSocialPostMediaLayout(bmp.width, bmp.height, isTabletMedia)
+                                }
                                 Image(
                                     bitmap = bmp,
                                     contentDescription = null,
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = if (pageSpec.useFitScale) ContentScale.Fit else ContentScale.Crop,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(290.dp)
+                                        .fillMaxSize()
                                         .clickable { onInspectPhoto(page) }
                                 )
                             }
@@ -1543,7 +1570,7 @@ fun SocialPostCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(260.dp)
+                        .height(if (isTabletMedia) 380.dp else 280.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
@@ -1582,7 +1609,12 @@ fun SocialPostCard(
                             else null
                         }
                         if (posterBmp != null) {
-                            Image(bitmap = posterBmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            Image(
+                                bitmap = posterBmp,
+                                contentDescription = null,
+                                contentScale = if (isTabletMedia) ContentScale.Fit else ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                         Box(
                             modifier = Modifier
@@ -2316,40 +2348,120 @@ fun PostPhotoEditorDialog(
 @Suppress("DEPRECATION")
 internal const val COMMENTS_DIALOG_SOFT_INPUT_MODE = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
 
+internal data class SocialPostMediaLayoutSpec(
+    val aspectRatio: Float,
+    val minHeightDp: Int,
+    val maxHeightDp: Int,
+    val useFitScale: Boolean
+)
+
+internal fun resolveSocialPostMediaLayout(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    isTablet: Boolean
+): SocialPostMediaLayoutSpec {
+    val rawRatio = if (bitmapWidth > 0 && bitmapHeight > 0) {
+        bitmapWidth.toFloat() / bitmapHeight.toFloat()
+    } else {
+        1f
+    }
+    val clampedRatio = rawRatio.coerceIn(0.75f, 1.6f)
+    val minH = if (isTablet) 240 else 210
+    val maxH = if (isTablet) 520 else 420
+    val useFit = isTablet || rawRatio < 0.72f || rawRatio > 1.65f
+    return SocialPostMediaLayoutSpec(
+        aspectRatio = clampedRatio,
+        minHeightDp = minH,
+        maxHeightDp = maxH,
+        useFitScale = useFit
+    )
+}
+
 internal data class CommentsKeyboardLayoutMetrics(
     val isKeyboardVisible: Boolean,
+    val topPaddingPx: Int,
     val composerBottomPaddingPx: Int,
     val effectiveImeBottomPx: Int
 )
 
 internal fun resolveCommentsKeyboardLayoutMetrics(
     composeImeBottomPx: Int,
-    rootImeBottomPx: Int,
-    navBottomPx: Int,
-    dialogWindowShrunkPx: Int,
+    dialogRootImeBottomPx: Int,
+    activityRootImeBottomPx: Int,
+    composeNavBottomPx: Int,
+    dialogRootNavBottomPx: Int,
+    activityRootNavBottomPx: Int,
+    statusTopPx: Int,
+    dialogTopOnScreenPx: Int,
+    dialogBottomOnScreenPx: Int,
+    hostBottomOnScreenPx: Int,
+    visibleBottomOnScreenPx: Int,
     keyboardExtraBottomPx: Int,
     restExtraBottomPx: Int,
-    shrinkDetectionThresholdPx: Int
+    imeDetectionThresholdPx: Int
 ): CommentsKeyboardLayoutMetrics {
-    val safeComposeIme = composeImeBottomPx.coerceAtLeast(0)
-    val safeRootIme = rootImeBottomPx.coerceAtLeast(0)
-    val safeNav = navBottomPx.coerceAtLeast(0)
-    val safeShrunk = dialogWindowShrunkPx.coerceAtLeast(0)
-    val rawImePx = maxOf(safeComposeIme, safeRootIme)
-    val windowShrunkForIme = safeShrunk >= shrinkDetectionThresholdPx.coerceAtLeast(1)
-    val isKeyboardVisible = rawImePx > 0 || windowShrunkForIme
-    val effectiveImeBottomPx = if (isKeyboardVisible) {
-        (rawImePx - safeShrunk).coerceAtLeast(0)
+    val safeTopOnScreen = dialogTopOnScreenPx.coerceAtLeast(0)
+    val topPaddingPx = (statusTopPx.coerceAtLeast(0) - safeTopOnScreen).coerceAtLeast(0)
+
+    val hasScreenCoords = dialogBottomOnScreenPx > 0 && hostBottomOnScreenPx > 0
+    val dialogBottomAboveHostPx = if (hasScreenCoords) {
+        (hostBottomOnScreenPx - dialogBottomOnScreenPx).coerceAtLeast(0)
     } else {
         0
     }
+    val dialogOverflowBelowHostPx = if (hasScreenCoords) {
+        (dialogBottomOnScreenPx - hostBottomOnScreenPx).coerceAtLeast(0)
+    } else {
+        0
+    }
+    val visibleObscuredBottomPx = if (dialogBottomOnScreenPx > 0 && visibleBottomOnScreenPx > 0) {
+        (dialogBottomOnScreenPx - visibleBottomOnScreenPx).coerceAtLeast(0)
+    } else {
+        0
+    }
+
+    val safeComposeIme = composeImeBottomPx.coerceAtLeast(0)
+    val rootImeRaw = maxOf(
+        dialogRootImeBottomPx.coerceAtLeast(0),
+        activityRootImeBottomPx.coerceAtLeast(0)
+    )
+    // Convert root IME into dialogView's own bottom coordinate space (never subtracting status bar).
+    val rootImeInDialogSpacePx = (rootImeRaw - dialogBottomAboveHostPx).coerceAtLeast(0)
+    val threshold = imeDetectionThresholdPx.coerceAtLeast(1)
+
+    val isKeyboardVisible = safeComposeIme > 0 ||
+        rootImeRaw > 0 ||
+        visibleObscuredBottomPx >= threshold ||
+        dialogBottomAboveHostPx >= threshold
+
+    val effectiveImeBottomPx = if (isKeyboardVisible) {
+        maxOf(
+            safeComposeIme,
+            rootImeInDialogSpacePx,
+            visibleObscuredBottomPx,
+            dialogOverflowBelowHostPx
+        )
+    } else {
+        0
+    }
+
+    val activityNavInDialogSpacePx = (activityRootNavBottomPx.coerceAtLeast(0) - dialogBottomAboveHostPx).coerceAtLeast(0)
+    val restNavBottomPx = maxOf(
+        composeNavBottomPx.coerceAtLeast(0),
+        dialogRootNavBottomPx.coerceAtLeast(0),
+        activityNavInDialogSpacePx,
+        visibleObscuredBottomPx,
+        dialogOverflowBelowHostPx
+    )
+
     val composerBottomPaddingPx = if (isKeyboardVisible) {
         effectiveImeBottomPx + keyboardExtraBottomPx.coerceAtLeast(0)
     } else {
-        safeNav + restExtraBottomPx.coerceAtLeast(0)
+        restNavBottomPx + restExtraBottomPx.coerceAtLeast(0)
     }
     return CommentsKeyboardLayoutMetrics(
         isKeyboardVisible = isKeyboardVisible,
+        topPaddingPx = topPaddingPx,
         composerBottomPaddingPx = composerBottomPaddingPx,
         effectiveImeBottomPx = effectiveImeBottomPx
     )
@@ -2529,49 +2641,85 @@ fun PostCommentsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         val dialogView = LocalView.current
-        var liveRootImeBottomPx by remember { mutableIntStateOf(0) }
+        val responsiveComments = DressKitStyle.responsive()
+        val isTabletComments = responsiveComments.sizeClass != AppWindowSizeClass.COMPACT
+        var dialogRootImeBottomPx by remember { mutableIntStateOf(0) }
+        var activityRootImeBottomPx by remember { mutableIntStateOf(0) }
         var liveRootStatusTopPx by remember { mutableIntStateOf(0) }
-        var liveRootNavBottomPx by remember { mutableIntStateOf(0) }
-        var dialogWindowShrunkPx by remember { mutableIntStateOf(0) }
+        var dialogRootNavBottomPx by remember { mutableIntStateOf(0) }
+        var activityRootNavBottomPx by remember { mutableIntStateOf(0) }
+        var dialogTopOnScreenPx by remember { mutableIntStateOf(0) }
+        var dialogBottomOnScreenPx by remember { mutableIntStateOf(0) }
+        var hostBottomOnScreenPx by remember { mutableIntStateOf(0) }
+        var visibleBottomOnScreenPx by remember { mutableIntStateOf(0) }
 
         SideEffect {
             (dialogView.parent as? DialogWindowProvider)?.window?.let { win ->
                 WindowCompat.setDecorFitsSystemWindows(win, false)
                 win.setSoftInputMode(COMMENTS_DIALOG_SOFT_INPUT_MODE)
+                win.setGravity(Gravity.TOP or Gravity.START)
                 win.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    win.attributes = win.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 win.setDimAmount(0f)
             }
         }
 
-        DisposableEffect(dialogView, hostActivity) {
-            fun syncWindowInsets() {
+        val composeStatusTopPx = WindowInsets.statusBars.getTop(density)
+        val composeNavBottomPx = maxOf(
+            WindowInsets.navigationBars.getBottom(density),
+            WindowInsets.mandatorySystemGestures.getBottom(density)
+        )
+        val composeImeBottomPx = WindowInsets.ime.getBottom(density)
+
+        val syncDialogWindowMetrics: () -> Unit = remember(dialogView, hostActivity) {
+            val bottomSystemTypes = WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.mandatorySystemGestures() or
+                WindowInsetsCompat.Type.tappableElement() or
+                WindowInsetsCompat.Type.displayCutout()
+            val topSystemTypes = WindowInsetsCompat.Type.statusBars() or
+                WindowInsetsCompat.Type.displayCutout()
+            val dialogLoc = IntArray(2)
+            val hostLoc = IntArray(2)
+            val visibleRect = Rect()
+            return@remember {
                 val dialogInsets = ViewCompat.getRootWindowInsets(dialogView)
-                val activityInsets = hostActivity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
-                liveRootImeBottomPx = maxOf(
-                    dialogInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
-                    activityInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-                )
+                val hostDecor = hostActivity?.window?.decorView
+                val activityInsets = hostDecor?.let { ViewCompat.getRootWindowInsets(it) }
+                dialogRootImeBottomPx = dialogInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                activityRootImeBottomPx = activityInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
                 liveRootStatusTopPx = maxOf(
-                    dialogInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0,
-                    activityInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+                    dialogInsets?.getInsets(topSystemTypes)?.top ?: 0,
+                    activityInsets?.getInsets(topSystemTypes)?.top ?: 0
                 )
-                liveRootNavBottomPx = maxOf(
-                    dialogInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0,
-                    activityInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-                )
-                val hostDecorHeight = hostActivity?.window?.decorView?.height ?: 0
-                val currentDialogHeight = dialogView.height
-                dialogWindowShrunkPx = if (hostDecorHeight > 0 && currentDialogHeight > 0 && hostDecorHeight > currentDialogHeight) {
-                    hostDecorHeight - currentDialogHeight
-                } else {
-                    0
+                dialogRootNavBottomPx = dialogInsets?.getInsets(bottomSystemTypes)?.bottom ?: 0
+                activityRootNavBottomPx = activityInsets?.getInsets(bottomSystemTypes)?.bottom ?: 0
+
+                if (dialogView.isAttachedToWindow && dialogView.height > 0) {
+                    dialogView.getLocationOnScreen(dialogLoc)
+                    dialogTopOnScreenPx = dialogLoc[1]
+                    dialogBottomOnScreenPx = dialogLoc[1] + dialogView.height
+                    dialogView.getWindowVisibleDisplayFrame(visibleRect)
+                    visibleBottomOnScreenPx = visibleRect.bottom
+                }
+                if (hostDecor != null && hostDecor.isAttachedToWindow && hostDecor.height > 0) {
+                    hostDecor.getLocationOnScreen(hostLoc)
+                    hostBottomOnScreenPx = hostLoc[1] + hostDecor.height
                 }
             }
-            val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { syncWindowInsets() }
-            syncWindowInsets()
+        }
+
+        DisposableEffect(dialogView, hostActivity, syncDialogWindowMetrics) {
+            val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { syncDialogWindowMetrics() }
+            syncDialogWindowMetrics()
+            dialogView.post { syncDialogWindowMetrics() }
             ViewCompat.requestApplyInsets(dialogView)
             dialogView.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
             onDispose {
@@ -2581,30 +2729,39 @@ fun PostCommentsDialog(
             }
         }
 
-        val composeStatusTopPx = WindowInsets.statusBars.getTop(density)
-        val composeNavBottomPx = WindowInsets.navigationBars.getBottom(density)
-        val composeImeBottomPx = WindowInsets.ime.getBottom(density)
+        LaunchedEffect(composeImeBottomPx, composeNavBottomPx, composeStatusTopPx) {
+            syncDialogWindowMetrics()
+        }
 
-        val effectiveTopPad = with(density) { maxOf(composeStatusTopPx, liveRootStatusTopPx).toDp() }
         val keyboardMetrics = resolveCommentsKeyboardLayoutMetrics(
             composeImeBottomPx = composeImeBottomPx,
-            rootImeBottomPx = liveRootImeBottomPx,
-            navBottomPx = maxOf(composeNavBottomPx, liveRootNavBottomPx),
-            dialogWindowShrunkPx = dialogWindowShrunkPx,
-            keyboardExtraBottomPx = with(density) { 8.dp.roundToPx() },
-            restExtraBottomPx = with(density) { 12.dp.roundToPx() },
-            shrinkDetectionThresholdPx = with(density) { 110.dp.roundToPx() }
+            dialogRootImeBottomPx = dialogRootImeBottomPx,
+            activityRootImeBottomPx = activityRootImeBottomPx,
+            composeNavBottomPx = composeNavBottomPx,
+            dialogRootNavBottomPx = dialogRootNavBottomPx,
+            activityRootNavBottomPx = activityRootNavBottomPx,
+            statusTopPx = maxOf(composeStatusTopPx, liveRootStatusTopPx),
+            dialogTopOnScreenPx = dialogTopOnScreenPx,
+            dialogBottomOnScreenPx = dialogBottomOnScreenPx,
+            hostBottomOnScreenPx = hostBottomOnScreenPx,
+            visibleBottomOnScreenPx = visibleBottomOnScreenPx,
+            keyboardExtraBottomPx = with(density) { 12.dp.roundToPx() },
+            restExtraBottomPx = with(density) { 16.dp.roundToPx() },
+            imeDetectionThresholdPx = with(density) { 110.dp.roundToPx() }
         )
+        val effectiveTopPad = with(density) { keyboardMetrics.topPaddingPx.toDp() }
         val isKeyboardVisible = keyboardMetrics.isKeyboardVisible
         val effectiveComposerBottomPad = with(density) { keyboardMetrics.composerBottomPaddingPx.toDp() }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.66f))
+                .background(Color.Black.copy(alpha = 0.66f)),
+            contentAlignment = Alignment.BottomCenter
         ) {
             Column(
                 modifier = Modifier
+                    .then(if (isTabletComments) Modifier.widthIn(max = 720.dp) else Modifier)
                     .fillMaxSize()
                     .padding(top = effectiveTopPad)
             ) {
@@ -2817,7 +2974,7 @@ fun PostCommentsDialog(
                                                 Image(
                                                     bitmap = bmp,
                                                     contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
+                                                    contentScale = if (isTabletComments) ContentScale.Fit else ContentScale.Crop,
                                                     modifier = Modifier
                                                         .fillMaxSize()
                                                         .clickable { inspectLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = 0) }
@@ -2837,7 +2994,7 @@ fun PostCommentsDialog(
                                                     Image(
                                                         bitmap = bmp,
                                                         contentDescription = null,
-                                                        contentScale = ContentScale.Crop,
+                                                        contentScale = if (isTabletComments) ContentScale.Fit else ContentScale.Crop,
                                                         modifier = Modifier
                                                             .fillMaxSize()
                                                             .clickable { inspectLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = page) }
@@ -2878,7 +3035,7 @@ fun PostCommentsDialog(
                                             Image(
                                                 bitmap = posterBmp,
                                                 contentDescription = null,
-                                                contentScale = ContentScale.Crop,
+                                                contentScale = if (isTabletComments) ContentScale.Fit else ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }

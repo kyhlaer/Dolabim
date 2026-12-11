@@ -3648,11 +3648,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.294",
+        version = "v1.43.295",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.294",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Yorum ekranında klavye uyumu: Hem Android uygulamasında hem mobil Web'de yorum yazarken metin alanı ve gönder butonu klavyenin altında kalmadan tam görünür konumda kalır.",
+            "Klavye kapandığında temiz geri dönüş: Klavye indirildiğinde veya yorum gönderildiğinde yorum penceresi takılma ve artık boşluk bırakmadan eski düzenine döner.",
+            "Çok satırlı yorum ve kolay yanıtlama: Uzun yorumlar birden fazla satıra rahatça genişler; bir yoruma yanıt verirken kime yanıt verdiğinizi gösteren şerit görünür ve yazma alanı otomatik odaklanır."
+        ),
+        bulletsEn = listOf(
+            "Comments keyboard avoidance: on both Android and mobile Web, the comment input and send button stay cleanly above the soft keyboard while keeping the header and comment list scrollable.",
+            "Clean layout restoration: dismissing the keyboard or sending a comment smoothly returns the comments sheet to its original layout with zero leftover gap.",
+            "Multi-line comments & quick replies: longer comments expand smoothly across multiple lines, and tapping Reply shows a clear reply banner while focusing the composer immediately."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.293",

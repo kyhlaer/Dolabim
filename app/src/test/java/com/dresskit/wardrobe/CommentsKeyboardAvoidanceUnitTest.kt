@@ -3,6 +3,7 @@ package com.dresskit.wardrobe
 import android.view.WindowManager
 import com.dresskit.wardrobe.ui.screens.COMMENTS_DIALOG_SOFT_INPUT_MODE
 import com.dresskit.wardrobe.ui.screens.resolveCommentsKeyboardLayoutMetrics
+import com.dresskit.wardrobe.ui.screens.resolveSocialPostMediaLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,95 +37,145 @@ class CommentsKeyboardAvoidanceUnitTest {
     }
 
     @Test
-    fun closedKeyboardUsesNavigationBarInsetOnly() {
-        val metrics = resolveCommentsKeyboardLayoutMetrics(
-            composeImeBottomPx = 0,
-            rootImeBottomPx = 0,
-            navBottomPx = 126,
-            dialogWindowShrunkPx = 0,
-            keyboardExtraBottomPx = 24,
-            restExtraBottomPx = 36,
-            shrinkDetectionThresholdPx = 330
-        )
-        assertFalse(metrics.isKeyboardVisible)
-        assertEquals(0, metrics.effectiveImeBottomPx)
-        assertEquals(162, metrics.composerBottomPaddingPx)
-    }
-
-    @Test
-    fun edgeToEdgeOpenKeyboardAvoidsDoublePaddingWithNavigationBar() {
+    fun phoneKeyboardOpenDoesNotSubtractStatusBarOffsetFromIme() {
+        // Reproduces Samsung OneUI phone where dialog starts below status bar (y=96, height=2304, bottom=2400)
+        // while hostDecor is 0..2400 and SwiftKey covers 1500..2400 (900px).
         val metrics = resolveCommentsKeyboardLayoutMetrics(
             composeImeBottomPx = 900,
-            rootImeBottomPx = 900,
-            navBottomPx = 126,
-            dialogWindowShrunkPx = 0,
-            keyboardExtraBottomPx = 24,
-            restExtraBottomPx = 36,
-            shrinkDetectionThresholdPx = 330
+            dialogRootImeBottomPx = 900,
+            activityRootImeBottomPx = 900,
+            composeNavBottomPx = 72,
+            dialogRootNavBottomPx = 72,
+            activityRootNavBottomPx = 72,
+            statusTopPx = 96,
+            dialogTopOnScreenPx = 96,
+            dialogBottomOnScreenPx = 2400,
+            hostBottomOnScreenPx = 2400,
+            visibleBottomOnScreenPx = 1500,
+            keyboardExtraBottomPx = 36,
+            restExtraBottomPx = 48,
+            imeDetectionThresholdPx = 330
         )
         assertTrue(metrics.isKeyboardVisible)
+        assertEquals(0, metrics.topPaddingPx)
         assertEquals(900, metrics.effectiveImeBottomPx)
-        // Must be ime + keyboardExtraBottomPx (924), NOT ime + navBottomPx + keyboardExtraBottomPx (1050)
-        assertEquals(924, metrics.composerBottomPaddingPx)
+        assertEquals(936, metrics.composerBottomPaddingPx)
     }
 
     @Test
-    fun fallbackRootImeInsetRaisesComposerWhenComposeImeIsZero() {
+    fun tabletBottomComposerClearsGestureBarAndDialogOverflow() {
+        // Reproduces tablet where dialog extends slightly past visible display frame / gesture bar
         val metrics = resolveCommentsKeyboardLayoutMetrics(
             composeImeBottomPx = 0,
-            rootImeBottomPx = 840,
-            navBottomPx = 120,
-            dialogWindowShrunkPx = 0,
-            keyboardExtraBottomPx = 24,
-            restExtraBottomPx = 36,
-            shrinkDetectionThresholdPx = 330
+            dialogRootImeBottomPx = 0,
+            activityRootImeBottomPx = 0,
+            composeNavBottomPx = 0,
+            dialogRootNavBottomPx = 0,
+            activityRootNavBottomPx = 48,
+            statusTopPx = 48,
+            dialogTopOnScreenPx = 48,
+            dialogBottomOnScreenPx = 1648,
+            hostBottomOnScreenPx = 1600,
+            visibleBottomOnScreenPx = 1552,
+            keyboardExtraBottomPx = 36,
+            restExtraBottomPx = 48,
+            imeDetectionThresholdPx = 330
+        )
+        assertFalse(metrics.isKeyboardVisible)
+        assertEquals(0, metrics.topPaddingPx)
+        assertEquals(0, metrics.effectiveImeBottomPx)
+        // Must clear the full 96px obscured bottom + 48px rest padding
+        assertEquals(144, metrics.composerBottomPaddingPx)
+    }
+
+    @Test
+    fun tabletDockedKeyboardRaisesComposerAboveKeyboard() {
+        val metrics = resolveCommentsKeyboardLayoutMetrics(
+            composeImeBottomPx = 620,
+            dialogRootImeBottomPx = 620,
+            activityRootImeBottomPx = 620,
+            composeNavBottomPx = 64,
+            dialogRootNavBottomPx = 64,
+            activityRootNavBottomPx = 64,
+            statusTopPx = 48,
+            dialogTopOnScreenPx = 0,
+            dialogBottomOnScreenPx = 1600,
+            hostBottomOnScreenPx = 1600,
+            visibleBottomOnScreenPx = 980,
+            keyboardExtraBottomPx = 36,
+            restExtraBottomPx = 48,
+            imeDetectionThresholdPx = 330
         )
         assertTrue(metrics.isKeyboardVisible)
-        assertEquals(840, metrics.effectiveImeBottomPx)
-        assertEquals(864, metrics.composerBottomPaddingPx)
+        assertEquals(48, metrics.topPaddingPx)
+        assertEquals(620, metrics.effectiveImeBottomPx)
+        assertEquals(656, metrics.composerBottomPaddingPx)
     }
 
     @Test
-    fun shrunkDialogWindowSubtractsShrinkToPreventBlankGap() {
+    fun physicallyShrunkDialogWindowAvoidsDoublePadding() {
         val metrics = resolveCommentsKeyboardLayoutMetrics(
             composeImeBottomPx = 0,
-            rootImeBottomPx = 860,
-            navBottomPx = 120,
-            dialogWindowShrunkPx = 860,
-            keyboardExtraBottomPx = 24,
-            restExtraBottomPx = 36,
-            shrinkDetectionThresholdPx = 330
+            dialogRootImeBottomPx = 860,
+            activityRootImeBottomPx = 860,
+            composeNavBottomPx = 0,
+            dialogRootNavBottomPx = 0,
+            activityRootNavBottomPx = 120,
+            statusTopPx = 84,
+            dialogTopOnScreenPx = 0,
+            dialogBottomOnScreenPx = 1540,
+            hostBottomOnScreenPx = 2400,
+            visibleBottomOnScreenPx = 1540,
+            keyboardExtraBottomPx = 36,
+            restExtraBottomPx = 48,
+            imeDetectionThresholdPx = 330
         )
         assertTrue(metrics.isKeyboardVisible)
         assertEquals(0, metrics.effectiveImeBottomPx)
-        assertEquals(24, metrics.composerBottomPaddingPx)
+        assertEquals(36, metrics.composerBottomPaddingPx)
     }
 
     @Test
     fun closingKeyboardRestoresExactRestPaddingWithZeroLeftoverGap() {
-        val openMetrics = resolveCommentsKeyboardLayoutMetrics(
-            composeImeBottomPx = 910,
-            rootImeBottomPx = 910,
-            navBottomPx = 126,
-            dialogWindowShrunkPx = 0,
-            keyboardExtraBottomPx = 24,
-            restExtraBottomPx = 36,
-            shrinkDetectionThresholdPx = 330
-        )
-        assertTrue(openMetrics.isKeyboardVisible)
-        assertEquals(934, openMetrics.composerBottomPaddingPx)
-
         val closedMetrics = resolveCommentsKeyboardLayoutMetrics(
             composeImeBottomPx = 0,
-            rootImeBottomPx = 0,
-            navBottomPx = 126,
-            dialogWindowShrunkPx = 0,
-            keyboardExtraBottomPx = 24,
-            restExtraBottomPx = 36,
-            shrinkDetectionThresholdPx = 330
+            dialogRootImeBottomPx = 0,
+            activityRootImeBottomPx = 0,
+            composeNavBottomPx = 72,
+            dialogRootNavBottomPx = 72,
+            activityRootNavBottomPx = 72,
+            statusTopPx = 96,
+            dialogTopOnScreenPx = 0,
+            dialogBottomOnScreenPx = 2400,
+            hostBottomOnScreenPx = 2400,
+            visibleBottomOnScreenPx = 2328,
+            keyboardExtraBottomPx = 36,
+            restExtraBottomPx = 48,
+            imeDetectionThresholdPx = 330
         )
         assertFalse(closedMetrics.isKeyboardVisible)
+        assertEquals(96, closedMetrics.topPaddingPx)
         assertEquals(0, closedMetrics.effectiveImeBottomPx)
-        assertEquals(162, closedMetrics.composerBottomPaddingPx)
+        assertEquals(120, closedMetrics.composerBottomPaddingPx)
+    }
+
+    @Test
+    fun tabletSocialPostMediaPreservesFullPhotoWithoutCropping() {
+        val portrait = resolveSocialPostMediaLayout(bitmapWidth = 750, bitmapHeight = 1000, isTablet = true)
+        assertEquals(0.75f, portrait.aspectRatio, 0.001f)
+        assertEquals(520, portrait.maxHeightDp)
+        assertTrue("Tablet portrait posts must use Fit scale so faces/outfits are never cut in half", portrait.useFitScale)
+
+        val landscape = resolveSocialPostMediaLayout(bitmapWidth = 1200, bitmapHeight = 900, isTablet = true)
+        assertEquals(1.333f, landscape.aspectRatio, 0.01f)
+        assertTrue(landscape.useFitScale)
+
+        val phoneSquare = resolveSocialPostMediaLayout(bitmapWidth = 1000, bitmapHeight = 1000, isTablet = false)
+        assertEquals(1.0f, phoneSquare.aspectRatio, 0.001f)
+        assertFalse(phoneSquare.useFitScale)
+
+        val phoneUltraTall = resolveSocialPostMediaLayout(bitmapWidth = 450, bitmapHeight = 1000, isTablet = false)
+        assertEquals(0.75f, phoneUltraTall.aspectRatio, 0.001f)
+        assertTrue(phoneUltraTall.useFitScale)
     }
 }

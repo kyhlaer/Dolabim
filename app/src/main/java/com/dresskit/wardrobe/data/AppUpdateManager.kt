@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Yorum ekranında klavye uyumu: Hem Android uygulamasında hem mobil Web'de yorum yazarken metin alanı ve gönder butonu klavyenin altında kalmadan tam görünür konumda kalır.",
-        "Klavye kapandığında temiz geri dönüş: Klavye indirildiğinde veya yorum gönderildiğinde yorum penceresi takılma ve artık boşluk bırakmadan eski düzenine döner.",
-        "Çok satırlı yorum ve kolay yanıtlama: Uzun yorumlar birden fazla satıra rahatça genişler; bir yoruma yanıt verirken kime yanıt verdiğinizi gösteren şerit görünür ve yazma alanı otomatik odaklanır."
+        "Telefonda klavye üstü yorum kutusu düzeltildi: Sosyal gönderilerde klavye açıldığında alt yazma çubuğu ve gönder butonu artık klavyenin altında yarım kalmaz, tamamen görünür konumda kalır.",
+        "Tablette sosyal gönderi görünümü iyileştirildi: Sosyal akıştaki fotoğraf ve video kartları artık ekran enine göre dengeli ortalanır ve görseller üstten-alttan yarım kesilmeden tam olarak görünür.",
+        "Tablette yorum yazma çubuğu hizalandı: Tablet ekranlarında yorum ekranının altındaki yazma alanı sistem gezinme çubuğunun arkasında kalmadan eksiksiz ve rahatça kullanılabilir."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Comments keyboard avoidance: on both Android and mobile Web, the comment input and send button stay cleanly above the soft keyboard while keeping the header and comment list scrollable.",
-        "Clean layout restoration: dismissing the keyboard or sending a comment smoothly returns the comments sheet to its original layout with zero leftover gap.",
-        "Multi-line comments & quick replies: longer comments expand smoothly across multiple lines, and tapping Reply shows a clear reply banner while focusing the composer immediately."
+        "Fixed phone comment input visibility with keyboard open: the composer bar and send button now stay completely above the soft keyboard instead of being half-covered.",
+        "Improved tablet social feed layout: post cards are cleanly centered with balanced width and full-ratio media so photos and videos are never cropped in half.",
+        "Fixed tablet comment composer bottom alignment: the comment input bar clears system gesture bars cleanly on tablet screens."
     )
 
     /**
