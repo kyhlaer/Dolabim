@@ -7,7 +7,8 @@ import { getGifPresets, isSafeExternalGifUrl, isSafeGifDataUrl } from './gif-lib
 import {
   escHtml,
   safeImgSrc,
-  sanitizeErrorMessage
+  sanitizeErrorMessage,
+  validateUploadedVideoFile
 } from './security.js';
 import {
   blockUser,
@@ -111,7 +112,9 @@ async function prepareDmRecording(blob) {
 }
 
 function openDmPhotoPreview(openModal, src, messageId, lang, trigger) {
-  const extension = ({ png: 'png', webp: 'webp', gif: 'gif' })[/^data:image\/([^;]+)/.exec(src)?.[1]] || 'jpg';
+  const safeSrc = safeImgSrc(src || '');
+  if (!safeSrc) return;
+  const extension = ({ png: 'png', webp: 'webp', gif: 'gif' })[/^data:image\/([^;]+)/.exec(safeSrc)?.[1]] || 'jpg';
   const download = localizedText(lang, 'İndir', 'Download');
   const closeLabel = localizedText(lang, 'Kapat', 'Close');
   openModal({
@@ -120,9 +123,9 @@ function openDmPhotoPreview(openModal, src, messageId, lang, trigger) {
     hideCloseX: true,
     panelClass: 'dm-photo-modal',
     headerRightHtml: `
-      <a class="btn-icon-ghost" href="${escHtml(src)}" download="dolabim-${escHtml(messageId)}.${extension}" aria-label="${download}">${svgIcon('download', 24)}</a>
+      <a class="btn-icon-ghost" href="${escHtml(safeSrc)}" download="dolabim-${escHtml(messageId)}.${extension}" aria-label="${download}">${svgIcon('download', 24)}</a>
       <button type="button" class="btn-icon-ghost" data-dm-photo-close aria-label="${closeLabel}">${svgIcon('close', 24)}</button>`,
-    bodyHtml: `<div class="dm-photo-stage"><img src="${escHtml(src)}" alt="${localizedText(lang, 'Fotoğraf', 'Photo')}" draggable="false"></div>`,
+    bodyHtml: `<div class="dm-photo-stage"><img src="${escHtml(safeSrc)}" alt="${localizedText(lang, 'Fotoğraf', 'Photo')}" draggable="false"></div>`,
     onClose: () => { if (trigger.isConnected) trigger.focus(); },
     onMount: (close, modal) => {
       const closeButton = modal.querySelector('[data-dm-photo-close]');
@@ -1040,6 +1043,7 @@ export function openDmChatModal(ctx) {
             const vf = files[0];
             if (!vf) return;
             if (vf.size > 7500000) { showToast(localizedText(lang, 'Video boyutu max 7.5 MB olabilir', 'Video max size 7.5 MB')); return; }
+            await validateUploadedVideoFile(vf);
             setChatActivityState(conv.convId, 'uploading_photo');
             const res = await sendMessage({ conv, msgType: 'video', videoFile: vf });
             conv = res.conversation;

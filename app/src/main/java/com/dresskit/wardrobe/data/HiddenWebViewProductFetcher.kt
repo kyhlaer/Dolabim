@@ -143,6 +143,8 @@ object HiddenWebViewProductFetcher {
                 val created = withContext(Dispatchers.Main) {
                     WebView(appCtx).apply {
                         settings.javaScriptEnabled = true
+                        settings.javaScriptCanOpenWindowsAutomatically = false
+                        settings.setSupportMultipleWindows(false)
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false

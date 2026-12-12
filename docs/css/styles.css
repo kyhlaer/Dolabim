@@ -3169,6 +3169,7 @@ input[type="range"] {
 .social-media-stage {
   position: relative;
   width: 100%;
+  max-height: 420px;
   border-radius: 14px;
   overflow: hidden;
   background: var(--secondary);
@@ -5866,6 +5867,7 @@ body.sidebar-collapsed .winter-desktop-cta-snow-canvas {
   }
 
   .social-media-stage {
+    max-height: 520px;
     background: var(--photo-surface, var(--secondary));
   }
 
@@ -5891,6 +5893,13 @@ body.sidebar-collapsed .winter-desktop-cta-snow-canvas {
     height: auto;
     min-height: 280px;
     max-height: 500px;
+  }
+
+  .social-video-poster img,
+  .social-video-poster video {
+    height: auto;
+    max-height: 500px;
+    object-fit: contain;
   }
 
   .comments-post-media-img {
@@ -6454,6 +6463,7 @@ body.sidebar-collapsed .winter-desktop-cta-snow-canvas {
 
   /* Social Post Photo Aspect-Ratio Preservation on Desktop (never horizontal-strip cropped) */
   .social-media-stage {
+    max-height: 580px;
     background: var(--photo-surface, var(--secondary));
   }
 
@@ -6492,6 +6502,13 @@ body.sidebar-collapsed .winter-desktop-cta-snow-canvas {
     height: auto;
     min-height: 320px;
     max-height: 560px;
+  }
+
+  .social-video-poster img,
+  .social-video-poster video {
+    height: auto;
+    max-height: 560px;
+    object-fit: contain;
   }
 
   .modal-panel,

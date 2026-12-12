@@ -35,6 +35,91 @@ object ImageStorage {
     private const val CAMERA_TEMP_DIR = "camera_temp"
     private const val MAX_DIMENSION = 1440
     private const val JPEG_QUALITY = 90
+    const val MAX_IMAGE_FILE_BYTES = 25L * 1024L * 1024L
+    const val MAX_SOURCE_DIMENSION = 16_384
+    const val MAX_SOURCE_PIXELS = 100_000_000L
+
+    fun isSafeSourceDimensions(width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return false
+        if (width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION) return false
+        return width.toLong() * height.toLong() <= MAX_SOURCE_PIXELS
+    }
+
+    private fun asciiAt(bytes: ByteArray, offset: Int, len: Int): String {
+        if (offset < 0 || offset + len > bytes.size) return ""
+        return buildString(len) {
+            for (i in 0 until len) append((bytes[offset + i].toInt() and 0xFF).toChar())
+        }
+    }
+
+    fun hasValidRasterImageMagicBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+
+        // Explicitly reject SVG/XML/HTML, ZIP/APK, PDF, PE/EXE, and ELF headers
+        if (b0 == 0x3C) return false
+        if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF && b3 == 0x3C) return false
+        if (b0 == 0x50 && b1 == 0x4B) return false
+        if (b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46) return false
+        if (b0 == 0x4D && b1 == 0x5A) return false
+        if (b0 == 0x7F && b1 == 0x45 && b2 == 0x4C && b3 == 0x46) return false
+
+        // JPEG: FF D8 FF
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (bytes.size >= 8 &&
+            b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 &&
+            (bytes[4].toInt() and 0xFF) == 0x0D && (bytes[5].toInt() and 0xFF) == 0x0A &&
+            (bytes[6].toInt() and 0xFF) == 0x1A && (bytes[7].toInt() and 0xFF) == 0x0A
+        ) return true
+        // WebP: RIFF....WEBP
+        if (bytes.size >= 12 && asciiAt(bytes, 0, 4) == "RIFF" && asciiAt(bytes, 8, 4) == "WEBP") return true
+        // GIF: GIF87a / GIF89a
+        if (bytes.size >= 6) {
+            val g = asciiAt(bytes, 0, 6)
+            if (g == "GIF87a" || g == "GIF89a") return true
+        }
+        // BMP: BM
+        if (b0 == 0x42 && b1 == 0x4D) return true
+        // TIFF / DNG / RAW: II*\0 or MM\0*
+        if ((b0 == 0x49 && b1 == 0x49 && b2 == 0x2A && b3 == 0x00) ||
+            (b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A)
+        ) return true
+        // HEIF / HEIC / AVIF (ISO BMFF ftyp box)
+        if (bytes.size >= 12 && asciiAt(bytes, 4, 4) == "ftyp") {
+            val extraLen = (bytes.size - 16).coerceIn(0, 16)
+            val brands = (asciiAt(bytes, 8, 4) + " " + asciiAt(bytes, 16, extraLen)).lowercase()
+            if (Regex("(?:heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1|avif|avis)").containsMatchIn(brands)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun hasValidImageFileHeader(file: File): Boolean {
+        val len = file.length()
+        if (!file.exists() || len < 4L || len > MAX_IMAGE_FILE_BYTES) return false
+        return runCatching {
+            val head = ByteArray(64)
+            val read = file.inputStream().use { it.read(head) }
+            read >= 4 && hasValidRasterImageMagicBytes(head.copyOf(read))
+        }.getOrDefault(false)
+    }
+
+    fun isSafeRasterImageUri(context: Context, uri: Uri): Boolean {
+        return runCatching {
+            val afdLen = runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull()
+            if (afdLen != null && afdLen > MAX_IMAGE_FILE_BYTES) return@runCatching false
+            val head = ByteArray(64)
+            val read = context.contentResolver.openInputStream(uri)?.use { it.read(head) } ?: -1
+            read >= 4 && hasValidRasterImageMagicBytes(head.copyOf(read))
+        }.getOrDefault(false)
+    }
 
     private fun photosDir(context: Context): File {
         val dir = File(context.filesDir, PHOTOS_DIR)
@@ -177,15 +262,18 @@ object ImageStorage {
     }
 
     fun decodeOrientedBitmapFromFile(tempFile: File): Bitmap? {
-        if (!tempFile.exists() || tempFile.length() == 0L) return null
+        if (!hasValidImageFileHeader(tempFile)) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decodedModern = runCatching {
                 val source = ImageDecoder.createSource(tempFile)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.isMutableRequired = true
                     val srcW = info.size.width
                     val srcH = info.size.height
+                    if (!isSafeSourceDimensions(srcW, srcH)) {
+                        throw SecurityException("Image dimensions exceed safety limit")
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
                     val maxSide = max(srcW, srcH)
                     if (maxSide > MAX_DIMENSION && maxSide > 0) {
                         val ratio = MAX_DIMENSION.toFloat() / maxSide.toFloat()
@@ -214,14 +302,18 @@ object ImageStorage {
     }
 
     fun decodeOrientedBitmapFromUri(context: Context, uri: Uri): Bitmap? {
+        if (!isSafeRasterImageUri(context, uri)) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decodedModern = runCatching {
                 val source = ImageDecoder.createSource(context.contentResolver, uri)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.isMutableRequired = true
                     val srcW = info.size.width
                     val srcH = info.size.height
+                    if (!isSafeSourceDimensions(srcW, srcH)) {
+                        throw SecurityException("Image dimensions exceed safety limit")
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
                     val maxSide = max(srcW, srcH)
                     if (maxSide > MAX_DIMENSION && maxSide > 0) {
                         val ratio = MAX_DIMENSION.toFloat() / maxSide.toFloat()
@@ -239,12 +331,23 @@ object ImageStorage {
             }
         }
 
-        // Single-pass temp copy avoids ContentResolver providers that forbid multiple openInputStream calls
+        // Single-pass bounded temp copy avoids ContentResolver providers that forbid multiple openInputStream calls
         val tempCopy = File(cameraTempDir(context), "pick_${UUID.randomUUID()}.tmp")
         return try {
             val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempCopy).use { out ->
-                    input.copyTo(out)
+                    val buf = ByteArray(16_384)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_IMAGE_FILE_BYTES) {
+                            throw SecurityException("Image exceeds maximum upload size")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    total
                 }
             } ?: 0L
             if (copied > 0L) decodeOrientedBitmapFromFile(tempCopy) else null
@@ -692,7 +795,7 @@ object ImageStorage {
     private fun decodeSampledBitmapFromFile(path: String): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (!isSafeSourceDimensions(bounds.outWidth, bounds.outHeight)) return null
         var sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION)
         repeat(4) {
             try {

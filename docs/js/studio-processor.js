@@ -106,37 +106,26 @@ function isTiffLike(bytes, file) {
   return /tiff|dng|x-canon-cr2|x-nikon-nef|x-sony-arw/.test(mime) || /\.(tiff?|dng|cr2|nef|arw)$/.test(name);
 }
 
-function sniffImageMimeFromBytes(bytes, fileName = '') {
+function sniffImageMimeFromBytes(bytes) {
   if (bytes && bytes.length > 0) {
     if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return 'image/jpeg';
-    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return 'image/png';
+    if (
+      bytes.length >= 8 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+      bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A
+    ) return 'image/png';
     if (bytes.length >= 12 && asciiAt(bytes, 0, 4) === 'RIFF' && asciiAt(bytes, 8, 4) === 'WEBP') return 'image/webp';
-    if (bytes.length >= 6 && asciiAt(bytes, 0, 3) === 'GIF') return 'image/gif';
+    if (bytes.length >= 6 && (asciiAt(bytes, 0, 6) === 'GIF87a' || asciiAt(bytes, 0, 6) === 'GIF89a')) return 'image/gif';
     if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4D) return 'image/bmp';
     if (bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2A && bytes[3] === 0x00) ||
       (bytes[0] === 0x4D && bytes[1] === 0x4D && bytes[2] === 0x00 && bytes[3] === 0x2A))) return 'image/tiff';
-    if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) return 'image/x-icon';
     if (bytes.length >= 12 && asciiAt(bytes, 4, 4) === 'ftyp') {
-      const brand = asciiAt(bytes, 8, 4).toLowerCase();
-      return brand.startsWith('avif') || brand.startsWith('avis') ? 'image/avif' : 'image/heic';
-    }
-    try {
-      const head = new TextDecoder().decode(bytes.subarray(0, Math.min(512, bytes.length))).trim().toLowerCase();
-      if (head.includes('<svg') || (head.startsWith('<?xml') && head.includes('svg'))) return 'image/svg+xml';
-    } catch {
-      // ignore
+      const brands = (asciiAt(bytes, 8, 4) + ' ' + asciiAt(bytes, 16, Math.min(16, Math.max(0, bytes.length - 16)))).toLowerCase();
+      if (/(?:avif|avis)/.test(brands)) return 'image/avif';
+      if (/(?:heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)/.test(brands)) return 'image/heic';
     }
   }
-  const name = String(fileName || '').toLowerCase();
-  if (name.endsWith('.png')) return 'image/png';
-  if (name.endsWith('.webp')) return 'image/webp';
-  if (name.endsWith('.gif')) return 'image/gif';
-  if (name.endsWith('.bmp')) return 'image/bmp';
-  if (name.endsWith('.svg')) return 'image/svg+xml';
-  if (name.endsWith('.avif')) return 'image/avif';
-  if (name.endsWith('.heic') || name.endsWith('.heif') || name.endsWith('.hif')) return 'image/heic';
-  if (name.endsWith('.tif') || name.endsWith('.tiff') || name.endsWith('.dng')) return 'image/tiff';
-  return 'image/jpeg';
+  return '';
 }
 
 function readFastImageDimensions(bytes) {
@@ -236,37 +225,7 @@ async function tryDecodeViaCreateImageBitmap(blob, bytes, maxDim) {
   return null;
 }
 
-async function decodeSvgWithExplicitDimensions(bytes, maxDim) {
-  if (!bytes || bytes.length === 0) return null;
-  const rawText = new TextDecoder().decode(bytes);
-  if (!/<svg\b/i.test(rawText)) return null;
-  const vbMatch = rawText.match(/viewBox\s*=\s*["']\s*[+-]?[\d.]+\s+[+-]?[\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
-  const vbW = vbMatch ? Math.max(1, parseFloat(vbMatch[1]) || 1024) : 1024;
-  const vbH = vbMatch ? Math.max(1, parseFloat(vbMatch[2]) || 1024) : 1024;
-  const scale = Math.min(maxDim, 1024) / Math.max(vbW, vbH);
-  const targetW = Math.max(1, Math.round(vbW * (scale > 0 ? scale : 1)));
-  const targetH = Math.max(1, Math.round(vbH * (scale > 0 ? scale : 1)));
-  const patched = rawText.replace(/<svg\b([^>]*)>/i, (_, attrs) => {
-    const cleaned = attrs.replace(/\b(width|height)\s*=\s*["'][^"']*["']/gi, '');
-    return `<svg${cleaned} width="${targetW}" height="${targetH}">`;
-  });
-  const svgBlob = new Blob([patched], { type: 'image/svg+xml' });
-  const url = URL.createObjectURL(svgBlob);
-  try {
-    const img = await loadHtmlImage(url);
-    await img.decode?.().catch(() => {});
-    const iw = img.naturalWidth || img.width || targetW;
-    const ih = img.naturalHeight || img.height || targetH;
-    if (iw > 0 && ih > 0) {
-      return drawSourceToBoundedCanvas(img, iw, ih, maxDim, false);
-    }
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-  return null;
-}
-
-async function tryDecodeViaHtmlImage(blob, bytes, maxDim) {
+async function tryDecodeViaHtmlImage(blob, maxDim) {
   if (!blob) return null;
   const url = URL.createObjectURL(blob);
   try {
@@ -281,7 +240,7 @@ async function tryDecodeViaHtmlImage(blob, bytes, maxDim) {
   } finally {
     URL.revokeObjectURL(url);
   }
-  return decodeSvgWithExplicitDimensions(bytes, maxDim);
+  return null;
 }
 
 let libheifModulePromise = null;
@@ -474,7 +433,7 @@ async function decodeEmbeddedJpegRescue(bytes, maxDim) {
     const viaBmp = await tryDecodeViaCreateImageBitmap(jpegBlob, slice, maxDim);
     if (viaBmp) return viaBmp;
     try {
-      const viaImg = await tryDecodeViaHtmlImage(jpegBlob, slice, maxDim);
+      const viaImg = await tryDecodeViaHtmlImage(jpegBlob, maxDim);
       if (viaImg) return viaImg;
     } catch {
       // continue trying next candidate
@@ -487,35 +446,25 @@ export async function decodeImageFileToCanvasImage(file, maxDim = 2048) {
   await validateUploadedImageFile(file);
 
   const bytes = await readFileBytes(file);
-  const rawBlob = bytes.length > 0 ? new Blob([bytes], { type: file.type || '' }) : file;
+  const sniffedMime = sniffImageMimeFromBytes(bytes);
+  if (!sniffedMime) {
+    throw new Error('INVALID_IMAGE_FILE');
+  }
+  const typedBlob = new Blob([bytes], { type: sniffedMime });
 
   // Stage 1: Native ImageBitmap decoder (supports EXIF orientation & OOM-safe header resize)
-  const fromBitmap = await tryDecodeViaCreateImageBitmap(rawBlob, bytes, maxDim);
+  const fromBitmap = await tryDecodeViaCreateImageBitmap(typedBlob, bytes, maxDim);
   if (fromBitmap) return fromBitmap;
 
-  // Stage 2: ObjectURL via HTMLImageElement (handles SVG, WebP, legacy codecs)
+  // Stage 2: ObjectURL via HTMLImageElement (strictly with magic-byte-verified raster MIME)
   try {
-    const fromUrl = await tryDecodeViaHtmlImage(rawBlob, bytes, maxDim);
+    const fromUrl = await tryDecodeViaHtmlImage(typedBlob, maxDim);
     if (fromUrl) return fromUrl;
-  } catch {
-    // continue to sniffed-MIME fallback
-  }
-
-  // Stage 3: Retry with sniffed image MIME when picker leaves type empty / octet-stream
-  const guessedMime = sniffImageMimeFromBytes(bytes, file.name);
-  const typedBlob = bytes.length > 0
-    ? new Blob([bytes], { type: guessedMime })
-    : new Blob([file], { type: guessedMime });
-  try {
-    const fromTypedBmp = await tryDecodeViaCreateImageBitmap(typedBlob, bytes, maxDim);
-    if (fromTypedBmp) return fromTypedBmp;
-    const fromTypedUrl = await tryDecodeViaHtmlImage(typedBlob, bytes, maxDim);
-    if (fromTypedUrl) return fromTypedUrl;
   } catch {
     // continue to DataURL fallback
   }
 
-  // Stage 3b: Data URL fallback for WebViews blocking blob URLs (use typedBlob so empty MIME still decodes)
+  // Stage 3: Data URL fallback for WebViews blocking blob URLs
   try {
     const dataUrl = await readFileAsDataUrl(typedBlob);
     const img = await loadHtmlImage(dataUrl);
@@ -527,8 +476,8 @@ export async function decodeImageFileToCanvasImage(file, maxDim = 2048) {
   }
 
   // Stage 4: Lazy-loaded libheif WASM decoder for HEIC / HEIF (bundled libheif lacks AV1 codec for AVIF)
-  const looksHeif = isHeifLike(bytes, file);
-  const looksAvif = isAvifLike(bytes, file);
+  const looksHeif = sniffedMime === 'image/heic' || isHeifLike(bytes, null);
+  const looksAvif = sniffedMime === 'image/avif' || isAvifLike(bytes, null);
   if (looksHeif) {
     try {
       const heifCanvas = await decodeHeifViaWasm(bytes, maxDim);
@@ -539,7 +488,7 @@ export async function decodeImageFileToCanvasImage(file, maxDim = 2048) {
   }
 
   // Stage 5: Lazy-loaded UTIF decoder for TIFF / DNG / RAW containers
-  const looksTiff = isTiffLike(bytes, file);
+  const looksTiff = sniffedMime === 'image/tiff' || isTiffLike(bytes, null);
   if (looksTiff) {
     try {
       const tiffCanvas = await decodeTiffViaUtif(bytes, maxDim);
@@ -549,29 +498,13 @@ export async function decodeImageFileToCanvasImage(file, maxDim = 2048) {
     }
   }
 
-  // Stage 6: Embedded JPEG preview rescue (DNG/RAW/Motion Photos/container wrappers)
-  try {
-    const rescued = await decodeEmbeddedJpegRescue(bytes, maxDim);
-    if (rescued) return rescued;
-  } catch {
-    // fall through
-  }
-
-  // Stage 7: Unconditional HEIF / TIFF final attempt if file header/extension was misleading
-  if (!looksHeif && !looksAvif) {
+  // Stage 6: Embedded JPEG preview rescue strictly for verified TIFF/DNG/HEIF containers
+  if (looksTiff || looksHeif) {
     try {
-      const heifFallback = await decodeHeifViaWasm(bytes, maxDim);
-      if (heifFallback) return heifFallback;
+      const rescued = await decodeEmbeddedJpegRescue(bytes, maxDim);
+      if (rescued) return rescued;
     } catch {
-      // ignore
-    }
-  }
-  if (!looksTiff) {
-    try {
-      const tiffFallback = await decodeTiffViaUtif(bytes, maxDim);
-      if (tiffFallback) return tiffFallback;
-    } catch {
-      // ignore
+      // fall through
     }
   }
 

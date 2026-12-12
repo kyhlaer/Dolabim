@@ -15,7 +15,8 @@ import {
   clampText,
   isSafeImageDataUrl,
   isSafePublicHttpsUrl,
-  safeImgSrc
+  safeImgSrc,
+  safeJsonParse
 } from './security.js';
 import {
   DEFAULT_OTP_COOLDOWN_SEC,
@@ -223,7 +224,7 @@ export function loadLocalProfile() {
   try {
     const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
     if (!raw) return base;
-    const p = JSON.parse(raw);
+    const p = safeJsonParse(raw);
     if (!p || typeof p !== 'object') return base;
     return {
       username: typeof p.username === 'string' ? p.username.slice(0, 24) : '',
@@ -704,10 +705,27 @@ function parseProfileContentDoc(doc) {
   if (!f) return null;
   const visF = f.statsVisibility?.mapValue?.fields || {};
   const sumF = f.wardrobeSummary?.mapValue?.fields || {};
+  const NUMERIC_SUMMARY_KEYS = new Set([
+    'totalItems',
+    'totalPhotos',
+    'outfitCount',
+    'favoriteCount',
+    'wishlistCount',
+    'estimatedWardrobeValue',
+    'estimatedWishlistValue'
+  ]);
   const wardrobeSummary = {};
   for (const [k, obj] of Object.entries(sumF)) {
-    if ('integerValue' in obj) wardrobeSummary[k] = Number.parseInt(obj.integerValue, 10) || 0;
-    else if ('stringValue' in obj) wardrobeSummary[k] = obj.stringValue;
+    if (NUMERIC_SUMMARY_KEYS.has(k)) {
+      if ('integerValue' in obj) {
+        const parsedInt = Number.parseInt(obj.integerValue, 10);
+        wardrobeSummary[k] = Number.isFinite(parsedInt) ? Math.max(0, parsedInt) : 0;
+      }
+    } else if ('integerValue' in obj) {
+      wardrobeSummary[k] = Number.parseInt(obj.integerValue, 10) || 0;
+    } else if ('stringValue' in obj) {
+      wardrobeSummary[k] = String(obj.stringValue || '').slice(0, 400);
+    }
   }
   return {
     ownerUid: fsStr(f, 'ownerUid'),
@@ -945,7 +963,7 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
       seasons: (it.seasons || ['ALL']).map((s) => String(s).slice(0, 32)).filter(Boolean).slice(0, 5),
       colors: (it.colors || []).map((c) => String(c).slice(0, 32)).filter(Boolean).slice(0, 8),
       priceText: String(it.priceText || '').slice(0, 40),
-      productUrl: String(it.productUrl || '').slice(0, 1000),
+      productUrl: isSafePublicHttpsUrl(it.productUrl || '', 1000) ? String(it.productUrl).trim() : '',
       notes: String(it.notes || '').slice(0, 320),
       photoBase64: photoBase64.slice(0, 235000),
       sortOrder: order++,
@@ -1078,7 +1096,7 @@ export async function shareGarment(item, profile, photoMap, lang = 'TR') {
       colors: strArrVal((item.colors || []).map((c) => String(c).slice(0, 32)).filter(Boolean).slice(0, 8)),
       notes: strVal(String(item.notes || '').slice(0, 600)),
       priceText: strVal(String(item.priceText || '').slice(0, 40)),
-      productUrl: strVal(String(item.productUrl || '').slice(0, 1000)),
+      productUrl: strVal(isSafePublicHttpsUrl(item.productUrl || '', 1000) ? String(item.productUrl).trim() : ''),
       isWishlist: boolVal(Boolean(item.isWishlist)),
       excludeFromOutfits: boolVal(Boolean(item.excludeFromOutfits)),
       photos: strArrVal(photos),
@@ -1112,9 +1130,11 @@ export async function shareGarment(item, profile, photoMap, lang = 'TR') {
 }
 
 export async function updateSharedItemOwner(shared, profile) {
+  if (!SHARE_ID_REGEX.test(shared?.shareId || '')) throw new Error('Geçersiz paylaşım');
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Sunucuya bağlanılamadı');
   const { uid, idToken } = auth;
+  if (shared.ownerUid && shared.ownerUid !== uid) throw new Error('Yetkisiz işlem');
   const cleanUser = normalizeUsername(profile?.username || '');
   const cleanDisplay = (profile?.displayName || '').trim().slice(0, 50) || cleanUser;
   const cleanAvatar = isSafeImageDataUrl(profile?.avatarThumbBase64 || '', 39000) ? profile.avatarThumbBase64 : '';
@@ -1525,8 +1545,14 @@ export async function followUser(targetProfile) {
 }
 
 export async function unfollowOrCancel(followerUid, targetUid) {
+  if (!UID_REGEX.test(String(followerUid || '')) || !UID_REGEX.test(String(targetUid || ''))) {
+    throw new Error('Geçersiz kullanıcı');
+  }
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
+  if (auth.uid !== followerUid && auth.uid !== targetUid) {
+    throw new Error('Yetkisiz işlem');
+  }
   const followId = `${followerUid}_${targetUid}`;
   const res = await execFs('DELETE', `${FS_BASE}/follows/${encodeURIComponent(followId)}`, auth.idToken);
   if (!res.ok && res.status !== 404) throw new Error(formatFsError(res.status, res.data, 'İşlem başarısız'));
@@ -1791,7 +1817,7 @@ export async function shareOutfit({
       seasons: (item.seasons || ['ALL']).map((s) => String(s).slice(0, 32)).filter(Boolean).slice(0, 5),
       colors: (item.colors || []).map((c) => String(c).slice(0, 32)).filter(Boolean).slice(0, 8),
       priceText: String(item.priceText || '').slice(0, 40),
-      productUrl: String(item.productUrl || '').slice(0, 400),
+      productUrl: isSafePublicHttpsUrl(item.productUrl || '', 400) ? String(item.productUrl).trim() : '',
       notes: String(item.notes || '').slice(0, 160),
       photoIndex: photoStr ? photoCount - 1 : -1,
       photoBase64: photoStr
@@ -1835,9 +1861,11 @@ export async function shareOutfit({
 }
 
 export async function updateSharedOutfitOwner(shared, profile) {
+  if (!SHARE_ID_REGEX.test(shared?.shareId || '')) throw new Error('Geçersiz paylaşım');
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Sunucuya bağlanılamadı');
   const { uid, idToken } = auth;
+  if (shared.ownerUid && shared.ownerUid !== uid) throw new Error('Yetkisiz işlem');
   const cleanUser = normalizeUsername(profile?.username || '');
   const cleanDisplay = (profile?.displayName || '').trim().slice(0, 50) || cleanUser;
   const cleanAvatar = isSafeImageDataUrl(profile?.avatarThumbBase64 || '', 39000) ? profile.avatarThumbBase64 : '';
@@ -1870,13 +1898,15 @@ export async function fetchSharedOutfit(shareId) {
   const piecePhotos = fsStrArr(f, 'piecePhotos');
   let metaArr = null;
   try {
-    metaArr = JSON.parse(fsStr(f, 'pieceMetaJson') || '[]');
+    metaArr = safeJsonParse(fsStr(f, 'pieceMetaJson') || '[]');
   } catch {
     metaArr = null;
   }
   const pieces = Array.isArray(metaArr) && metaArr.length > 0
     ? metaArr.map((obj, idx) => {
       const pIdx = Number.isInteger(obj?.photoIndex) ? obj.photoIndex : -1;
+      const rawUrl = String(obj?.productUrl || '');
+      const rawPhoto = (pIdx >= 0 && piecePhotos[pIdx]) ? piecePhotos[pIdx] : '';
       return {
         name: String(obj?.name || pieceNames[idx] || 'Parça'),
         category: String(obj?.category || pieceCats[idx] || 'TOP'),
@@ -1885,10 +1915,10 @@ export async function fetchSharedOutfit(shareId) {
         seasons: Array.isArray(obj?.seasons) ? obj.seasons : ['ALL'],
         colors: Array.isArray(obj?.colors) ? obj.colors : [],
         priceText: String(obj?.priceText || ''),
-        productUrl: String(obj?.productUrl || ''),
+        productUrl: isSafePublicHttpsUrl(rawUrl, 400) ? rawUrl.trim() : '',
         notes: String(obj?.notes || ''),
         photoIndex: pIdx,
-        photoBase64: (pIdx >= 0 && piecePhotos[pIdx]) ? piecePhotos[pIdx] : ''
+        photoBase64: safeImgSrc(rawPhoto)
       };
     })
     : pieceNames.map((pName, idx) => ({

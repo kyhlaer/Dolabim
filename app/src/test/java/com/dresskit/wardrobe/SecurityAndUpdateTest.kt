@@ -5,6 +5,7 @@ import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AnimatedGifGenerator
 import com.dresskit.wardrobe.data.ApkDeltaPatcher
 import com.dresskit.wardrobe.data.AppUpdateManager
+import com.dresskit.wardrobe.data.BackupManager
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.OutfitRecommendationEngine
 import com.dresskit.wardrobe.data.PriceTrackerService
@@ -863,5 +864,50 @@ class SecurityAndUpdateTest {
 
         val withoutPalette = SocialProfileService.computeFilteredWardrobeSummary(sampleItems, emptyList<Outfit>(), hiddenVis)
         assertFalse(withoutPalette.containsKey("colorPalette"))
+    }
+
+    @Test
+    fun `image upload magic bytes, dimension bounds, backup restore extensions, and gif url guards reject unsafe payloads`() {
+        // Valid raster headers
+        assertTrue(ImageStorage.hasValidRasterImageMagicBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
+        assertTrue(ImageStorage.hasValidRasterImageMagicBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)))
+        assertTrue(ImageStorage.hasValidRasterImageMagicBytes("RIFF1234WEBP".toByteArray()))
+        assertTrue(ImageStorage.hasValidRasterImageMagicBytes("GIF89a\u0001\u0000".toByteArray()))
+        assertTrue(ImageStorage.hasValidRasterImageMagicBytes("BM\u0000\u0000".toByteArray()))
+        assertTrue(ImageStorage.hasValidRasterImageMagicBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'h'.code.toByte(), 'e'.code.toByte(), 'i'.code.toByte(), 'c'.code.toByte())))
+
+        // Rejected SVG, HTML, XML, ZIP, PDF, EXE, arbitrary text
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("<svg xmlns='http://www.w3.org/2000/svg'></svg>".toByteArray()))
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("<?xml version='1.0'?><svg></svg>".toByteArray()))
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("<!DOCTYPE html><html></html>".toByteArray()))
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("PK\u0003\u0004fakezip".toByteArray()))
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("%PDF-1.7".toByteArray()))
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("MZ\u0090\u0000fakeexe".toByteArray()))
+        assertFalse(ImageStorage.hasValidRasterImageMagicBytes("plain text payload".toByteArray()))
+
+        // Decompression bomb dimension checks
+        assertTrue(ImageStorage.isSafeSourceDimensions(4000, 3000))
+        assertFalse(ImageStorage.isSafeSourceDimensions(0, 100))
+        assertFalse(ImageStorage.isSafeSourceDimensions(20_000, 1000))
+        assertFalse(ImageStorage.isSafeSourceDimensions(12_000, 12_000))
+
+        // Backup restore file path & extension allowlist
+        val tmpDir = Files.createTempDirectory("backup_sec_test_").toFile()
+        try {
+            assertTrue(BackupManager.resolveSafeRestorePhotoFile(tmpDir, "orig_abc-123.jpg") != null)
+            assertTrue(BackupManager.resolveSafeRestorePhotoFile(tmpDir, "bgrm_edit_1.png") != null)
+            assertTrue(BackupManager.resolveSafeRestorePhotoFile(tmpDir, "img_1.webp") != null)
+            assertNull(BackupManager.resolveSafeRestorePhotoFile(tmpDir, "evil.svg"))
+            assertNull(BackupManager.resolveSafeRestorePhotoFile(tmpDir, "payload.html"))
+            assertNull(BackupManager.resolveSafeRestorePhotoFile(tmpDir, "../escape.jpg"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // Strict GIF URL & base64 validation
+        assertFalse(AnimatedGifGenerator.isSafeExternalGifUrl("https://user:pass@media.tenor.com/a.gif"))
+        assertFalse(AnimatedGifGenerator.isSafeExternalGifUrl("https://media.tenor.com:8443/a.gif"))
+        assertFalse(AnimatedGifGenerator.isSafeGifDataUrl("data:image/gif;base64,R0lGOD<script>"))
+        assertFalse(AnimatedGifGenerator.isSafeGifDataUrl("data:image/svg+xml;base64,PHN2Zz4="))
     }
 }

@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="
     default-src 'self';
     script-src 'self' https://www.gstatic.com https://apis.google.com;
+    script-src-attr 'none';
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
     font-src 'self' https://fonts.gstatic.com;
     img-src 'self' data: blob: https://images.unsplash.com https://images.pexels.com https://media.tenor.com https://c.tenor.com https://media.giphy.com https://media0.giphy.com https://media1.giphy.com https://media2.giphy.com https://media3.giphy.com https://media4.giphy.com https://i.giphy.com;
@@ -167,15 +168,15 @@
   </div>
 
   <!-- Hidden file pickers for Camera & Gallery (shared safely across tabs) -->
-  <input id="galleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.svg,.dng,.cr2,.nef,.arw" multiple class="sr-only" />
+  <input id="galleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.dng,.cr2,.nef,.arw" multiple class="sr-only" />
   <input id="cameraInput" type="file" accept="image/*" capture="environment" class="sr-only" />
-  <input id="faceGalleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.svg,.dng,.cr2,.nef,.arw" class="sr-only" />
+  <input id="faceGalleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.dng,.cr2,.nef,.arw" class="sr-only" />
   <input id="faceCameraInput" type="file" accept="image/*" capture="user" class="sr-only" />
-  <input id="bodyGalleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.svg,.dng,.cr2,.nef,.arw" class="sr-only" />
+  <input id="bodyGalleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.dng,.cr2,.nef,.arw" class="sr-only" />
   <input id="bodyCameraInput" type="file" accept="image/*" capture="user" class="sr-only" />
-  <input id="avatarGalleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.svg" class="sr-only" />
+  <input id="avatarGalleryInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff" class="sr-only" />
   <input id="avatarCameraInput" type="file" accept="image/*" capture="user" class="sr-only" />
-  <input id="customShowcaseInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.svg" class="sr-only" />
+  <input id="customShowcaseInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff" class="sr-only" />
   <input id="socialPostCamInput" type="file" accept="image/*" capture="environment" class="sr-only" />
   <input id="socialPostGalInput" type="file" accept="image/*,.heic,.heif,.hif,.avif,.webp,.png,.jpg,.jpeg" multiple class="sr-only" />
   <input id="socialPostVidCamInput" type="file" accept="video/*" capture="environment" class="sr-only" />

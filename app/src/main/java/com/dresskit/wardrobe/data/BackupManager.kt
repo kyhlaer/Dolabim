@@ -230,13 +230,15 @@ object BackupManager {
         val photosDir = ImageStorage.getPhotosDir(appCtx)
         var photoCount = 0
         val keys = photosObj.keys()
+        val safePhotoDataPrefix = Regex("^data:image/(?:jpeg|jpg|png|webp);base64,", RegexOption.IGNORE_CASE)
         while (keys.hasNext()) {
             val key = keys.next()
             val dataUrl = photosObj.optString(key, "")
+            if (!safePhotoDataPrefix.containsMatchIn(dataUrl)) continue
             val b64 = dataUrl.substringAfter("base64,", "")
             if (b64.isBlank()) continue
             val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: continue
-            if (bytes.isEmpty() || bytes.size > 15_000_000) continue
+            if (bytes.isEmpty() || bytes.size > 15_000_000 || !ImageStorage.hasValidRasterImageMagicBytes(bytes)) continue
             when (key) {
                 "user_face_photo" -> {
                     ImageStorage.getUserFacePhotoFile(appCtx).writeBytes(bytes)
@@ -331,7 +333,7 @@ object BackupManager {
         if (clean.isEmpty() || clean.startsWith(".") || clean.contains("..") || clean.contains('/') || clean.contains('\\')) {
             return null
         }
-        if (!clean.matches(Regex("^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9]{1,8})?$"))) return null
+        if (!clean.matches(Regex("^[A-Za-z0-9_-]+(?:\\.(?:jpe?g|png|webp))?$", RegexOption.IGNORE_CASE))) return null
         val dest = File(photosDir, clean)
         val dirCanonical = runCatching { photosDir.canonicalPath }.getOrNull() ?: return null
         val destCanonical = runCatching { dest.canonicalPath }.getOrNull() ?: return null

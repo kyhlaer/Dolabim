@@ -1226,8 +1226,8 @@ export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR',
         <p class="muted-note" style="margin:0; font-size:12px; line-height:1.45; color:var(--ink);">
           ${localizedText(
             lang,
-            `@${profile.username} profilini, gönderilerini, takipçilerini ve mesajlarını kaybetmeden şifreyle koru; PC, Web ve Android'den aynı hesabına giriş yap.`,
-            `Protect @${profile.username} without losing posts, followers, or DMs and sign in across PC, Web, and Android.`
+            `@${esc(profile.username)} profilini, gönderilerini, takipçilerini ve mesajlarını kaybetmeden şifreyle koru; PC, Web ve Android'den aynı hesabına giriş yap.`,
+            `Protect @${esc(profile.username)} without losing posts, followers, or DMs and sign in across PC, Web, and Android.`
           )}
         </p>
         <button type="button" class="btn-primary btn-sm" id="${esc(idPrefix)}AddCredsBtn" style="width:100%; white-space:nowrap;">
@@ -1763,12 +1763,16 @@ export function openSharedItemViewerModal({
 
 function renderWardrobeSummaryPublicCard(summary, lang, isSelf = false) {
   if (!summary || Object.keys(summary).length === 0) return '';
+  const safeCount = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+  };
   const chips = [];
-  if (summary.totalItems != null) chips.push(`<strong>${summary.totalItems}</strong><span>${localizedText(lang, 'Kıyafet', 'Items')}</span>`);
-  if (summary.totalPhotos != null) chips.push(`<strong>${summary.totalPhotos}</strong><span>${localizedText(lang, 'Fotoğraf', 'Photos')}</span>`);
-  if (summary.outfitCount != null) chips.push(`<strong>${summary.outfitCount}</strong><span>${localizedText(lang, 'Kombin', 'Outfits')}</span>`);
-  if (summary.favoriteCount != null) chips.push(`<strong>${summary.favoriteCount}</strong><span>${localizedText(lang, 'Favori', 'Favorites')}</span>`);
-  if (summary.wishlistCount != null) chips.push(`<strong>${summary.wishlistCount}</strong><span>${localizedText(lang, 'İstek', 'Wishlist')}</span>`);
+  if (summary.totalItems != null) chips.push(`<strong>${esc(safeCount(summary.totalItems))}</strong><span>${localizedText(lang, 'Kıyafet', 'Items')}</span>`);
+  if (summary.totalPhotos != null) chips.push(`<strong>${esc(safeCount(summary.totalPhotos))}</strong><span>${localizedText(lang, 'Fotoğraf', 'Photos')}</span>`);
+  if (summary.outfitCount != null) chips.push(`<strong>${esc(safeCount(summary.outfitCount))}</strong><span>${localizedText(lang, 'Kombin', 'Outfits')}</span>`);
+  if (summary.favoriteCount != null) chips.push(`<strong>${esc(safeCount(summary.favoriteCount))}</strong><span>${localizedText(lang, 'Favori', 'Favorites')}</span>`);
+  if (summary.wishlistCount != null) chips.push(`<strong>${esc(safeCount(summary.wishlistCount))}</strong><span>${localizedText(lang, 'İstek', 'Wishlist')}</span>`);
 
   const paletteParts = String(summary.colorPalette || '').split(',').filter(Boolean).map((p) => {
     const [k, v] = p.split(':');
@@ -1813,8 +1817,8 @@ function renderWardrobeSummaryPublicCard(summary, lang, isSelf = false) {
       ${(summary.estimatedWardrobeValue != null || summary.estimatedWishlistValue != null) ? `
         <div class="accent-note" style="font-size:12px;">
           ${localizedText(lang, 'Tahmini Değer:', 'Estimated Value:')}
-          ${summary.estimatedWardrobeValue || 0} ₺ (${localizedText(lang, 'Dolap', 'Closet')}) ·
-          ${summary.estimatedWishlistValue || 0} ₺ (${localizedText(lang, 'İstek', 'Wishlist')})
+          ${esc(safeCount(summary.estimatedWardrobeValue))} ₺ (${localizedText(lang, 'Dolap', 'Closet')}) ·
+          ${esc(safeCount(summary.estimatedWishlistValue))} ₺ (${localizedText(lang, 'İstek', 'Wishlist')})
         </div>
       ` : ''}
     </div>

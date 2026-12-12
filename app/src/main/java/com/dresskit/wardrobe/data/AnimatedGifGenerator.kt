@@ -76,19 +76,27 @@ object AnimatedGifGenerator {
         }
     }
 
+    private val STRICT_GIF_B64_REGEX = Regex("^R0lGOD[A-Za-z0-9+/=]+$")
+
     fun isSafeExternalGifUrl(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed.length > 600) return false
+        for (ch in trimmed) {
+            if (ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F) return false
+        }
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        if (!uri.userInfo.isNullOrEmpty()) return false
+        val port = uri.port
+        if (port != -1 && port != 443) return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
         return host in ALLOWED_GIF_HOSTS
     }
 
     fun isSafeGifDataUrl(raw: String, maxLen: Int = 260_000): Boolean {
         if (!raw.startsWith("data:image/gif;base64,") || raw.length > maxLen) return false
         val body = raw.substringAfter("base64,", "")
-        return body.startsWith("R0lGOD") && body.length <= maxLen
+        return body.length <= maxLen && STRICT_GIF_B64_REGEX.matches(body)
     }
 
     private fun encodeSpecGif(spec: GifSpec): String {

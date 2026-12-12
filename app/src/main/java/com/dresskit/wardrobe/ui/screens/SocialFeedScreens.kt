@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -151,6 +150,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -158,6 +158,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1508,9 +1509,13 @@ fun SocialPostCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = mediaSpec.minHeightDp.dp, max = mediaSpec.maxHeightDp.dp)
-                        .aspectRatio(mediaSpec.aspectRatio, matchHeightConstraintsFirst = false)
+                        .boundedSocialMediaHeight(
+                            aspectRatio = mediaSpec.aspectRatio,
+                            minHeight = mediaSpec.minHeightDp.dp,
+                            maxHeight = mediaSpec.maxHeightDp.dp
+                        )
                         .clip(RoundedCornerShape(14.dp))
+                        .clipToBounds()
                         .background(DressKitStyle.secondarySurface()),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1522,6 +1527,7 @@ fun SocialPostCard(
                                 contentScale = if (mediaSpec.useFitScale) ContentScale.Fit else ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .clipToBounds()
                                     .clickable { onInspectPhoto(0) }
                             )
                         }
@@ -1531,6 +1537,7 @@ fun SocialPostCard(
                             state = photoPager,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .clipToBounds()
                                 .consumeRemainingHorizontalScroll()
                         ) { page ->
                             val url = post.photos[page]
@@ -1545,6 +1552,7 @@ fun SocialPostCard(
                                     contentScale = if (pageSpec.useFitScale) ContentScale.Fit else ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .clipToBounds()
                                         .clickable { onInspectPhoto(page) }
                                 )
                             }
@@ -1572,6 +1580,7 @@ fun SocialPostCard(
                         .fillMaxWidth()
                         .height(if (isTabletMedia) 380.dp else 280.dp)
                         .clip(RoundedCornerShape(14.dp))
+                        .clipToBounds()
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1613,7 +1622,9 @@ fun SocialPostCard(
                                 bitmap = posterBmp,
                                 contentDescription = null,
                                 contentScale = if (isTabletMedia) ContentScale.Fit else ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clipToBounds()
                             )
                         }
                         Box(
@@ -2355,6 +2366,45 @@ internal data class SocialPostMediaLayoutSpec(
     val useFitScale: Boolean
 )
 
+internal fun resolveBoundedSocialMediaHeightPx(
+    widthPx: Int,
+    aspectRatio: Float,
+    minHeightPx: Int,
+    maxHeightPx: Int
+): Int {
+    val safeMin = minHeightPx.coerceAtLeast(0)
+    val safeMax = maxHeightPx.coerceAtLeast(safeMin)
+    if (widthPx <= 0 || !aspectRatio.isFinite() || aspectRatio <= 0f) {
+        return safeMin
+    }
+    val idealHeightPx = (widthPx.toFloat() / aspectRatio).roundToInt()
+    return idealHeightPx.coerceIn(safeMin, safeMax)
+}
+
+private fun Modifier.boundedSocialMediaHeight(
+    aspectRatio: Float,
+    minHeight: Dp,
+    maxHeight: Dp
+): Modifier = this.layout { measurable, constraints ->
+    val targetWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+    val minPx = minHeight.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+    val maxPx = maxHeight.roundToPx().coerceIn(minPx, constraints.maxHeight)
+    val targetHeight = resolveBoundedSocialMediaHeightPx(
+        widthPx = targetWidth,
+        aspectRatio = aspectRatio,
+        minHeightPx = minPx,
+        maxHeightPx = maxPx
+    )
+    val childConstraints = Constraints.fixed(
+        width = targetWidth.coerceAtLeast(0),
+        height = targetHeight.coerceAtLeast(0)
+    )
+    val placeable = measurable.measure(childConstraints)
+    layout(placeable.width, placeable.height) {
+        placeable.placeRelative(0, 0)
+    }
+}
+
 internal fun resolveSocialPostMediaLayout(
     bitmapWidth: Int,
     bitmapHeight: Int,
@@ -2963,6 +3013,7 @@ fun PostCommentsDialog(
                                             .fillMaxWidth()
                                             .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
+                                            .clipToBounds()
                                             .background(DressKitStyle.secondarySurface())
                                     ) {
                                         if (post.photos.size == 1) {
@@ -2977,6 +3028,7 @@ fun PostCommentsDialog(
                                                     contentScale = if (isTabletComments) ContentScale.Fit else ContentScale.Crop,
                                                     modifier = Modifier
                                                         .fillMaxSize()
+                                                        .clipToBounds()
                                                         .clickable { inspectLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = 0) }
                                                 )
                                             }
@@ -2984,7 +3036,9 @@ fun PostCommentsDialog(
                                             val previewPager = rememberPagerState(pageCount = { post.photos.size })
                                             BalancedHorizontalPager(
                                                 state = previewPager,
-                                                modifier = Modifier.fillMaxSize()
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clipToBounds()
                                             ) { page ->
                                                 val url = post.photos[page]
                                                 val bmp = remember(url) {
@@ -2997,6 +3051,7 @@ fun PostCommentsDialog(
                                                         contentScale = if (isTabletComments) ContentScale.Fit else ContentScale.Crop,
                                                         modifier = Modifier
                                                             .fillMaxSize()
+                                                            .clipToBounds()
                                                             .clickable { inspectLightbox = PhotoLightboxRequest(photos = post.photos, initialIndex = page) }
                                                     )
                                                 }
@@ -3027,6 +3082,7 @@ fun PostCommentsDialog(
                                             .fillMaxWidth()
                                             .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
+                                            .clipToBounds()
                                             .background(Color.Black)
                                             .clickable { inspectLightbox = PhotoLightboxRequest(photos = listOf(post.posterBase64), initialIndex = 0) },
                                         contentAlignment = Alignment.Center
@@ -3036,7 +3092,9 @@ fun PostCommentsDialog(
                                                 bitmap = posterBmp,
                                                 contentDescription = null,
                                                 contentScale = if (isTabletComments) ContentScale.Fit else ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clipToBounds()
                                             )
                                         }
                                         Surface(
@@ -3645,7 +3703,12 @@ fun SinglePostDeepLinkDialog(
                         Text("Bu gönderi bulunamadı veya gizli bir hesaba ait.", color = DressKitStyle.secondaryInk())
                     }
                 } else {
-                    SocialPostCard(
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        SocialPostCard(
                         post = loadedPost,
                         isMine = loadedPost.ownerUid == AnalyticsService.getCurrentUid(context),
                         likeCount = likeCnt,
@@ -3741,7 +3804,8 @@ fun SinglePostDeepLinkDialog(
                                 ).show()
                             }
                         }
-                    )
+                        )
+                    }
                 }
             }
         }

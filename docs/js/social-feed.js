@@ -5,7 +5,13 @@ import { localizedText } from './constants.js';
 import { ensureFirebaseAuth, getStoredUid, trackFeature } from './analytics.js';
 import { isSafeGifDataUrl, isSafeExternalGifUrl } from './gif-library.js';
 import { cleanGarmentTitleForName } from './recommendation-engine.js';
-import { isSafeImageDataUrl } from './security.js';
+import {
+  isSafeId,
+  isSafeImageDataUrl,
+  isSafePublicHttpsUrl,
+  sanitizeVideoMime,
+  validateUploadedVideoFile
+} from './security.js';
 import { compressAvatarThumbFromDataUrl, fetchPublicProfileHeaderCached } from './social.js';
 
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
@@ -479,10 +485,11 @@ export async function createSocialPost({
   if (mediaType === 'video') {
     if (!videoFile || !videoFile.size) throw new Error('Video dosyası bulunamadı');
     if (videoFile.size > MAX_VIDEO_BYTES) throw new Error('Video boyutu en fazla 7.5 MB olabilir');
+    await validateUploadedVideoFile(videoFile);
     const meta = await extractVideoPosterAndDuration(videoFile);
     posterBase64 = meta.posterBase64;
     videoDurationSec = meta.durationSec;
-    videoMime = (videoFile.type || 'video/mp4').slice(0, 40);
+    videoMime = sanitizeVideoMime(videoFile.type, 'video/mp4');
 
     const buf = new Uint8Array(await videoFile.arrayBuffer());
     const chunks = [];
@@ -522,7 +529,7 @@ export async function createSocialPost({
     attachedItemName: itemName,
     attachedCategory: attachedItem ? String(attachedItem.category || 'TOP').slice(0, 32) : '',
     attachedPriceText: attachedItem ? String(attachedItem.priceText || '').slice(0, 40) : '',
-    attachedProductUrl: attachedItem ? String(attachedItem.productUrl || '').slice(0, 1000) : '',
+    attachedProductUrl: attachedItem && isSafePublicHttpsUrl(attachedItem.productUrl || '', 1000) ? String(attachedItem.productUrl).trim() : '',
     createdAtMs: nowMs,
     editedAtMs: 0,
     isPrivatePost: isPrivate
@@ -540,15 +547,17 @@ export async function createSocialPost({
 const videoBlobCache = new Map();
 
 export async function loadPostVideoBlobUrl(post) {
+  if (!POST_ID_REGEX.test(post?.postId || '')) throw new Error('Geçersiz gönderi');
   if (videoBlobCache.has(post.postId)) return videoBlobCache.get(post.postId);
-  if (!post.chunkCount) throw new Error('Video parçası yok');
+  const safeChunks = Math.min(MAX_VIDEO_CHUNKS, Math.max(0, Math.trunc(Number(post.chunkCount) || 0)));
+  if (!safeChunks) throw new Error('Video parçası yok');
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { idToken } = auth;
   const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);
 
   const byteParts = [];
-  for (let i = 0; i < post.chunkCount; i += 1) {
+  for (let i = 0; i < safeChunks; i += 1) {
     const res = await execFs('GET', `${FS_BASE}/${colPath}/${encodeURIComponent(post.postId)}/media_chunks/${i}`, idToken);
     if (!res.ok) throw new Error(`Video indirilemedi (${res.status})`);
     const b64 = fsStr(res.data?.fields, 'b64');
@@ -557,7 +566,7 @@ export async function loadPostVideoBlobUrl(post) {
     for (let j = 0; j < bin.length; j += 1) arr[j] = bin.charCodeAt(j);
     byteParts.push(arr);
   }
-  const blob = new Blob(byteParts, { type: post.videoMime || 'video/mp4' });
+  const blob = new Blob(byteParts, { type: sanitizeVideoMime(post.videoMime, 'video/mp4') });
   const blobUrl = URL.createObjectURL(blob);
   if (videoBlobCache.size >= 6) {
     const oldestKey = videoBlobCache.keys().next().value;
@@ -866,6 +875,9 @@ export async function addPostComment({ post, myProfile, text = '', mediaType = '
 }
 
 export async function deletePostComment(post, commentId) {
+  if (!POST_ID_REGEX.test(post?.postId || '') || !isSafeId(commentId, 80)) {
+    throw new Error('Geçersiz yorum');
+  }
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);

@@ -3,7 +3,7 @@ import { APP_VERSION } from './constants.js';
 import { loadAppState, saveAppState, savePhotoDataUrl } from './storage.js';
 import { loadLocalProfile, saveLocalProfile } from './social.js';
 import { loadSavedPostRefs, saveSavedPostRefs } from './social-feed.js';
-import { isSafeImageDataUrl, isSafePhotoKey } from './security.js';
+import { clampText, isSafeImageDataUrl, isSafePhotoKey } from './security.js';
 
 export const BACKUP_FORMAT = 'dolabim_backup_v1';
 const DB_NAME = 'dolabim_web_db';
@@ -165,7 +165,7 @@ export async function parseWebBackupFile(file) {
     appVersion: String(parsed.appVersion || ''),
     exportedAtMs: Number(parsed.exportedAtMs) || 0,
     includeAccount: hasAccount,
-    accountUsername: String(parsed.account?.profile?.username || ''),
+    accountUsername: clampText(String(parsed.account?.profile?.username || ''), 32),
     itemCount: Array.isArray(parsed.wardrobe?.items) ? parsed.wardrobe.items.length : 0,
     outfitCount: Array.isArray(parsed.wardrobe?.outfits) ? parsed.wardrobe.outfits.length : 0,
     photoCount: parsed.photos && typeof parsed.photos === 'object' ? Object.keys(parsed.photos).length : 0

@@ -47,8 +47,12 @@ export function isSafeExternalGifUrl(raw) {
   try {
     const trimmed = String(raw || '').trim();
     if (!trimmed || trimmed.length > 600) return false;
+    if (/[\s\x00-\x1F\x7F]/.test(trimmed)) return false;
     const u = new URL(trimmed);
-    return u.protocol === 'https:' && ALLOWED_GIF_HOSTS.has(u.hostname.toLowerCase());
+    if (u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    if (u.port !== '' && u.port !== '443') return false;
+    return ALLOWED_GIF_HOSTS.has(u.hostname.toLowerCase().replace(/\.$/, ''));
   } catch {
     return false;
   }
@@ -57,7 +61,7 @@ export function isSafeExternalGifUrl(raw) {
 export function isSafeGifDataUrl(raw, maxLen = 260000) {
   if (typeof raw !== 'string' || !raw.startsWith('data:image/gif;base64,') || raw.length > maxLen) return false;
   const b64 = raw.slice('data:image/gif;base64,'.length);
-  return b64.startsWith('R0lGOD') && b64.length <= maxLen;
+  return b64.length <= maxLen && /^R0lGOD[A-Za-z0-9+/=]+$/.test(b64);
 }
 
 function pushShortLe(arr, v) {

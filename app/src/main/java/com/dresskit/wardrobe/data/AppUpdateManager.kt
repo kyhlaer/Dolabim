@@ -110,15 +110,13 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Telefonda klavye üstü yorum kutusu düzeltildi: Sosyal gönderilerde klavye açıldığında alt yazma çubuğu ve gönder butonu artık klavyenin altında yarım kalmaz, tamamen görünür konumda kalır.",
-        "Tablette sosyal gönderi görünümü iyileştirildi: Sosyal akıştaki fotoğraf ve video kartları artık ekran enine göre dengeli ortalanır ve görseller üstten-alttan yarım kesilmeden tam olarak görünür.",
-        "Tablette yorum yazma çubuğu hizalandı: Tablet ekranlarında yorum ekranının altındaki yazma alanı sistem gezinme çubuğunun arkasında kalmadan eksiksiz ve rahatça kullanılabilir."
+        "Sosyal akışta uzun dikey (9:16) fotoğrafların başlık ve açıklama metinlerinin üzerine taşması sorunu giderildi.",
+        "Fotoğraf/video/GIF yükleme doğrulamaları, profil ve yedek veri koruması ile genel uygulama güvenliği güçlendirildi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Fixed phone comment input visibility with keyboard open: the composer bar and send button now stay completely above the soft keyboard instead of being half-covered.",
-        "Improved tablet social feed layout: post cards are cleanly centered with balanced width and full-ratio media so photos and videos are never cropped in half.",
-        "Fixed tablet comment composer bottom alignment: the comment input bar clears system gesture bars cleanly on tablet screens."
+        "Fixed an issue in the social feed where tall vertical (9:16) photos could overlap post titles and captions.",
+        "Strengthened overall app security with enhanced photo/video/GIF upload checks, profile protection, and backup data safeguards."
     )
 
     /**

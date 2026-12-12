@@ -617,8 +617,11 @@ object SocialFeedService {
 
     suspend fun loadPostVideoFile(context: Context, post: SocialPostData): Result<File> =
         withContext(Dispatchers.IO) {
-            if (post.chunkCount <= 0) {
-                return@withContext Result.failure(IllegalArgumentException("Video parçası yok"))
+            if (!POST_ID_REGEX.matches(post.postId)) {
+                return@withContext Result.failure(SecurityException("Geçersiz gönderi kimliği"))
+            }
+            if (post.chunkCount !in 1..MAX_VIDEO_CHUNKS) {
+                return@withContext Result.failure(IllegalArgumentException("Geçersiz video parça sayısı"))
             }
             val cacheDir = File(context.cacheDir, "social_videos").apply { mkdirs() }
             val outFile = File(cacheDir, "${post.postId}.mp4")
@@ -633,6 +636,8 @@ object SocialFeedService {
             val tmpFile = File(cacheDir, "${post.postId}.tmp")
             tmpFile.delete()
             runCatching {
+                var totalWritten = 0L
+                val maxDecodedBytes = MAX_VIDEO_BYTES + 1_000_000L
                 FileOutputStream(tmpFile).use { fos ->
                     for (i in 0 until post.chunkCount) {
                         val (code, body) = execFs(
@@ -648,7 +653,12 @@ object SocialFeedService {
                         if (b64.isBlank()) {
                             throw IllegalStateException("Video parçası bozuk")
                         }
-                        fos.write(Base64.decode(b64, Base64.DEFAULT))
+                        val decoded = Base64.decode(b64, Base64.DEFAULT)
+                        totalWritten += decoded.size
+                        if (totalWritten > maxDecodedBytes) {
+                            throw SecurityException("Video boyutu güvenlik sınırını aşıyor")
+                        }
+                        fos.write(decoded)
                     }
                 }
                 if (!tmpFile.renameTo(outFile)) {
@@ -1070,6 +1080,9 @@ object SocialFeedService {
 
     suspend fun deleteComment(context: Context, post: SocialPostData, commentId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
+            if (!POST_ID_REGEX.matches(post.postId) || !commentId.matches(Regex("^[A-Za-z0-9_-]{1,80}$"))) {
+                return@withContext Result.failure(SecurityException("Geçersiz yorum kimliği"))
+            }
             val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
             val (_, token) = creds

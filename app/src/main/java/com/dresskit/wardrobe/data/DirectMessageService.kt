@@ -49,6 +49,8 @@ object DirectMessageService {
     private const val CHUNK_SIZE_CHARS = 480_000
     private const val MAX_CHUNKS = 16
     private const val MAX_VIDEO_BYTES = 7_500_000
+    private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,260}$")
+    private val SAFE_RASTER_DATA_PREFIX = Regex("^data:image/(?:jpeg|jpg|png|webp|gif);base64,", RegexOption.IGNORE_CASE)
     private val rng = SecureRandom()
 
     fun isConversationMuted(context: Context, partnerUid: String): Boolean {
@@ -571,6 +573,12 @@ object DirectMessageService {
         nextStatus: String
     ): Result<DmConversation> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!SAFE_ID_REGEX.matches(conv.convId)) {
+                throw SecurityException("Geçersiz sohbet kimliği")
+            }
+            if (nextStatus != "accepted" && nextStatus != "declined") {
+                throw IllegalArgumentException("Geçersiz istek durumu")
+            }
             val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: throw IllegalStateException("Bağlantı yok")
             if (conv.recipientUid != myUid) {
@@ -622,6 +630,7 @@ object DirectMessageService {
 
     suspend fun refreshConversation(context: Context, convId: String): DmConversation? = withContext(Dispatchers.IO) {
         runCatching {
+            if (!SAFE_ID_REGEX.matches(convId)) return@runCatching null
             val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context) ?: return@runCatching null
             val (code, text) = execFs("GET", "$FS_BASE/${encPath("dm_conversations/$convId")}", token)
             if (code !in 200..299 || text.isBlank()) return@runCatching null
@@ -631,6 +640,7 @@ object DirectMessageService {
 
     suspend fun fetchMessages(context: Context, convId: String): Result<List<DmMessage>> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!SAFE_ID_REGEX.matches(convId)) throw SecurityException("Geçersiz sohbet kimliği")
             val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: throw IllegalStateException("Bağlantı yok")
             val docs = listSubcollection(token, "dm_conversations/$convId/messages", 100)
@@ -645,8 +655,17 @@ object DirectMessageService {
         chunkCount: Int,
         mime: String
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (!SAFE_ID_REGEX.matches(convId) || !SAFE_ID_REGEX.matches(msgId)) {
+            return@withContext Result.failure(SecurityException("Geçersiz medya kimliği"))
+        }
         val ext = if (mime.contains("webm", ignoreCase = true)) "webm" else "mp4"
-        val cacheFile = File(File(context.cacheDir, "dm_videos").apply { mkdirs() }, "${convId}_${msgId}.$ext")
+        val cacheDir = File(context.cacheDir, "dm_videos").apply { mkdirs() }
+        val cacheFile = File(cacheDir, "${convId}_${msgId}.$ext")
+        val dirCanon = runCatching { cacheDir.canonicalPath }.getOrNull()
+        val fileCanon = runCatching { cacheFile.canonicalPath }.getOrNull()
+        if (dirCanon == null || fileCanon == null || !fileCanon.startsWith("$dirCanon${File.separator}")) {
+            return@withContext Result.failure(SecurityException("Geçersiz önbellek yolu"))
+        }
         if (cacheFile.exists() && cacheFile.length() > 1024L) return@withContext Result.success(cacheFile)
         val bytes = loadDmMediaChunks(context, convId, msgId, chunkCount).getOrElse {
             return@withContext Result.failure(it)
@@ -670,6 +689,9 @@ object DirectMessageService {
         msgId: String,
         chunkCount: Int
     ): Result<ByteArray> {
+        if (!SAFE_ID_REGEX.matches(convId) || !SAFE_ID_REGEX.matches(msgId)) {
+            return Result.failure(SecurityException("Geçersiz medya kimliği"))
+        }
         val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return Result.failure(IllegalStateException("Bağlantı yok"))
         val docs = runCatching { listSubcollection(token, "dm_conversations/$convId/messages/$msgId/media_chunks", 25) }
@@ -679,19 +701,29 @@ object DirectMessageService {
             val f = d.optJSONObject("fields")
             intVal(f, "index").toInt() to strVal(f, "b64")
         }.sortedBy { it.first }
-        val count = if (chunkCount > 0) chunkCount else pairs.size
+        val count = (if (chunkCount > 0) chunkCount else pairs.size).coerceAtMost(MAX_CHUNKS)
         val parts = pairs.take(count)
-        if (parts.size != count || parts.withIndex().any { (index, part) -> part.first != index || part.second.isEmpty() }) {
+        if (parts.isEmpty() || parts.size != count || parts.withIndex().any { (index, part) -> part.first != index || part.second.isEmpty() }) {
             return Result.failure(IllegalStateException("Medya parçaları eksik"))
         }
-        return runCatching { Base64.decode(parts.joinToString("") { it.second }, Base64.DEFAULT) }
+        return runCatching {
+            val decoded = Base64.decode(parts.joinToString("") { it.second }, Base64.DEFAULT)
+            if (decoded.size > MAX_VIDEO_BYTES + 1_000_000) {
+                throw SecurityException("Medya boyutu sınırı aşıldı")
+            }
+            decoded
+        }
     }
 
     fun encodePhotoUriForDm(context: Context, uri: Uri): String? = runCatching {
+        if (!ImageStorage.isSafeRasterImageUri(context, uri)) return@runCatching null
         val resolver = context.contentResolver
         val maxSide = 960
         val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                if (!ImageStorage.isSafeSourceDimensions(info.size.width, info.size.height)) {
+                    throw SecurityException("Görsel boyutu güvenlik sınırını aşıyor")
+                }
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val ratio = (maxSide.toFloat() / maxOf(info.size.width, info.size.height)).coerceAtMost(1f)
                 decoder.setTargetSize((info.size.width * ratio).roundToInt().coerceAtLeast(1),
@@ -700,7 +732,7 @@ object DirectMessageService {
         } else {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            if (!ImageStorage.isSafeSourceDimensions(bounds.outWidth, bounds.outHeight)) return@runCatching null
             val options = BitmapFactory.Options().apply {
                 inSampleSize = ImageStorage.calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxSide)
             }
@@ -734,11 +766,12 @@ object DirectMessageService {
     }.getOrNull()
 
     fun decodeDmPhoto(dataUrl: String): Bitmap? = runCatching {
-        if (!dataUrl.startsWith("data:image/")) return@runCatching null
+        if (dataUrl.length > 500_000 || !SAFE_RASTER_DATA_PREFIX.containsMatchIn(dataUrl)) return@runCatching null
         val bytes = Base64.decode(dataUrl.substringAfter(";base64,", ""), Base64.DEFAULT)
+        if (!ImageStorage.hasValidRasterImageMagicBytes(bytes)) return@runCatching null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        if (!ImageStorage.isSafeSourceDimensions(bounds.outWidth, bounds.outHeight)) return@runCatching null
         val options = BitmapFactory.Options().apply {
             inSampleSize = ImageStorage.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 960)
         }
@@ -885,17 +918,21 @@ object DirectMessageService {
                 sp.photos.firstOrNull().orEmpty().ifBlank { sp.posterBase64 }.take(135_000)
             }.orEmpty()
 
+            val cleanSenderAv = myProfile.avatarThumbBase64.takeIf {
+                it.length <= 40_000 && SAFE_RASTER_DATA_PREFIX.containsMatchIn(it)
+            }.orEmpty()
+            val cleanMediaUrl = if (AnimatedGifGenerator.isSafeExternalGifUrl(mediaUrl)) mediaUrl.trim().take(600) else ""
             val msg = DmMessage(
                 msgId = msgId,
                 convId = latestConv.convId,
                 senderUid = myUid,
                 senderUsername = SocialProfileService.normalizeUsername(myProfile.username),
                 senderDisplayName = myProfile.displayName.take(50),
-                senderAvatar = myProfile.avatarThumbBase64.take(40_000),
+                senderAvatar = cleanSenderAv,
                 msgType = msgType,
                 text = text.trim().take(1000),
                 mediaBase64 = finalMediaB64,
-                mediaUrl = mediaUrl.take(600),
+                mediaUrl = cleanMediaUrl,
                 mediaMime = finalMime.take(64),
                 mediaDurationSec = finalDuration.coerceIn(0, 120),
                 chunkCount = finalChunkCount,

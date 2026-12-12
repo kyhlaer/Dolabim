@@ -3648,11 +3648,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.295",
+        version = "v1.43.296",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.295",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Telefonda klavye üstü yorum kutusu düzeltildi: Sosyal gönderilerde klavye açıldığında alt yazma çubuğu ve gönder butonu artık klavyenin altında yarım kalmaz, tamamen görünür konumda kalır.",
+            "Tablette sosyal gönderi görünümü iyileştirildi: Sosyal akıştaki fotoğraf ve video kartları artık ekran enine göre dengeli ortalanır ve görseller üstten-alttan yarım kesilmeden tam olarak görünür.",
+            "Tablette yorum yazma çubuğu hizalandı: Tablet ekranlarında yorum ekranının altındaki yazma alanı sistem gezinme çubuğunun arkasında kalmadan eksiksiz ve rahatça kullanılabilir."
+        ),
+        bulletsEn = listOf(
+            "Fixed phone comment input visibility with keyboard open: the composer bar and send button now stay completely above the soft keyboard instead of being half-covered.",
+            "Improved tablet social feed layout: post cards are cleanly centered with balanced width and full-ratio media so photos and videos are never cropped in half.",
+            "Fixed tablet comment composer bottom alignment: the comment input bar clears system gesture bars cleanly on tablet screens."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.294",

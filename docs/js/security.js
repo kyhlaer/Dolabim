@@ -168,27 +168,180 @@ export function safeLookbookImgSrc(url) {
   }
 }
 
+export const MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+export const MAX_VIDEO_UPLOAD_BYTES = 7_500_000; // 7.5 MB
+export const MAX_IMAGE_DIMENSION = 16384;
+export const MAX_IMAGE_PIXELS = 100_000_000;
+
+const ALLOWED_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/ogg'
+]);
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/webm',
+  'audio/wav',
+  'audio/aac'
+]);
+
+export function sanitizeVideoMime(raw, fallback = 'video/mp4') {
+  const clean = String(raw || '').split(';')[0].trim().toLowerCase();
+  return ALLOWED_VIDEO_MIMES.has(clean) ? clean : fallback;
+}
+
+export function sanitizeAudioMime(raw, fallback = 'audio/mp4') {
+  const clean = String(raw || '').split(';')[0].trim().toLowerCase();
+  if (clean === 'audio/x-m4a' || clean === 'video/mp4') return 'audio/mp4';
+  return ALLOWED_AUDIO_MIMES.has(clean) ? clean : fallback;
+}
+
 const DISALLOWED_UPLOAD_MIMES = new Set([
+  'image/svg+xml',
   'text/html',
+  'text/plain',
+  'text/xml',
+  'application/xml',
   'application/xhtml+xml',
   'text/javascript',
   'application/javascript',
   'application/x-javascript',
   'application/x-msdownload',
-  'application/x-sh'
+  'application/x-sh',
+  'application/pdf',
+  'application/zip'
 ]);
+
+const DISALLOWED_UPLOAD_EXT_RE = /\.(?:svgz?|xhtml|html?|xml|m?js|cjs|php|phtml|exe|dll|bat|cmd|sh|ps1|pdf|zip|jar|apk)$/i;
+
+function readHeaderAscii(bytes, offset, len) {
+  if (!bytes || offset + len > bytes.length) return '';
+  let out = '';
+  for (let i = 0; i < len; i += 1) out += String.fromCharCode(bytes[offset + i]);
+  return out;
+}
+
+export function hasValidRasterImageMagicBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 4) return false;
+  // Reject text/markup/script/archive/executable prefixes explicitly
+  if (bytes[0] === 0x3C) return false; // '<' (SVG/XML/HTML)
+  if (bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF && bytes.length > 3 && bytes[3] === 0x3C) return false;
+  if (bytes[0] === 0x50 && bytes[1] === 0x4B) return false; // PK (ZIP/JAR/APK)
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return false; // %PDF
+  if (bytes[0] === 0x4D && bytes[1] === 0x5A) return false; // MZ (PE/EXE)
+  if (bytes[0] === 0x7F && bytes[1] === 0x45 && bytes[2] === 0x4C && bytes[3] === 0x46) return false; // ELF
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return true;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+    bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A
+  ) return true;
+  // WebP: RIFF....WEBP
+  if (bytes.length >= 12 && readHeaderAscii(bytes, 0, 4) === 'RIFF' && readHeaderAscii(bytes, 8, 4) === 'WEBP') return true;
+  // GIF: GIF87a or GIF89a
+  if (bytes.length >= 6) {
+    const g = readHeaderAscii(bytes, 0, 6);
+    if (g === 'GIF87a' || g === 'GIF89a') return true;
+  }
+  // BMP: BM
+  if (bytes[0] === 0x42 && bytes[1] === 0x4D) return true;
+  // TIFF / DNG / RAW: II*\0 or MM\0*
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2A && bytes[3] === 0x00) ||
+    (bytes[0] === 0x4D && bytes[1] === 0x4D && bytes[2] === 0x00 && bytes[3] === 0x2A)
+  ) return true;
+  // HEIF / HEIC / AVIF (ISO BMFF): ....ftyp<brand>
+  if (bytes.length >= 12 && readHeaderAscii(bytes, 4, 4) === 'ftyp') {
+    const brands = (readHeaderAscii(bytes, 8, 4) + ' ' + readHeaderAscii(bytes, 16, Math.min(16, Math.max(0, bytes.length - 16)))).toLowerCase();
+    if (/(?:heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1|avif|avis)/.test(brands)) return true;
+  }
+  return false;
+}
+
+export function hasValidVideoMagicBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 8) return false;
+  if (bytes[0] === 0x3C) return false; // '<' (SVG/XML/HTML)
+  // MP4 / MOV / 3GP (ISO BMFF ftyp box)
+  if (bytes.length >= 12 && readHeaderAscii(bytes, 4, 4) === 'ftyp') return true;
+  // WebM / Matroska (EBML header: 1A 45 DF A3)
+  if (bytes[0] === 0x1A && bytes[1] === 0x45 && bytes[2] === 0xDF && bytes[3] === 0xA3) return true;
+  // Ogg container
+  if (readHeaderAscii(bytes, 0, 4) === 'OggS') return true;
+  return false;
+}
+
+async function readHeadBytes(file, maxLen = 64) {
+  const slice = file.slice(0, maxLen);
+  if (typeof slice.arrayBuffer === 'function') {
+    const ab = await slice.arrayBuffer();
+    return new Uint8Array(ab);
+  }
+  if (typeof FileReader === 'function') {
+    const ab = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error || new Error('READ_FAILED'));
+      reader.readAsArrayBuffer(slice);
+    });
+    return new Uint8Array(ab);
+  }
+  return new Uint8Array(0);
+}
 
 export async function validateUploadedImageFile(file) {
   if (!file || typeof file.size !== 'number' || typeof file.slice !== 'function') {
     throw new Error('INVALID_IMAGE_FILE');
   }
-  if (file.size <= 0) {
+  if (file.size <= 0 || file.size > MAX_IMAGE_UPLOAD_BYTES) {
+    throw new Error(file.size > MAX_IMAGE_UPLOAD_BYTES ? 'IMAGE_TOO_LARGE' : 'INVALID_IMAGE_FILE');
+  }
+
+  const mime = String(file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime && (DISALLOWED_UPLOAD_MIMES.has(mime) || mime.includes('svg') || mime.startsWith('text/'))) {
     throw new Error('INVALID_IMAGE_FILE');
   }
 
-  const mime = String(file.type || '').trim().toLowerCase();
-  if (mime && DISALLOWED_UPLOAD_MIMES.has(mime)) {
+  const name = String(file.name || '').trim();
+  if (name && DISALLOWED_UPLOAD_EXT_RE.test(name)) {
     throw new Error('INVALID_IMAGE_FILE');
+  }
+
+  const head = await readHeadBytes(file, 64);
+  if (!hasValidRasterImageMagicBytes(head)) {
+    throw new Error('INVALID_IMAGE_FILE');
+  }
+
+  return true;
+}
+
+export async function validateUploadedVideoFile(file) {
+  if (!file || typeof file.size !== 'number' || typeof file.slice !== 'function') {
+    throw new Error('INVALID_VIDEO_FILE');
+  }
+  if (file.size <= 0 || file.size > MAX_VIDEO_UPLOAD_BYTES) {
+    throw new Error(file.size > MAX_VIDEO_UPLOAD_BYTES ? 'VIDEO_TOO_LARGE' : 'INVALID_VIDEO_FILE');
+  }
+
+  const mime = String(file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime && (!ALLOWED_VIDEO_MIMES.has(mime) || DISALLOWED_UPLOAD_MIMES.has(mime))) {
+    throw new Error('INVALID_VIDEO_FILE');
+  }
+
+  const name = String(file.name || '').trim();
+  if (name && DISALLOWED_UPLOAD_EXT_RE.test(name)) {
+    throw new Error('INVALID_VIDEO_FILE');
+  }
+
+  const head = await readHeadBytes(file, 64);
+  if (!hasValidVideoMagicBytes(head)) {
+    throw new Error('INVALID_VIDEO_FILE');
   }
 
   return true;
@@ -197,7 +350,15 @@ export async function validateUploadedImageFile(file) {
 export function assertSafeImageDimensions(img) {
   const w = Number(img?.naturalWidth || img?.width || 0);
   const h = Number(img?.naturalHeight || img?.height || 0);
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+  if (
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w <= 0 ||
+    h <= 0 ||
+    w > MAX_IMAGE_DIMENSION ||
+    h > MAX_IMAGE_DIMENSION ||
+    (w * h) > MAX_IMAGE_PIXELS
+  ) {
     throw new Error('INVALID_IMAGE_FILE');
   }
   return true;

@@ -824,9 +824,15 @@ object SocialProfileService {
         shared: SharedGarmentData,
         profile: LocalProfileConfig
     ): Result<SharedGarmentData> = withContext(Dispatchers.IO) {
+        if (!SHARE_ID_REGEX.matches(shared.shareId)) {
+            return@withContext Result.failure(SecurityException("Geçersiz paylaşım kimliği"))
+        }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (uid, token) = creds
+        if (shared.ownerUid.isNotBlank() && shared.ownerUid != uid) {
+            return@withContext Result.failure(SecurityException("Yetkisiz işlem"))
+        }
         val cleanUser = normalizeUsername(profile.username)
         val cleanDisplay = profile.displayName.trim().take(50).ifBlank { cleanUser }
         val cleanAvatar = if (profile.avatarThumbBase64.startsWith("data:image/") && profile.avatarThumbBase64.length <= 39000) {
@@ -1271,9 +1277,16 @@ object SocialProfileService {
 
     suspend fun unfollowOrCancel(context: Context, followerUid: String, targetUid: String): Result<Unit> =
         withContext(Dispatchers.IO) {
+            val uidRx = Regex("^[A-Za-z0-9_-]{1,128}$")
+            if (!uidRx.matches(followerUid) || !uidRx.matches(targetUid)) {
+                return@withContext Result.failure(SecurityException("Geçersiz kullanıcı kimliği"))
+            }
             val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
-            val (_, token) = creds
+            val (myUid, token) = creds
+            if (myUid != followerUid && myUid != targetUid) {
+                return@withContext Result.failure(SecurityException("Yetkisiz işlem"))
+            }
             val followId = "${followerUid}_${targetUid}"
             val (code, _) = execFs("DELETE", "$FS_BASE/follows/${enc(followId)}", token, null)
             if (code in 200..299 || code == 404) {
@@ -1792,9 +1805,15 @@ object SocialProfileService {
         shared: SharedOutfitData,
         profile: LocalProfileConfig
     ): Result<SharedOutfitData> = withContext(Dispatchers.IO) {
+        if (!SHARE_ID_REGEX.matches(shared.shareId)) {
+            return@withContext Result.failure(SecurityException("Geçersiz paylaşım kimliği"))
+        }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (uid, token) = creds
+        if (shared.ownerUid.isNotBlank() && shared.ownerUid != uid) {
+            return@withContext Result.failure(SecurityException("Yetkisiz işlem"))
+        }
         val cleanUser = normalizeUsername(profile.username)
         val cleanDisplay = profile.displayName.trim().take(50).ifBlank { cleanUser }
         val cleanAvatar = if (profile.avatarThumbBase64.startsWith("data:image/") && profile.avatarThumbBase64.length <= 39000) {

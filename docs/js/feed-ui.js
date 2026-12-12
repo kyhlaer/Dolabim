@@ -8,7 +8,8 @@ import { getGifPresets, isSafeExternalGifUrl, isSafeGifDataUrl } from './gif-lib
 import {
   escHtml,
   safeImgSrc,
-  sanitizeErrorMessage
+  sanitizeErrorMessage,
+  validateUploadedVideoFile
 } from './security.js';
 import { fileToOrientedDataUrl } from './studio-processor.js';
 import {
@@ -610,6 +611,12 @@ export function openCreatePostModal({
         if (!vf) return;
         if (vf.size > 7500000) {
           showToast(localizedText(lang, 'Video boyutu en fazla 7.5 MB olabilir', 'Video max size is 7.5 MB'));
+          return;
+        }
+        try {
+          await validateUploadedVideoFile(vf);
+        } catch {
+          showToast(localizedText(lang, 'Geçersiz veya desteklenmeyen video dosyası', 'Invalid or unsupported video file'));
           return;
         }
         photoDataUrls = [];
@@ -1225,14 +1232,18 @@ export function openPostCommentsModal({
         if (!f) return;
         try {
           if (f.type === 'image/gif' || String(f.name || '').toLowerCase().endsWith('.gif')) {
-            const raw = await fileToDataUrl(f);
-            if (isSafeGifDataUrl(raw) && raw.length <= 255000) {
-              mediaType = 'gif'; mediaBase64 = raw; mediaUrl = ''; updateDraftPreview();
-              return;
-            }
-            if (raw.startsWith('data:image/gif;base64,')) {
+            if (f.size > 195000) {
               showToast(localizedText(lang, 'GIF en fazla ~250 KB olabilir', 'GIF max size ~250 KB'));
               return;
+            }
+            const headBytes = new Uint8Array(await f.slice(0, 6).arrayBuffer());
+            const gifSig = String.fromCharCode(...headBytes);
+            if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+              const raw = await fileToDataUrl(f);
+              if (isSafeGifDataUrl(raw) && raw.length <= 255000) {
+                mediaType = 'gif'; mediaBase64 = raw; mediaUrl = ''; updateDraftPreview();
+                return;
+              }
             }
           }
           const oriented = await fileToOrientedDataUrl(f, 720);

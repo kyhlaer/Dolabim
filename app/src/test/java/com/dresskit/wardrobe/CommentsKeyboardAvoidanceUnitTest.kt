@@ -2,6 +2,7 @@ package com.dresskit.wardrobe
 
 import android.view.WindowManager
 import com.dresskit.wardrobe.ui.screens.COMMENTS_DIALOG_SOFT_INPUT_MODE
+import com.dresskit.wardrobe.ui.screens.resolveBoundedSocialMediaHeightPx
 import com.dresskit.wardrobe.ui.screens.resolveCommentsKeyboardLayoutMetrics
 import com.dresskit.wardrobe.ui.screens.resolveSocialPostMediaLayout
 import org.junit.Assert.assertEquals
@@ -177,5 +178,47 @@ class CommentsKeyboardAvoidanceUnitTest {
         val phoneUltraTall = resolveSocialPostMediaLayout(bitmapWidth = 450, bitmapHeight = 1000, isTablet = false)
         assertEquals(0.75f, phoneUltraTall.aspectRatio, 0.001f)
         assertTrue(phoneUltraTall.useFitScale)
+    }
+
+    @Test
+    fun verticalNineBySixteenPostHeightNeverExceedsBoundedContainer() {
+        val phoneSpec = resolveSocialPostMediaLayout(bitmapWidth = 1080, bitmapHeight = 1920, isTablet = false)
+        assertEquals(0.75f, phoneSpec.aspectRatio, 0.001f)
+        assertEquals(420, phoneSpec.maxHeightDp)
+        assertTrue("9:16 photo on phone must use Fit scale so outfit is not clipped", phoneSpec.useFitScale)
+
+        // Typical phone card inner width (360dp @ 3x = 1080px): 1080 / 0.75 = 1440px > 1260px maxHeight -> must clamp strictly to 1260px
+        val phoneHeightPx = resolveBoundedSocialMediaHeightPx(
+            widthPx = 1080,
+            aspectRatio = phoneSpec.aspectRatio,
+            minHeightPx = 210 * 3,
+            maxHeightPx = phoneSpec.maxHeightDp * 3
+        )
+        assertEquals(1260, phoneHeightPx)
+
+        // Tablet card inner width (600dp @ 2x = 1200px): 1200 / 0.75 = 1600px > 1040px maxHeight -> must clamp strictly to 1040px
+        val tabletSpec = resolveSocialPostMediaLayout(bitmapWidth = 1080, bitmapHeight = 1920, isTablet = true)
+        val tabletHeightPx = resolveBoundedSocialMediaHeightPx(
+            widthPx = 1200,
+            aspectRatio = tabletSpec.aspectRatio,
+            minHeightPx = tabletSpec.minHeightDp * 2,
+            maxHeightPx = tabletSpec.maxHeightDp * 2
+        )
+        assertEquals(1040, tabletHeightPx)
+
+        // Wide landscape photo respects minHeight floor
+        val landscapeSpec = resolveSocialPostMediaLayout(bitmapWidth = 1920, bitmapHeight = 1080, isTablet = false)
+        val narrowPhoneWidePhotoPx = resolveBoundedSocialMediaHeightPx(
+            widthPx = 900,
+            aspectRatio = landscapeSpec.aspectRatio,
+            minHeightPx = 630,
+            maxHeightPx = 1260
+        )
+        assertEquals(630, narrowPhoneWidePhotoPx)
+
+        // Invalid/zero dimensions stay safely clamped to minHeight
+        assertEquals(630, resolveBoundedSocialMediaHeightPx(0, 0.75f, 630, 1260))
+        assertEquals(630, resolveBoundedSocialMediaHeightPx(1080, 0f, 630, 1260))
+        assertEquals(630, resolveBoundedSocialMediaHeightPx(1080, Float.NaN, 630, 1260))
     }
 }

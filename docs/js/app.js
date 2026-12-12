@@ -2558,7 +2558,7 @@ async function openAddEditItemModal({
         } catch (err) {
           trackTelemetryError('catalog_ai', err?.message || err?.name || 'error');
           if (err instanceof GeminiApiError) {
-            showToast(localizedText(lang, `Gemini API hatası: ${err.message}`, `Gemini API error: ${err.message}`));
+            showToast(localizedText(lang, `Gemini API hatası: ${sanitizeErrorMessage(err)}`, `Gemini API error: ${sanitizeErrorMessage(err)}`));
           } else if (err instanceof StudioQuotaError) {
             const hasHf = Boolean(await getHfToken());
             showToast(hasHf
@@ -2700,7 +2700,7 @@ function openItemDetailModal(itemId) {
         const hasInitCatalogSlot = Boolean(item.catalogPhotoFileNames?.[0] && photoMap.get(item.catalogPhotoFileNames[0]));
         return `
       <div id="idStage" style="position:relative; width:100%; aspect-ratio:1/1; flex-shrink:0; background:${initOrig ? 'var(--photo-surface)' : '#fff'}; border:1px solid var(--border); border-radius:var(--card-radius); overflow:hidden; display:flex; align-items:center; justify-content:center; cursor:zoom-in;">
-        <img id="idMainImg" src="${coverUrlOf(item) || ''}" style="width:100%; height:100%; object-fit:${initOrig ? 'cover' : 'contain'}; padding:${initOrig ? '0' : '14px'};" />
+        <img id="idMainImg" src="${esc(safeImgSrc(coverUrlOf(item) || ''))}" style="width:100%; height:100%; object-fit:${initOrig ? 'cover' : 'contain'}; padding:${initOrig ? '0' : '14px'};" />
         <span id="idCounter" style="position:absolute; bottom:12px; right:12px; background:rgba(31,31,29,0.8); color:#fff; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; display:inline-flex; align-items:center; gap:5px;">${svgIcon('zoomIn', 14)} <span id="idCounterTxt">1 / ${Math.max(1, activePhotoIds(item).length)}</span></span>
       </div>
       <div class="btn-row" id="idModeRow">
@@ -3226,7 +3226,7 @@ function openItemDetailModal(itemId) {
         } catch (err) {
           trackTelemetryError('catalog_ai', err?.message || err?.name || 'error');
           if (err instanceof GeminiApiError) {
-            showToast(localizedText(lang, `Gemini API hatası: ${err.message}`, `Gemini API error: ${err.message}`));
+            showToast(localizedText(lang, `Gemini API hatası: ${sanitizeErrorMessage(err)}`, `Gemini API error: ${sanitizeErrorMessage(err)}`));
           } else if (err instanceof StudioQuotaError) {
             const hasHf = Boolean(await getHfToken());
             showToast(hasHf
@@ -5645,7 +5645,7 @@ async function openSettingsModal(opts) {
                   <div class="muted-note" style="font-size:12.5px;">
                     ${localizedText(lang, `${preview.itemCount} kıyafet · ${preview.outfitCount} kombin · ${preview.photoCount} fotoğraf`, `${preview.itemCount} items · ${preview.outfitCount} outfits · ${preview.photoCount} photos`)}
                   </div>
-                  ${preview.includeAccount ? `<div class="accent-note" style="font-size:12px;">${localizedText(lang, `Hesap verisi içeriyor${preview.accountUsername ? ` (@${preview.accountUsername})` : ''}`, `Includes account data${preview.accountUsername ? ` (@${preview.accountUsername})` : ''}`)}</div>` : `<div class="muted-note" style="font-size:12px;">${localizedText(lang, 'Hesap verisi içermez (sadece dolap & ayarlar)', 'Does not include account data (closet & settings only)')}</div>`}
+                  ${preview.includeAccount ? `<div class="accent-note" style="font-size:12px;">${localizedText(lang, `Hesap verisi içeriyor${preview.accountUsername ? ` (@${esc(preview.accountUsername)})` : ''}`, `Includes account data${preview.accountUsername ? ` (@${esc(preview.accountUsername)})` : ''}`)}</div>` : `<div class="muted-note" style="font-size:12px;">${localizedText(lang, 'Hesap verisi içermez (sadece dolap & ayarlar)', 'Does not include account data (closet & settings only)')}</div>`}
                 </div>
                 <div style="display:flex; flex-direction:column; gap:8px;">
                   ${preview.includeAccount ? `<button type="button" class="btn-primary" id="rsWithAccBtn">${localizedText(lang, 'Hesap + Tüm Verileri Geri Yükle', 'Restore Account + All Data')}</button>` : ''}

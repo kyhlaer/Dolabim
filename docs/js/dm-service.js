@@ -1,6 +1,14 @@
 // Instagram-Style Direct Messaging Service over Firestore REST API (v1.43.275)
 
 import { ensureFirebaseAuth, getStoredUid } from './analytics.js';
+import { isSafeExternalGifUrl, isSafeGifDataUrl } from './gif-library.js';
+import {
+  isSafeId,
+  isSafeImageDataUrl,
+  sanitizeAudioMime,
+  sanitizeVideoMime,
+  validateUploadedVideoFile
+} from './security.js';
 import {
   isValidUsername,
   loadLocalProfile,
@@ -465,6 +473,7 @@ export async function getOrCreateConversation(partnerUid) {
 }
 
 export async function refreshConversation(convId) {
+  if (!isSafeId(convId, 260)) return null;
   const auth = await ensureFirebaseAuth().catch(() => null);
   if (!auth?.idToken) return null;
   const res = await fsReq('GET', `${FS_BASE}/${encPath(`dm_conversations/${convId}`)}`, auth.idToken);
@@ -472,6 +481,8 @@ export async function refreshConversation(convId) {
 }
 
 export async function updateMessageRequestStatus(conv, nextStatus) {
+  if (!isSafeId(conv?.convId, 260)) throw new Error('Geçersiz sohbet');
+  if (nextStatus !== 'accepted' && nextStatus !== 'declined') throw new Error('Geçersiz istek durumu');
   const auth = await ensureFirebaseAuth();
   if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
   if (conv.recipientUid !== auth.uid) throw new Error('Yalnızca alıcı yanıtlayabilir');
@@ -509,6 +520,7 @@ export async function markConversationRead(conv) {
 }
 
 export async function fetchMessages(convId) {
+  if (!isSafeId(convId, 260)) throw new Error('Geçersiz sohbet');
   const auth = await ensureFirebaseAuth();
   if (!auth?.idToken) throw new Error('Bağlantı yok');
   const docs = await listSubcollection(auth.idToken, `dm_conversations/${convId}/messages`, 100);
@@ -518,10 +530,13 @@ export async function fetchMessages(convId) {
 const dmVideoBlobCache = new Map();
 
 export async function loadDmVideoBlobUrl(convId, msgId, chunkCount, mime = 'video/mp4') {
+  if (!isSafeId(convId, 260) || !isSafeId(msgId, 80)) throw new Error('Geçersiz medya isteği');
   const key = `${convId}_${msgId}`;
   if (dmVideoBlobCache.has(key)) return dmVideoBlobCache.get(key);
-  const bytes = await loadDmMediaChunks(convId, msgId, chunkCount);
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime || 'video/mp4' }));
+  const safeCount = Math.min(MAX_CHUNKS, Math.max(0, Math.trunc(Number(chunkCount) || 0)));
+  const bytes = await loadDmMediaChunks(convId, msgId, safeCount);
+  const safeMime = sanitizeVideoMime(mime, 'video/mp4');
+  const url = URL.createObjectURL(new Blob([bytes], { type: safeMime }));
   if (dmVideoBlobCache.size >= 6) {
     const oldestKey = dmVideoBlobCache.keys().next().value;
     const oldUrl = dmVideoBlobCache.get(oldestKey);
@@ -533,10 +548,11 @@ export async function loadDmVideoBlobUrl(convId, msgId, chunkCount, mime = 'vide
 }
 
 async function loadDmMediaChunks(convId, msgId, chunkCount) {
+  if (!isSafeId(convId, 260) || !isSafeId(msgId, 80)) throw new Error('Geçersiz medya isteği');
   const auth = await ensureFirebaseAuth();
   if (!auth?.idToken) throw new Error('Bağlantı yok');
   const docs = await listSubcollection(auth.idToken, `dm_conversations/${convId}/messages/${msgId}/media_chunks`, 25);
-  const count = chunkCount || docs.length;
+  const count = Math.min(MAX_CHUNKS, chunkCount || docs.length);
   const parts = docs
     .map((d) => ({ index: nVal(d.fields, 'index'), b64: sVal(d.fields, 'b64') }))
     .sort((a, b) => a.index - b.index)
@@ -554,12 +570,12 @@ function decodeMediaBase64(payload) {
 export async function loadDmAudioBlob(convId, message) {
   const inline = String(message.mediaBase64 || '');
   const header = /^data:([^;,]+)(?:;[^,]+)?;base64,/i.exec(inline);
-  const mime = (header?.[1] || message.mediaMime || 'audio/mp4').split(';')[0].toLowerCase();
+  const safeMime = sanitizeAudioMime(header?.[1] || message.mediaMime || 'audio/mp4', 'audio/mp4');
   const bytes = message.chunkCount > 0
-    ? await loadDmMediaChunks(convId, message.msgId, message.chunkCount)
+    ? await loadDmMediaChunks(convId, message.msgId, Math.min(MAX_CHUNKS, Math.max(0, Math.trunc(Number(message.chunkCount) || 0))))
     : decodeMediaBase64(inline.slice(header?.[0].length || 0));
   if (!bytes.length) throw new Error('Ses verisi boş');
-  return new Blob([bytes], { type: ['audio/x-m4a', 'video/mp4'].includes(mime) ? 'audio/mp4' : mime });
+  return new Blob([bytes], { type: safeMime });
 }
 
 async function fileToBase64Pure(file) {
@@ -644,7 +660,10 @@ export async function sendMessage({
 
   const chunkedAudio = msgType === 'audio' && finalMediaB64.length > 315000;
   if ((msgType === 'video' && videoFile) || chunkedAudio) {
-    if (videoFile?.size > 7500000) throw new Error('Video boyutu en fazla 7.5 MB olabilir.');
+    if (msgType === 'video' && videoFile) {
+      if (videoFile.size > 7500000) throw new Error('Video boyutu en fazla 7.5 MB olabilir.');
+      await validateUploadedVideoFile(videoFile);
+    }
     const b64All = chunkedAudio ? finalMediaB64.split(';base64,')[1] || '' : await fileToBase64Pure(videoFile);
     const totalChunks = Math.ceil(b64All.length / CHUNK_SIZE_CHARS);
     if (totalChunks < 1 || totalChunks > MAX_CHUNKS) throw new Error('Medya boyutu sınırı aşıldı.');
@@ -659,27 +678,39 @@ export async function sendMessage({
       if (!cRes.ok) throw new Error(`Medya yüklenemedi (${cRes.status})`);
     }
     finalChunkCount = totalChunks;
-    finalMime = chunkedAudio ? finalMime || 'audio/mp4' : videoFile.type || 'video/mp4';
+    finalMime = chunkedAudio ? sanitizeAudioMime(finalMime, 'audio/mp4') : sanitizeVideoMime(videoFile.type, 'video/mp4');
     finalMediaB64 = '';
   } else if (msgType === 'photo' && finalMediaB64.length > 315000) {
     throw new Error('Medya boyutu sınırı aşıldı (~300 KB).');
+  } else if (msgType === 'audio') {
+    finalMime = sanitizeAudioMime(finalMime, 'audio/mp4');
+  } else if (msgType === 'gif') {
+    if (finalMediaB64 && !isSafeGifDataUrl(finalMediaB64, 315000) && !isSafeImageDataUrl(finalMediaB64, 315000)) {
+      throw new Error('Geçersiz GIF verisi.');
+    }
+    if (mediaUrl && !isSafeExternalGifUrl(mediaUrl)) {
+      throw new Error('Geçersiz GIF bağlantısı.');
+    }
   }
 
   const rawThumb = sharedPost ? String(sharedPost.photos?.[0] || sharedPost.posterBase64 || '') : '';
   const thumb = rawThumb
     ? ((await compressDataUrlForCloud(rawThumb, 135000, 640, { forceJpeg: true }).catch(() => '')) || '')
     : '';
+  const rawSenderAv = String(myProfile.avatarThumbBase64 || myProfile.avatarBase64 || '');
+  const cleanSenderAv = isSafeImageDataUrl(rawSenderAv, 40000) ? rawSenderAv : '';
+  const cleanMediaUrl = isSafeExternalGifUrl(mediaUrl) ? String(mediaUrl).trim().slice(0, 600) : '';
   const msg = {
     msgId,
     convId: latest.convId,
     senderUid: myUid,
     senderUsername: normalizeUsername(myProfile.username),
     senderDisplayName: String(myProfile.displayName || '').slice(0, 50),
-    senderAvatar: String(myProfile.avatarThumbBase64 || myProfile.avatarBase64 || '').slice(0, 40000),
+    senderAvatar: cleanSenderAv,
     msgType,
     text: String(text || '').trim().slice(0, 1000),
     mediaBase64: finalMediaB64,
-    mediaUrl: String(mediaUrl || '').slice(0, 600),
+    mediaUrl: cleanMediaUrl,
     mediaMime: String(finalMime || '').slice(0, 64),
     mediaDurationSec: Math.max(0, Math.min(120, Math.round(finalDur))),
     chunkCount: finalChunkCount,
