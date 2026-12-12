@@ -21,6 +21,11 @@ const SAVED_POSTS_STORAGE_KEY = 'dolabim_saved_posts_v1';
 const SHARE_BASE_URL = 'https://kyhlaer.github.io/Dolabim/';
 const UID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
 const POST_ID_REGEX = /^[A-Za-z0-9_-]{8,48}$/;
+const REPLY_COMMENT_ID_REGEX = /^c_r[A-Za-z0-9]{10}_([A-Za-z0-9_-]{1,48})$/;
+const LEADING_MENTION_REGEX = /^@([a-zA-Z0-9][a-zA-Z0-9_.]{1,22}[a-zA-Z0-9])(?:\s+([\s\S]*))?$/;
+const REPLY_NONCE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+export const COMMENT_REPLY_PREVIEW_PREFIX = '↩ ';
+export const AUTO_EXPAND_REPLY_THRESHOLD = 2;
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
 const VIDEO_CHUNK_BYTES = 500000;
@@ -757,6 +762,130 @@ export function adjustCommentCount(currentCount = 0, delta = 0) {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 
+export function parseParentCommentIdFromId(commentId = '') {
+  const m = REPLY_COMMENT_ID_REGEX.exec(String(commentId || '').trim());
+  return m ? m[1] : '';
+}
+
+export function resolveRootCommentId(comment) {
+  if (!comment) return '';
+  const explicit = String(comment.parentCommentId || '').trim();
+  if (explicit) return explicit;
+  const fromId = parseParentCommentIdFromId(comment.commentId || '');
+  return fromId || String(comment.commentId || '').trim();
+}
+
+export function buildReplyCommentId(rootCommentId = '', nonceOverride = null) {
+  const trimmed = String(rootCommentId || '').trim();
+  const root = parseParentCommentIdFromId(trimmed) || trimmed;
+  if (!/^[A-Za-z0-9_-]{1,34}$/.test(root)) return randomId('c_');
+  let nonce = '';
+  if (typeof nonceOverride === 'string' && /^[A-Za-z0-9]{10}$/.test(nonceOverride)) {
+    nonce = nonceOverride;
+  } else {
+    const arr = new Uint32Array(10);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < 10; i += 1) arr[i] = Math.floor(Math.random() * 1e9);
+    }
+    nonce = Array.from(arr, (n) => REPLY_NONCE_CHARS[n % REPLY_NONCE_CHARS.length]).join('');
+  }
+  const candidate = `c_r${nonce}_${root}`;
+  return candidate.length <= 48 ? candidate : randomId('c_');
+}
+
+export function composeReplyStoredText(rawText = '', replyToUsername = '') {
+  const trimmed = String(rawText || '').trim();
+  const cleanUser = String(replyToUsername || '').trim().replace(/^@+/, '').toLowerCase().slice(0, 24);
+  const mention = cleanUser ? `@${cleanUser}` : '';
+  if (!mention) return trimmed.slice(0, 500);
+  if (!trimmed) return mention.slice(0, 500);
+  const lowerTrimmed = trimmed.toLowerCase();
+  const lowerMention = mention.toLowerCase();
+  if (
+    lowerTrimmed === lowerMention ||
+    lowerTrimmed.startsWith(`${lowerMention} `) ||
+    lowerTrimmed.startsWith(`${lowerMention}\n`)
+  ) {
+    return trimmed.slice(0, 500);
+  }
+  return `${mention} ${trimmed}`.slice(0, 500);
+}
+
+export function extractLeadingReplyMention(text = '', isReply = false) {
+  const str = String(text || '');
+  if (!isReply) return { mention: null, body: str };
+  const trimmed = str.trimStart();
+  const m = LEADING_MENTION_REGEX.exec(trimmed);
+  if (!m) return { mention: null, body: str };
+  return {
+    mention: `@${m[1]}`,
+    body: String(m[2] || '').trim()
+  };
+}
+
+export function buildCommentThreads(comments = []) {
+  if (!Array.isArray(comments) || !comments.length) return [];
+  const normalized = comments
+    .map((c) => {
+      const effectiveParent = String(c.parentCommentId || '').trim() || parseParentCommentIdFromId(c.commentId);
+      return effectiveParent === (c.parentCommentId || '') ? c : { ...c, parentCommentId: effectiveParent };
+    })
+    .sort((a, b) => ((a.createdAtMs || 0) - (b.createdAtMs || 0)) || String(a.commentId || '').localeCompare(String(b.commentId || '')));
+
+  const topLevelIds = new Set(normalized.filter((c) => !c.parentCommentId).map((c) => c.commentId));
+  const repliesByParent = new Map();
+  const topEntries = [];
+
+  for (const c of normalized) {
+    if (c.parentCommentId && topLevelIds.has(c.parentCommentId)) {
+      if (!repliesByParent.has(c.parentCommentId)) repliesByParent.set(c.parentCommentId, []);
+      repliesByParent.get(c.parentCommentId).push(c);
+    } else {
+      topEntries.push(c);
+    }
+  }
+
+  return topEntries.map((parent) => ({
+    parent,
+    replies: repliesByParent.get(parent.commentId) || []
+  }));
+}
+
+export function isCommentThreadExpanded(rootCommentId, replyCount, overrides) {
+  if (!replyCount || replyCount <= 0) return false;
+  if (overrides instanceof Map && overrides.has(rootCommentId)) {
+    return Boolean(overrides.get(rootCommentId));
+  }
+  if (overrides && typeof overrides === 'object' && Object.prototype.hasOwnProperty.call(overrides, rootCommentId)) {
+    return Boolean(overrides[rootCommentId]);
+  }
+  return replyCount <= AUTO_EXPAND_REPLY_THRESHOLD;
+}
+
+export function isCommentReplyNotification(type = '', previewText = '') {
+  return String(type || '') === 'post_comment' && String(previewText || '').startsWith(COMMENT_REPLY_PREVIEW_PREFIX);
+}
+
+export function stripCommentReplyPrefix(previewText = '') {
+  const s = String(previewText || '');
+  return (s.startsWith(COMMENT_REPLY_PREVIEW_PREFIX) ? s.slice(COMMENT_REPLY_PREVIEW_PREFIX.length) : s).trim();
+}
+
+export function formatReplyPreviewSnippet(comment, lang = 'TR') {
+  if (!comment) return '';
+  const isReply = Boolean(comment.parentCommentId || parseParentCommentIdFromId(comment.commentId));
+  const { body } = extractLeadingReplyMention(comment.text || '', isReply);
+  const clean = body.replace(/\s+/g, ' ').trim();
+  if (clean) return clean.slice(0, 80);
+  if (comment.mediaType === 'gif') return '[GIF]';
+  if (comment.mediaType === 'image') return localizedText(lang, '[Fotoğraf]', '[Photo]');
+  return '';
+}
+
 export async function fetchPostCommentCount(post) {
   const comments = await fetchPostComments(post);
   return comments.length;
@@ -775,6 +904,7 @@ export async function fetchPostComments(post) {
     const postId = fsStr(f, 'postId');
     const authorUid = fsStr(f, 'authorUid');
     if (!commentId || !postId || !authorUid || blockedUids.has(authorUid)) return null;
+    const explicitParent = fsStr(f, 'parentCommentId').trim();
     return {
       commentId,
       postId,
@@ -786,12 +916,23 @@ export async function fetchPostComments(post) {
       mediaType: fsStr(f, 'mediaType') || 'none',
       mediaBase64: fsStr(f, 'mediaBase64'),
       mediaUrl: fsStr(f, 'mediaUrl'),
-      createdAtMs: fsInt(f, 'createdAtMs')
+      createdAtMs: fsInt(f, 'createdAtMs'),
+      parentCommentId: explicitParent || parseParentCommentIdFromId(commentId)
     };
-  }).filter(Boolean).sort((a, b) => a.createdAtMs - b.createdAtMs);
+  }).filter(Boolean).sort((a, b) => (a.createdAtMs - b.createdAtMs) || String(a.commentId).localeCompare(String(b.commentId)));
 }
 
-export async function addPostComment({ post, myProfile, text = '', mediaType = 'none', mediaBase64 = '', mediaUrl = '' }) {
+export async function addPostComment({
+  post,
+  myProfile,
+  text = '',
+  mediaType = 'none',
+  mediaBase64 = '',
+  mediaUrl = '',
+  replyToCommentId = '',
+  replyToAuthorUid = '',
+  replyToUsername = ''
+}) {
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
@@ -806,7 +947,7 @@ export async function addPostComment({ post, myProfile, text = '', mediaType = '
   if (!isValidFeedUsername(cleanUser)) {
     throwFeedUsernameRequired('Yorum yapmak için önce bir kullanıcı adı oluşturmalısın');
   }
-  const cleanText = String(text || '').trim().slice(0, 500);
+  const rawText = String(text || '').trim();
   let cleanB64 = '';
   let cleanUrl = '';
   let finalType = 'none';
@@ -823,11 +964,20 @@ export async function addPostComment({ post, myProfile, text = '', mediaType = '
       finalType = 'gif';
     }
   }
-  if (!cleanText && !cleanB64 && !cleanUrl) {
+  if (!rawText && !cleanB64 && !cleanUrl) {
     throw new Error('Yorum yazısı, fotoğraf veya GIF seçmelisin');
   }
 
-  const commentId = randomId('c_');
+  const cleanTargetCommentId = String(replyToCommentId || '').trim();
+  const rootParentId = cleanTargetCommentId
+    ? (parseParentCommentIdFromId(cleanTargetCommentId) || cleanTargetCommentId)
+    : '';
+  const commentId = rootParentId ? buildReplyCommentId(rootParentId) : randomId('c_');
+  const effectiveParentId = parseParentCommentIdFromId(commentId);
+  const cleanText = effectiveParentId
+    ? composeReplyStoredText(rawText, replyToUsername)
+    : rawText.slice(0, 500);
+
   const nowMs = safeNowMs();
   const commentObj = {
     commentId,
@@ -840,7 +990,8 @@ export async function addPostComment({ post, myProfile, text = '', mediaType = '
     mediaType: finalType,
     mediaBase64: cleanB64,
     mediaUrl: cleanUrl,
-    createdAtMs: nowMs
+    createdAtMs: nowMs,
+    parentCommentId: effectiveParentId
   };
 
   const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);
@@ -860,15 +1011,31 @@ export async function addPostComment({ post, myProfile, text = '', mediaType = '
     }
   });
   if (!res.ok) throw new Error(formatFeedFsError(res.status, res.data, 'Yorum gönderilemedi'));
-  trackFeature('post_comment', finalType);
-  if (post.ownerUid !== myUid) {
+  trackFeature('post_comment', effectiveParentId ? `reply_${finalType}` : finalType);
+
+  const mediaFallback = finalType === 'gif' ? '[GIF gönderdi]' : '[Fotoğraf gönderdi]';
+  const cleanReplyTargetUid = String(replyToAuthorUid || '').trim();
+  let notifiedReplyAuthor = false;
+  if (effectiveParentId && UID_REGEX.test(cleanReplyTargetUid) && cleanReplyTargetUid !== myUid) {
+    const replyPreview = rawText || mediaFallback;
+    await sendNotificationBestEffort({
+      targetUid: cleanReplyTargetUid,
+      type: 'post_comment',
+      profile: myProfile,
+      postId: post.postId,
+      postOwnerUid: post.ownerUid,
+      previewText: `${COMMENT_REPLY_PREVIEW_PREFIX}${replyPreview}`.slice(0, 160)
+    }).catch(() => {});
+    notifiedReplyAuthor = true;
+  }
+  if (post.ownerUid !== myUid && (!notifiedReplyAuthor || post.ownerUid !== cleanReplyTargetUid)) {
     await sendNotificationBestEffort({
       targetUid: post.ownerUid,
       type: 'post_comment',
       profile: myProfile,
       postId: post.postId,
       postOwnerUid: post.ownerUid,
-      previewText: (cleanText || (finalType === 'gif' ? '[GIF gönderdi]' : '[Fotoğraf gönderdi]')).slice(0, 160)
+      previewText: (cleanText || mediaFallback).slice(0, 160)
     }).catch(() => {});
   }
   return commentObj;

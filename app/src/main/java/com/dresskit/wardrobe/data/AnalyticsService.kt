@@ -31,12 +31,10 @@ object AnalyticsService {
 
     private const val FIREBASE_PROJECT_ID = "dolabim-stats"
     private const val FIREBASE_API_KEY = "AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ"
-    private const val APP_VERSION = "1.43.296"
+    private const val APP_VERSION = "1.43.297"
     private const val PREFS_NAME = "dolabim_telemetry"
     private const val KEY_ENABLED = "analytics_enabled"
     private const val KEY_UID = "auth_uid"
-    private const val KEY_ID_TOKEN = "auth_id_token"
-    private const val KEY_REFRESH_TOKEN = "auth_refresh_token"
     private const val KEY_EXPIRES_AT = "auth_expires_ms"
     private const val KEY_AUTH_EMAIL = "auth_email"
     private const val KEY_EMAIL_VERIFIED = "auth_email_verified"
@@ -209,11 +207,11 @@ object AnalyticsService {
         synchronized(networkLock) {
             val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val prevUid = prefs.getString(KEY_UID, "") ?: ""
-            val nextRefresh = refreshToken.ifBlank { prefs.getString(KEY_REFRESH_TOKEN, "") ?: "" }
+            val nextRefresh = if (refreshToken.isBlank() && prevUid == uid) {
+                checkNotNull(SecureSecretStore.sessionTokens.read(prefs)) { "Oturum anahtarları okunamadı." }.refreshToken
+            } else refreshToken
             val editor = prefs.edit()
                 .putString(KEY_UID, uid)
-                .putString(KEY_ID_TOKEN, idToken)
-                .putString(KEY_REFRESH_TOKEN, nextRefresh)
                 .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + (expiresInSec - 90L).coerceAtLeast(60L) * 1000L)
                 .putString(KEY_AUTH_EMAIL, cleanEmail)
                 .putBoolean(KEY_EMAIL_VERIFIED, cleanEmail.isNotBlank() && emailVerified)
@@ -225,7 +223,7 @@ object AnalyticsService {
             if (prefs.getLong(KEY_FIRST_SEEN, 0L) !in MIN_VALID_EPOCH_MS..MAX_VALID_EPOCH_MS) {
                 editor.putLong(KEY_FIRST_SEEN, now)
             }
-            editor.apply()
+            check(SecureSecretStore.sessionTokens.write(editor, idToken, nextRefresh)) { "Oturum güvenli olarak kaydedilemedi." }
             if (prevUid != uid) {
                 synchronized(lock) {
                     profileUsername = ""
@@ -241,24 +239,38 @@ object AnalyticsService {
         val app = context.applicationContext
         appContext = app
         synchronized(networkLock) {
-            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_UID)
-                .remove(KEY_ID_TOKEN)
-                .remove(KEY_REFRESH_TOKEN)
                 .remove(KEY_EXPIRES_AT)
                 .remove(KEY_AUTH_EMAIL)
                 .remove(KEY_EMAIL_VERIFIED)
                 .remove(KEY_PROF_USER)
                 .remove(KEY_PROF_DISPLAY)
                 .remove(KEY_PROF_AVATAR)
-                .apply()
+            check(SecureSecretStore.sessionTokens.clear(editor)) { "Oturum temizlenemedi." }
             synchronized(lock) {
                 profileUsername = ""
                 profileDisplayName = ""
                 profileAvatarThumb = ""
                 activeSessionId = ""
             }
+        }
+    }
+
+    internal fun readBackupAuth(context: Context): Pair<String, String> = synchronized(networkLock) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val tokens = checkNotNull(SecureSecretStore.sessionTokens.read(prefs)) { "Oturum anahtarları okunamadı." }
+        prefs.getString(KEY_UID, "").orEmpty() to tokens.refreshToken
+    }
+
+    internal fun restoreBackupAuth(context: Context, uid: String, refreshToken: String) {
+        require(UID_REGEX.matches(uid) && refreshToken.isNotBlank()) { "Yedekteki oturum geçersiz." }
+        synchronized(networkLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit().putString(KEY_UID, uid).putLong(KEY_EXPIRES_AT, 0L)
+            if (uid != prefs.getString(KEY_UID, "")) editor.remove(KEY_AUTH_EMAIL).remove(KEY_EMAIL_VERIFIED)
+            check(SecureSecretStore.sessionTokens.write(editor, "", refreshToken)) { "Oturum güvenli olarak geri yüklenemedi." }
         }
     }
 
@@ -602,8 +614,9 @@ object AnalyticsService {
     private fun ensureAnonymousAuth(context: Context, forceRefresh: Boolean = false): Pair<String, String>? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val uid = prefs.getString(KEY_UID, "") ?: ""
-        val token = prefs.getString(KEY_ID_TOKEN, "") ?: ""
-        val refresh = prefs.getString(KEY_REFRESH_TOKEN, "") ?: ""
+        val tokens = SecureSecretStore.sessionTokens.read(prefs) ?: return null
+        val token = tokens.idToken
+        val refresh = tokens.refreshToken
         val authEmail = prefs.getString(KEY_AUTH_EMAIL, "") ?: ""
         val expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L)
 
@@ -620,12 +633,12 @@ object AnalyticsService {
                 AccountAuthService.parseRefreshTokenResponse(it.toString(), expectedUid = uid, fallbackRefreshToken = refresh)
             }
             if (parsed != null) {
-                prefs.edit()
+                val editor = prefs.edit()
                     .putString(KEY_UID, parsed.uid)
-                    .putString(KEY_ID_TOKEN, parsed.idToken)
-                    .putString(KEY_REFRESH_TOKEN, parsed.refreshToken)
                     .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + (parsed.expiresInSec - 90L).coerceAtLeast(60L) * 1000L)
-                    .apply()
+                // Even when the KeyStore is temporarily unavailable, this request can
+                // use the fresh ID token. The previous stored session is left intact.
+                SecureSecretStore.sessionTokens.write(editor, parsed.idToken, parsed.refreshToken)
                 return parsed.uid to parsed.idToken
             }
         }
@@ -643,14 +656,12 @@ object AnalyticsService {
         if (!UID_REGEX.matches(newUid) || newToken.isBlank()) return null
 
         val now = System.currentTimeMillis().coerceIn(MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000L)
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_UID, newUid)
-            .putString(KEY_ID_TOKEN, newToken)
-            .putString(KEY_REFRESH_TOKEN, newRefresh)
             .putLong(KEY_EXPIRES_AT, now + (expSec - 90).coerceAtLeast(60) * 1000L)
             .putLong(KEY_FIRST_SEEN, now)
             .putLong(KEY_LAST_SENT_SEEN, now)
-            .apply()
+        if (!SecureSecretStore.sessionTokens.write(editor, newToken, newRefresh)) return null
         return newUid to newToken
     }
 

@@ -110,13 +110,13 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Sosyal akışta uzun dikey (9:16) fotoğrafların başlık ve açıklama metinlerinin üzerine taşması sorunu giderildi.",
-        "Fotoğraf/video/GIF yükleme doğrulamaları, profil ve yedek veri koruması ile genel uygulama güvenliği güçlendirildi."
+        "Sosyal akış yorumlarına zincirli yanıtlama (cevapla), katlanabilir yanıt dizileri, gönderi sahibi rozeti, tıklanabilir @bahsetme ve yanıt bildirimleri eklendi.",
+        "Android oturum anahtarları donanım destekli şifreli depolamaya taşındı."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Fixed an issue in the social feed where tall vertical (9:16) photos could overlap post titles and captions.",
-        "Strengthened overall app security with enhanced photo/video/GIF upload checks, profile protection, and backup data safeguards."
+        "Added threaded comment replies, collapsible reply threads, post author badge, clickable @mentions, and reply notifications to social feed comments.",
+        "Migrated Android session keys to hardware-backed encrypted storage."
     )
 
     /**

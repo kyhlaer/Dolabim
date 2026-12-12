@@ -24,6 +24,7 @@ import {
 import {
   addPostComment,
   adjustCommentCount,
+  buildCommentThreads,
   buildSharePostUrl,
   canEditPostCaption,
   compressDataUrlForCloud,
@@ -32,6 +33,7 @@ import {
   deleteSocialPost,
   editPostCaption,
   editRemainingMinutes,
+  extractLeadingReplyMention,
   fetchFeedPosts,
   fetchMyNotifications,
   fetchPostCommentCount,
@@ -40,7 +42,10 @@ import {
   fetchPostLikers,
   fetchSavedPostsFresh,
   fetchSinglePost,
+  formatReplyPreviewSnippet,
   invalidateFeedBlockedCache,
+  isCommentReplyNotification,
+  isCommentThreadExpanded,
   isPostSaved,
   loadPostVideoBlobUrl,
   loadSavedPostRefs,
@@ -49,7 +54,9 @@ import {
   removeSavedPostRef,
   resolveCommentCount,
   resolveNotificationRoute,
+  resolveRootCommentId,
   SOCIAL_POST_KINDS,
+  stripCommentReplyPrefix,
   togglePostLike,
   toggleSavedPost
 } from './social-feed.js';
@@ -244,8 +251,15 @@ export function openActivityHeartModal({
                   if (n.type === 'follow_request') msg = `${actor} seni takip etmek istedi`;
                   else if (n.type === 'follow_accepted') msg = `${actor} takip isteğini kabul etti`;
                   else if (n.type === 'new_follower') msg = `${actor} seni takip etmeye başladı`;
-                  else if (n.type === 'post_like') msg = `${actor} gönderini beğendi`;
-                  else if (n.type === 'post_comment') msg = `${actor} yorum yaptı: ${n.previewText || ''}`;
+                  else if (n.type === 'post_like') msg = localizedText(lang, `${actor} gönderini beğendi`, `${actor} liked your post`);
+                  else if (n.type === 'post_comment') {
+                    if (isCommentReplyNotification(n.type, n.previewText)) {
+                      const replyBody = stripCommentReplyPrefix(n.previewText);
+                      msg = localizedText(lang, `${actor} yorumuna yanıt verdi: ${replyBody}`, `${actor} replied to your comment: ${replyBody}`);
+                    } else {
+                      msg = localizedText(lang, `${actor} gönderine yorum yaptı: ${n.previewText || ''}`, `${actor} commented on your post: ${n.previewText || ''}`);
+                    }
+                  }
                   else if (n.type === 'dm_request') msg = `${actor} sana mesaj isteği gönderdi`;
                   else if (n.type === 'dm_post_reply') msg = `${actor} gönderine özel yanıt verdi: ${n.previewText || ''}`;
                   else if (n.type === 'dm_message') msg = `${actor} mesaj gönderdi: ${n.previewText || ''}`;
@@ -909,7 +923,9 @@ export function openPostCommentsModal({
       let pendingRaf = 0;
       let baselineViewportHeight = Math.max(window.innerHeight || 0, window.visualViewport?.height || 0);
       let lastViewportWidth = window.innerWidth || 0;
-      let replyTargetHandle = '';
+      let replyTarget = null;
+      const expandedThreads = new Map();
+      let highlightedCommentId = '';
 
       const scheduleTimer = (fn, delayMs) => {
         const id = window.setTimeout(() => {
@@ -926,20 +942,40 @@ export function openPostCommentsModal({
         textInputEl.style.height = `${nextH}px`;
       };
 
+      const updateComposerPlaceholder = () => {
+        if (!textInputEl) return;
+        if (replyTarget) {
+          textInputEl.placeholder = replyTarget.handle
+            ? localizedText(lang, `${replyTarget.handle} kullanıcısına yanıt yaz...`, `Reply to ${replyTarget.handle}...`)
+            : localizedText(lang, 'Yanıt yaz...', 'Write a reply...');
+        } else {
+          textInputEl.placeholder = localizedText(lang, 'Yorum yaz...', 'Add a comment...');
+        }
+      };
+
       const updateReplyBar = () => {
+        updateComposerPlaceholder();
         if (!replyBarEl) return;
-        if (!replyTargetHandle) {
+        if (!replyTarget) {
           replyBarEl.style.display = 'none';
           replyBarEl.innerHTML = '';
           return;
         }
+        const headingText = replyTarget.handle
+          ? localizedText(lang, `${replyTarget.handle} yorumuna yanıt veriyorsun`, `Replying to ${replyTarget.handle}`)
+          : localizedText(lang, 'Yoruma yanıt veriyorsun', 'Replying to comment');
         replyBarEl.style.display = 'flex';
         replyBarEl.innerHTML = `
-          <span class="comments-reply-label">${escHtml(localizedText(lang, `Yanıtlanıyor: ${replyTargetHandle}`, `Replying to ${replyTargetHandle}`))}</span>
-          <button type="button" class="btn-icon-ghost comments-reply-clear" id="cmClearReplyBtn" aria-label="${localizedText(lang, 'Yanıtı iptal et', 'Cancel reply')}">${svgIcon('close', 14)}</button>
+          <span class="comments-reply-stripe" aria-hidden="true"></span>
+          <span class="comments-reply-icon" aria-hidden="true">${svgIcon('reply', 15)}</span>
+          <div class="comments-reply-copy">
+            <span class="comments-reply-label">${escHtml(headingText)}</span>
+            ${replyTarget.previewText ? `<span class="comments-reply-preview">${escHtml(replyTarget.previewText)}</span>` : ''}
+          </div>
+          <button type="button" class="btn-icon-ghost comments-reply-clear" id="cmClearReplyBtn" aria-label="${localizedText(lang, 'Yanıtı iptal et', 'Cancel reply')}">${svgIcon('close', 15)}</button>
         `;
         replyBarEl.querySelector('#cmClearReplyBtn')?.addEventListener('click', () => {
-          replyTargetHandle = '';
+          replyTarget = null;
           updateReplyBar();
         });
       };
@@ -1031,10 +1067,6 @@ export function openPostCommentsModal({
       textInputEl?.addEventListener('blur', handleComposerBlur);
       textInputEl?.addEventListener('input', () => {
         autoResizeCommentInput();
-        if (!textInputEl.value) {
-          replyTargetHandle = '';
-          updateReplyBar();
-        }
       });
       extGifInputEl?.addEventListener('focus', handleComposerFocus);
       extGifInputEl?.addEventListener('blur', handleComposerBlur);
@@ -1093,6 +1125,69 @@ export function openPostCommentsModal({
         if (refreshFeed) onRefreshPosts?.();
       };
 
+      const resolveMentionUid = (mention, allComments) => {
+        const clean = String(mention || '').replace(/^@+/, '').trim().toLowerCase();
+        if (!clean) return '';
+        if (String(post.ownerUsername || '').trim().toLowerCase() === clean && post.ownerUid) {
+          return post.ownerUid;
+        }
+        const found = (allComments || []).find((item) => String(item.authorUsername || '').trim().toLowerCase() === clean);
+        return found?.authorUid || '';
+      };
+
+      const buildCommentCardHtml = (c, { isReply = false, allComments = [] } = {}) => {
+        const cAuthor = c.authorUsername ? `@${c.authorUsername}` : (c.authorDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
+        const mSrc = safeCommentMediaSrc(c);
+        const canDel = c.authorUid === myUid || post.ownerUid === myUid;
+        const isPostAuthor = Boolean(c.authorUid && c.authorUid === post.ownerUid);
+        const isHighlighted = Boolean(highlightedCommentId && highlightedCommentId === c.commentId);
+        const { mention, body } = extractLeadingReplyMention(c.text || '', isReply);
+        const mentionUid = mention ? resolveMentionUid(mention, allComments) : '';
+
+        let bodyHtml = '';
+        if (isReply && mention) {
+          if (body) {
+            const mentionNode = mentionUid
+              ? `<button type="button" class="comment-mention-link" data-cm-mention-uid="${escHtml(mentionUid)}">${escHtml(mention)}</button>`
+              : `<span class="comment-mention-link is-static">${escHtml(mention)}</span>`;
+            bodyHtml = `<div class="comment-body-text is-reply">${mentionNode} ${escHtml(body)}</div>`;
+          } else {
+            const mentionNode = mentionUid
+              ? `<button type="button" class="comment-mention-only" data-cm-mention-uid="${escHtml(mentionUid)}">${svgIcon('reply', 12)} <span>${escHtml(mention)}</span></button>`
+              : `<span class="comment-mention-only is-static">${svgIcon('reply', 12)} <span>${escHtml(mention)}</span></span>`;
+            bodyHtml = `<div class="comment-mention-row">${mentionNode}</div>`;
+          }
+        } else if (c.text) {
+          bodyHtml = `<div class="comment-body-text${isReply ? ' is-reply' : ''}">${escHtml(c.text)}</div>`;
+        }
+
+        return `
+          <div class="comment-item${isReply ? ' comment-reply-item' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-comment-id="${escHtml(c.commentId)}">
+            <div data-cm-user="${escHtml(c.authorUid)}" style="cursor:pointer; flex-shrink:0;">${avatarCircleHtml(c.authorAvatar, cAuthor, isReply ? 26 : 34)}</div>
+            <div class="comment-card-main">
+              <div class="comment-card-header">
+                <div class="comment-author-wrap">
+                  <strong class="comment-author-name${isReply ? ' is-reply' : ''}" data-cm-user="${escHtml(c.authorUid)}">${escHtml(cAuthor)}</strong>
+                  ${isPostAuthor ? `<span class="comment-author-badge">${escHtml(localizedText(lang, 'Gönderi sahibi', 'Author'))}</span>` : ''}
+                </div>
+                <span class="comment-meta-right">
+                  <span class="muted-note comment-rel-time">${fmtSocialRel(c.createdAtMs)}</span>
+                  ${canDel ? `<button type="button" class="comment-del-btn" data-cm-del="${escHtml(c.commentId)}" aria-label="${localizedText(lang, 'Sil', 'Delete')}" title="${localizedText(lang, 'Sil', 'Delete')}">${svgIcon('deleteOutline', isReply ? 15 : 16)}</button>` : ''}
+                </span>
+              </div>
+              ${bodyHtml}
+              ${mSrc ? `<img class="comment-media-img${isReply ? ' is-reply' : ''}" src="${escHtml(mSrc)}" alt="" />` : ''}
+              <div class="comment-footer-actions">
+                <button type="button" class="comment-reply-btn${isReply ? ' is-reply' : ''}" data-cm-reply-id="${escHtml(c.commentId)}" title="${localizedText(lang, 'Yanıtla', 'Reply')}">
+                  ${svgIcon('reply', isReply ? 13 : 14)}
+                  <span>${localizedText(lang, 'Yanıtla', 'Reply')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
       const renderComments = (comments, { syncCount = false, refreshFeed = false } = {}) => {
         if (syncCount) {
           syncCommentCountUi(comments.length, refreshFeed);
@@ -1103,25 +1198,33 @@ export function openPostCommentsModal({
           listEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'İlk yorumu sen yap, fotoğraf veya GIF gönder!', 'Write the first comment or send a photo/GIF!')}</div>`;
           return;
         }
-        listEl.innerHTML = comments.map((c) => {
-          const cAuthor = c.authorUsername ? `@${c.authorUsername}` : (c.authorDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
-          const mSrc = safeCommentMediaSrc(c);
-          const canDel = c.authorUid === myUid || post.ownerUid === myUid;
+        const threads = buildCommentThreads(comments);
+        listEl.innerHTML = threads.map((thread) => {
+          const parent = thread.parent;
+          const replies = thread.replies;
+          const isExpanded = isCommentThreadExpanded(parent.commentId, replies.length, expandedThreads);
+          const toggleLabel = isExpanded
+            ? localizedText(lang, 'Yanıtları gizle', 'Hide replies')
+            : localizedText(
+              lang,
+              `${replies.length} yanıtı gör`,
+              replies.length === 1 ? 'View 1 reply' : `View ${replies.length} replies`
+            );
           return `
-            <div class="comment-item">
-              <div data-cm-user="${escHtml(c.authorUid)}" style="cursor:pointer;">${avatarCircleHtml(c.authorAvatar, cAuthor, 34)}</div>
-              <div style="flex:1; min-width:0;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                  <strong style="font-size:12px; cursor:pointer;" data-cm-user="${escHtml(c.authorUid)}">${escHtml(cAuthor)}</strong>
-                  <span class="muted-note" style="font-size:10.5px; display:inline-flex; align-items:center; gap:6px;">
-                    ${fmtSocialRel(c.createdAtMs)}
-                    <button type="button" class="link-btn" data-cm-reply="${escHtml(cAuthor)}" title="${localizedText(lang, 'Yanıtla', 'Reply')}" style="color:var(--ink-muted); font-size:11px;">${localizedText(lang, 'Yanıtla', 'Reply')}</button>
-                    ${canDel ? `<button type="button" class="link-btn" data-cm-del="${escHtml(c.commentId)}" style="color:var(--danger);">✕</button>` : ''}
-                  </span>
-                </div>
-                ${c.text ? `<div style="font-size:13px; margin-top:3px; line-height:1.4; word-break:break-word;">${escHtml(c.text)}</div>` : ''}
-                ${mSrc ? `<img class="comment-media-img" src="${escHtml(mSrc)}" alt="" />` : ''}
-              </div>
+            <div class="comment-thread-group" data-thread-root="${escHtml(parent.commentId)}">
+              ${buildCommentCardHtml(parent, { isReply: false, allComments: comments })}
+              ${replies.length ? `
+                ${isExpanded ? `
+                  <div class="comment-replies-list">
+                    ${replies.map((r) => buildCommentCardHtml(r, { isReply: true, allComments: comments })).join('')}
+                  </div>
+                ` : ''}
+                <button type="button" class="comment-thread-toggle${isExpanded ? ' is-expanded' : ''}" data-thread-toggle="${escHtml(parent.commentId)}" aria-expanded="${isExpanded}">
+                  <span class="comment-thread-dash" aria-hidden="true"></span>
+                  <span>${escHtml(toggleLabel)}</span>
+                  ${svgIcon(isExpanded ? 'chevronUp' : 'chevronDown', 15)}
+                </button>
+              ` : ''}
             </div>
           `;
         }).join('');
@@ -1147,6 +1250,12 @@ export function openPostCommentsModal({
             });
           }
         });
+        listEl.querySelectorAll('[data-cm-mention-uid]').forEach((btn) => btn.addEventListener('click', () => {
+          const uid = btn.dataset.cmMentionUid;
+          if (!uid) return;
+          wrappedClose();
+          onOpenPublicProfile?.(uid, false);
+        }));
         listEl.querySelectorAll('.comment-media-img').forEach((imgEl) => {
           imgEl.style.cursor = 'zoom-in';
           imgEl.addEventListener('click', () => {
@@ -1155,15 +1264,23 @@ export function openPostCommentsModal({
             openZoomablePhotoLightbox({ photos: [src], initialIndex: 0, lang });
           });
         });
-        listEl.querySelectorAll('[data-cm-reply]').forEach((btn) => btn.addEventListener('click', () => {
-          const handle = btn.dataset.cmReply || '';
-          if (!textInputEl || !handle) return;
-          const prefix = `${handle} `;
-          replyTargetHandle = handle;
+        listEl.querySelectorAll('[data-cm-reply-id]').forEach((btn) => btn.addEventListener('click', () => {
+          const targetId = btn.dataset.cmReplyId || '';
+          const targetComment = comments.find((item) => item.commentId === targetId);
+          if (!textInputEl || !targetComment) return;
+          const handle = targetComment.authorUsername
+            ? `@${targetComment.authorUsername}`
+            : (targetComment.authorDisplayName || '');
+          replyTarget = {
+            commentId: targetComment.commentId,
+            rootCommentId: resolveRootCommentId(targetComment),
+            authorUid: targetComment.authorUid || '',
+            authorUsername: targetComment.authorUsername || '',
+            authorDisplayName: targetComment.authorDisplayName || '',
+            handle,
+            previewText: formatReplyPreviewSnippet(targetComment, lang)
+          };
           updateReplyBar();
-          if (!textInputEl.value.startsWith(prefix)) {
-            textInputEl.value = `${prefix}${textInputEl.value}`.slice(0, 500);
-          }
           autoResizeCommentInput();
           textInputEl.focus();
           const len = textInputEl.value.length;
@@ -1172,10 +1289,24 @@ export function openPostCommentsModal({
           }
           handleComposerFocus();
         }));
+        listEl.querySelectorAll('[data-thread-toggle]').forEach((btn) => btn.addEventListener('click', () => {
+          const rootId = btn.dataset.threadToggle;
+          if (!rootId) return;
+          const thread = threads.find((t) => t.parent.commentId === rootId);
+          const count = thread?.replies?.length || 0;
+          const cur = isCommentThreadExpanded(rootId, count, expandedThreads);
+          expandedThreads.set(rootId, !cur);
+          renderComments(comments);
+        }));
         listEl.querySelectorAll('[data-cm-del]').forEach((btn) => btn.addEventListener('click', async () => {
+          const delId = btn.dataset.cmDel;
           try {
-            await deletePostComment(post, btn.dataset.cmDel);
-            comments = comments.filter((x) => x.commentId !== btn.dataset.cmDel);
+            await deletePostComment(post, delId);
+            comments = comments.filter((x) => x.commentId !== delId);
+            if (replyTarget && (replyTarget.commentId === delId || replyTarget.rootCommentId === delId)) {
+              replyTarget = null;
+              updateReplyBar();
+            }
             syncCommentCountUi(adjustCommentCount(currentCommentCount, -1), true);
             renderComments(comments);
           } catch (err) {
@@ -1261,6 +1392,7 @@ export function openPostCommentsModal({
         );
         if (!ok) return;
         const text = textInputEl?.value || '';
+        const activeReply = replyTarget;
         sending = true;
         try {
           const added = await addPostComment({
@@ -1269,20 +1401,38 @@ export function openPostCommentsModal({
             text,
             mediaType,
             mediaBase64,
-            mediaUrl
+            mediaUrl,
+            replyToCommentId: activeReply?.rootCommentId || '',
+            replyToAuthorUid: activeReply?.authorUid || '',
+            replyToUsername: activeReply?.authorUsername || ''
           });
           comments = [...comments, added];
+          if (added.parentCommentId) {
+            expandedThreads.set(added.parentCommentId, true);
+          }
+          highlightedCommentId = added.commentId;
           syncCommentCountUi(adjustCommentCount(currentCommentCount, +1), true);
           renderComments(comments);
           if (textInputEl) {
             textInputEl.value = '';
             autoResizeCommentInput();
           }
-          replyTargetHandle = '';
+          replyTarget = null;
           updateReplyBar();
           mediaType = 'none'; mediaBase64 = ''; mediaUrl = '';
           updateDraftPreview();
-          listEl.scrollTop = listEl.scrollHeight;
+          const addedNode = listEl.querySelector(`[data-comment-id="${CSS.escape(added.commentId)}"]`);
+          if (addedNode && typeof addedNode.scrollIntoView === 'function') {
+            addedNode.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } else {
+            listEl.scrollTop = listEl.scrollHeight;
+          }
+          scheduleTimer(() => {
+            if (highlightedCommentId === added.commentId) {
+              highlightedCommentId = '';
+              listEl.querySelectorAll('.comment-item.is-highlighted').forEach((n) => n.classList.remove('is-highlighted'));
+            }
+          }, 1400);
         } catch (err) {
           if (err?.code === 'USERNAME_REQUIRED' || String(err?.message || '').startsWith('USERNAME_REQUIRED:')) {
             await requireUsernameOrPrompt({ openModal, showToast, lang, appState, photoMap, onProfileUpdated });

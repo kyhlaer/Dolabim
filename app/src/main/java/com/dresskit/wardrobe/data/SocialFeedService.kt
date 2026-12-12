@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.util.Base64
 import com.dresskit.wardrobe.model.ClothingItem
+import com.dresskit.wardrobe.model.CommentThread
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.PostLiker
@@ -50,6 +51,11 @@ object SocialFeedService {
         "https://firestore.googleapis.com/v1/projects/$FIREBASE_PROJECT_ID/databases/(default)/documents"
     private val ALLOWED_HOSTS = setOf("firestore.googleapis.com")
     private val POST_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,48}$")
+    private val REPLY_COMMENT_ID_REGEX = Regex("^c_r[A-Za-z0-9]{10}_([A-Za-z0-9_-]{1,48})$")
+    private val LEADING_MENTION_REGEX = Regex("^@([a-zA-Z0-9][a-zA-Z0-9_.]{1,22}[a-zA-Z0-9])(?:\\s+([\\s\\S]*))?$")
+    private const val REPLY_NONCE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+    const val COMMENT_REPLY_PREVIEW_PREFIX = "↩ "
+    const val AUTO_EXPAND_REPLY_THRESHOLD = 2
     private const val MIN_VALID_EPOCH_MS = 1700000000001L
     private const val MAX_VALID_EPOCH_MS = 4102444800000L
     private const val VIDEO_CHUNK_BYTES = 500_000
@@ -942,6 +948,116 @@ object SocialFeedService {
     fun adjustCommentCount(currentCount: Int, delta: Int): Int =
         (currentCount + delta).coerceAtLeast(0)
 
+    fun parseParentCommentIdFromId(commentId: String): String {
+        val m = REPLY_COMMENT_ID_REGEX.matchEntire(commentId.trim()) ?: return ""
+        return m.groupValues[1]
+    }
+
+    fun resolveRootCommentId(comment: PostCommentData): String =
+        comment.parentCommentId.trim()
+            .ifBlank { parseParentCommentIdFromId(comment.commentId) }
+            .ifBlank { comment.commentId.trim() }
+
+    fun buildReplyCommentId(rootCommentId: String, nonceOverride: String? = null): String {
+        val trimmed = rootCommentId.trim()
+        val root = parseParentCommentIdFromId(trimmed).ifBlank { trimmed }
+        if (!root.matches(Regex("^[A-Za-z0-9_-]{1,34}$"))) return randomId("c_")
+        val nonce = if (nonceOverride != null && nonceOverride.matches(Regex("^[A-Za-z0-9]{10}$"))) {
+            nonceOverride
+        } else {
+            val rnd = SecureRandom()
+            buildString(10) {
+                repeat(10) { append(REPLY_NONCE_CHARS[rnd.nextInt(REPLY_NONCE_CHARS.length)]) }
+            }
+        }
+        val candidate = "c_r${nonce}_$root"
+        return if (candidate.length <= 48) candidate else randomId("c_")
+    }
+
+    fun composeReplyStoredText(rawText: String, replyToUsername: String): String {
+        val trimmed = rawText.trim()
+        val cleanUser = SocialProfileService.normalizeUsername(replyToUsername)
+        val mention = if (cleanUser.isNotBlank()) "@$cleanUser" else ""
+        if (mention.isBlank()) return trimmed.take(500)
+        if (trimmed.isEmpty()) return mention.take(500)
+        if (
+            trimmed.equals(mention, ignoreCase = true) ||
+            trimmed.startsWith("$mention ", ignoreCase = true) ||
+            trimmed.startsWith("$mention\n", ignoreCase = true)
+        ) {
+            return trimmed.take(500)
+        }
+        return "$mention $trimmed".take(500)
+    }
+
+    fun extractLeadingReplyMention(text: String, isReply: Boolean): Pair<String?, String> {
+        if (!isReply) return null to text
+        val trimmed = text.trimStart()
+        val match = LEADING_MENTION_REGEX.matchEntire(trimmed) ?: return null to text
+        return "@${match.groupValues[1]}" to match.groupValues[2].trim()
+    }
+
+    fun buildCommentThreads(comments: List<PostCommentData>): List<CommentThread> {
+        if (comments.isEmpty()) return emptyList()
+        val sorted = comments
+            .map { c ->
+                val effectiveParent = c.parentCommentId.trim().ifBlank { parseParentCommentIdFromId(c.commentId) }
+                if (effectiveParent == c.parentCommentId) c else c.copy(parentCommentId = effectiveParent)
+            }
+            .sortedWith(compareBy<PostCommentData> { it.createdAtMs }.thenBy { it.commentId })
+
+        val topLevelIds = sorted.asSequence()
+            .filter { it.parentCommentId.isBlank() }
+            .map { it.commentId }
+            .toHashSet()
+
+        val repliesByParent = LinkedHashMap<String, MutableList<PostCommentData>>()
+        val topEntries = ArrayList<PostCommentData>()
+
+        for (c in sorted) {
+            if (c.parentCommentId.isNotBlank() && c.parentCommentId in topLevelIds) {
+                repliesByParent.getOrPut(c.parentCommentId) { ArrayList() }.add(c)
+            } else {
+                topEntries.add(c)
+            }
+        }
+
+        return topEntries.map { parent ->
+            CommentThread(
+                parent = parent,
+                replies = repliesByParent[parent.commentId]?.toList().orEmpty()
+            )
+        }
+    }
+
+    fun isCommentThreadExpanded(
+        rootCommentId: String,
+        replyCount: Int,
+        overrides: Map<String, Boolean>
+    ): Boolean {
+        if (replyCount <= 0) return false
+        overrides[rootCommentId]?.let { return it }
+        return replyCount <= AUTO_EXPAND_REPLY_THRESHOLD
+    }
+
+    fun isCommentReplyNotification(type: String, previewText: String): Boolean =
+        type == "post_comment" && previewText.startsWith(COMMENT_REPLY_PREVIEW_PREFIX)
+
+    fun stripCommentReplyPrefix(previewText: String): String =
+        previewText.removePrefix(COMMENT_REPLY_PREVIEW_PREFIX).trim()
+
+    fun formatReplyPreviewSnippet(comment: PostCommentData, isTurkish: Boolean): String {
+        val isReply = comment.parentCommentId.isNotBlank() || parseParentCommentIdFromId(comment.commentId).isNotBlank()
+        val (_, body) = extractLeadingReplyMention(comment.text, isReply)
+        val clean = body.replace(Regex("\\s+"), " ").trim()
+        if (clean.isNotEmpty()) return clean.take(80)
+        return when (comment.mediaType) {
+            "gif" -> "[GIF]"
+            "image" -> if (isTurkish) "[Fotoğraf]" else "[Photo]"
+            else -> ""
+        }
+    }
+
     suspend fun fetchPostCommentCount(context: Context, post: SocialPostData): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -991,7 +1107,10 @@ object SocialFeedService {
         text: String,
         mediaType: String, // "none" | "image" | "gif"
         mediaBase64: String,
-        mediaUrl: String
+        mediaUrl: String,
+        replyToCommentId: String = "",
+        replyToAuthorUid: String = "",
+        replyToUsername: String = ""
     ): Result<PostCommentData> = withContext(Dispatchers.IO) {
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
@@ -1000,7 +1119,7 @@ object SocialFeedService {
         if (!SocialProfileService.isValidUsername(cleanUser)) {
             return@withContext Result.failure(IllegalStateException("USERNAME_REQUIRED:Yorum yapmak için önce bir kullanıcı adı oluşturmalısın"))
         }
-        val cleanText = text.trim().take(500)
+        val rawText = text.trim()
         val validMediaType = if (mediaType in setOf("none", "image", "gif")) mediaType else "none"
         val cleanB64 = when (validMediaType) {
             "image" -> compressImageDataUrl(mediaBase64, maxBytesChars = 240_000, maxSide = 720).orEmpty()
@@ -1011,7 +1130,7 @@ object SocialFeedService {
             mediaUrl.trim().take(600)
         } else ""
 
-        if (cleanText.isEmpty() && cleanB64.isEmpty() && cleanUrl.isEmpty()) {
+        if (rawText.isEmpty() && cleanB64.isEmpty() && cleanUrl.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Yorum yazısı, fotoğraf veya GIF seçmelisin"))
         }
 
@@ -1021,7 +1140,18 @@ object SocialFeedService {
             else -> "none"
         }
 
-        val commentId = randomId("c_")
+        val cleanTargetCommentId = replyToCommentId.trim()
+        val rootParentId = if (cleanTargetCommentId.isNotBlank()) {
+            parseParentCommentIdFromId(cleanTargetCommentId).ifBlank { cleanTargetCommentId }
+        } else ""
+        val commentId = if (rootParentId.isNotBlank()) buildReplyCommentId(rootParentId) else randomId("c_")
+        val effectiveParentId = parseParentCommentIdFromId(commentId)
+        val cleanText = if (effectiveParentId.isNotBlank()) {
+            composeReplyStoredText(rawText, replyToUsername)
+        } else {
+            rawText.take(500)
+        }
+
         val nowMs = safeNowMs()
         val fields = JSONObject()
             .put("commentId", strVal(commentId))
@@ -1047,9 +1177,29 @@ object SocialFeedService {
             return@withContext Result.failure(IllegalStateException(SocialProfileService.formatFsError(code, body, "Yorum gönderilemedi")))
         }
 
-        AnalyticsService.trackFeature("post_comment", finalType)
-        if (post.ownerUid != myUid) {
-            val preview = cleanText.ifBlank { if (finalType == "gif") "[GIF gönderdi]" else "[Fotoğraf gönderdi]" }
+        AnalyticsService.trackFeature("post_comment", if (effectiveParentId.isNotBlank()) "reply_$finalType" else finalType)
+        val mediaFallback = if (finalType == "gif") "[GIF gönderdi]" else "[Fotoğraf gönderdi]"
+        val cleanReplyTargetUid = replyToAuthorUid.trim()
+        var notifiedReplyAuthor = false
+        if (
+            effectiveParentId.isNotBlank() &&
+            cleanReplyTargetUid.matches(Regex("^[A-Za-z0-9_-]{1,128}$")) &&
+            cleanReplyTargetUid != myUid
+        ) {
+            val replyPreview = rawText.ifBlank { mediaFallback }
+            sendNotificationBestEffort(
+                context = context,
+                targetUid = cleanReplyTargetUid,
+                type = "post_comment",
+                myProfile = myProfile,
+                postId = post.postId,
+                postOwnerUid = post.ownerUid,
+                previewText = "$COMMENT_REPLY_PREVIEW_PREFIX$replyPreview".take(160)
+            )
+            notifiedReplyAuthor = true
+        }
+        if (post.ownerUid != myUid && (!notifiedReplyAuthor || post.ownerUid != cleanReplyTargetUid)) {
+            val preview = cleanText.ifBlank { mediaFallback }
             sendNotificationBestEffort(
                 context = context,
                 targetUid = post.ownerUid,
@@ -1073,7 +1223,8 @@ object SocialFeedService {
                 mediaType = finalType,
                 mediaBase64 = cleanB64,
                 mediaUrl = cleanUrl,
-                createdAtMs = nowMs
+                createdAtMs = nowMs,
+                parentCommentId = effectiveParentId
             )
         )
     }
@@ -1317,6 +1468,7 @@ object SocialFeedService {
         val pid = fsString(f, "postId")
         val auid = fsString(f, "authorUid")
         if (cid.isBlank() || pid.isBlank() || auid.isBlank()) return null
+        val explicitParent = fsString(f, "parentCommentId").trim()
         return PostCommentData(
             commentId = cid,
             postId = pid,
@@ -1328,7 +1480,8 @@ object SocialFeedService {
             mediaType = fsString(f, "mediaType").ifBlank { "none" },
             mediaBase64 = fsString(f, "mediaBase64"),
             mediaUrl = fsString(f, "mediaUrl"),
-            createdAtMs = fsLong(f, "createdAtMs")
+            createdAtMs = fsLong(f, "createdAtMs"),
+            parentCommentId = explicitParent.ifBlank { parseParentCommentIdFromId(cid) }
         )
     }
 

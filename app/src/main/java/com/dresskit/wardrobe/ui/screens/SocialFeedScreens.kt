@@ -103,6 +103,8 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Gif
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -142,10 +144,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
@@ -156,8 +161,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -177,6 +187,7 @@ import com.dresskit.wardrobe.data.WardrobeRepository
 import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingCategory
 import com.dresskit.wardrobe.model.ClothingItem
+import com.dresskit.wardrobe.model.CommentReplyTarget
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.Outfit
 import com.dresskit.wardrobe.model.PostCommentData
@@ -198,6 +209,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -587,8 +599,21 @@ fun ActivityHeartDialog(
                                     "follow_request" -> "$actor seni takip etmek istedi"
                                     "follow_accepted" -> "$actor takip isteğini kabul etti"
                                     "new_follower" -> "$actor seni takip etmeye başladı"
-                                    "post_like" -> "$actor gönderini beğendi"
-                                    "post_comment" -> "$actor gönderine yorum yaptı: ${n.previewText}"
+                                    "post_like" -> localizedText(lang, "$actor gönderini beğendi", "$actor liked your post")
+                                    "post_comment" -> if (SocialFeedService.isCommentReplyNotification(n.type, n.previewText)) {
+                                        val replyBody = SocialFeedService.stripCommentReplyPrefix(n.previewText)
+                                        localizedText(
+                                            lang,
+                                            "$actor yorumuna yanıt verdi: $replyBody",
+                                            "$actor replied to your comment: $replyBody"
+                                        )
+                                    } else {
+                                        localizedText(
+                                            lang,
+                                            "$actor gönderine yorum yaptı: ${n.previewText}",
+                                            "$actor commented on your post: ${n.previewText}"
+                                        )
+                                    }
                                     "dm_request" -> "$actor sana mesaj isteği gönderdi"
                                     "dm_post_reply" -> "$actor gönderine özel yanıt verdi: ${n.previewText}"
                                     "dm_message" -> "$actor mesaj gönderdi: ${n.previewText}"
@@ -2546,7 +2571,9 @@ fun PostCommentsDialog(
     var comments by remember { mutableStateOf<List<PostCommentData>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
-    var replyTargetHandle by remember { mutableStateOf<String?>(null) }
+    var replyTarget by remember { mutableStateOf<CommentReplyTarget?>(null) }
+    val expandedThreads = remember(post.postId) { mutableStateMapOf<String, Boolean>() }
+    var highlightedCommentId by remember { mutableStateOf<String?>(null) }
     var mediaType by remember { mutableStateOf("none") } // "none" | "image" | "gif"
     var mediaBase64 by remember { mutableStateOf("") }
     var mediaUrl by remember { mutableStateOf("") }
@@ -2684,6 +2711,49 @@ fun PostCommentsDialog(
             onLikeStateChanged(cnt, liked)
         }
         loading = false
+    }
+
+    LaunchedEffect(highlightedCommentId) {
+        if (highlightedCommentId != null) {
+            delay(1400L)
+            highlightedCommentId = null
+        }
+    }
+
+    val commentThreads = remember(comments) { SocialFeedService.buildCommentThreads(comments) }
+    val resolveMentionUid: (String) -> String? = { mention ->
+        val clean = mention.removePrefix("@").trim()
+        if (clean.isBlank()) {
+            null
+        } else if (post.ownerUsername.equals(clean, ignoreCase = true) && post.ownerUid.isNotBlank()) {
+            post.ownerUid
+        } else {
+            comments.firstOrNull { it.authorUsername.equals(clean, ignoreCase = true) }?.authorUid
+        }
+    }
+    val selectReplyTarget: (PostCommentData) -> Unit = { targetComment ->
+        replyTarget = CommentReplyTarget(
+            commentId = targetComment.commentId,
+            rootCommentId = SocialFeedService.resolveRootCommentId(targetComment),
+            authorUid = targetComment.authorUid,
+            authorUsername = targetComment.authorUsername,
+            authorDisplayName = targetComment.authorDisplayName,
+            previewText = SocialFeedService.formatReplyPreviewSnippet(targetComment, lang == AppLanguage.TR)
+        )
+        commentFocusRequester.requestFocus()
+        keyboardController?.show()
+    }
+    val deleteCommentItem: (PostCommentData) -> Unit = { targetComment ->
+        scope.launch {
+            SocialFeedService.deleteComment(context, post, targetComment.commentId).onSuccess {
+                comments = comments.filterNot { it.commentId == targetComment.commentId }
+                if (replyTarget?.commentId == targetComment.commentId || replyTarget?.rootCommentId == targetComment.commentId) {
+                    replyTarget = null
+                }
+                displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, -1)
+                onCommentCountChanged(displayedCommentCount)
+            }
+        }
     }
 
     Dialog(
@@ -3207,110 +3277,118 @@ fun PostCommentsDialog(
                                     modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
                                 )
                             } else {
+                                val guideColor = DressKitStyle.borderColor()
                                 LazyColumn(
                                     state = commentsListState,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(comments, key = { it.commentId }) { c ->
-                                        val cAuthor = c.authorDisplayName.ifBlank { c.authorUsername.ifBlank { "Kullanıcı" } }
-                                        val cHandle = if (c.authorUsername.isNotBlank()) "@${c.authorUsername}" else cAuthor
-                                        val canDel = c.authorUid == myUid || post.ownerUid == myUid
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = DressKitStyle.secondarySurface(),
-                                            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
-                                            modifier = Modifier.fillMaxWidth()
+                                    items(commentThreads, key = { it.parent.commentId }) { thread ->
+                                        val parent = thread.parent
+                                        val replies = thread.replies
+                                        val isExpanded = SocialFeedService.isCommentThreadExpanded(
+                                            rootCommentId = parent.commentId,
+                                            replyCount = replies.size,
+                                            overrides = expandedThreads
+                                        )
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(10.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                verticalAlignment = Alignment.Top
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(CircleShape)
-                                                        .combinedClickable(
-                                                            onClick = { onOpenProfileUid(c.authorUid) },
-                                                            onLongClick = {
-                                                                zoomAvatarTarget = AvatarZoomRequest(
-                                                                    uid = c.authorUid,
-                                                                    avatarBase64 = c.authorAvatar,
-                                                                    displayName = cAuthor,
-                                                                    username = c.authorUsername
-                                                                )
-                                                            }
-                                                        )
-                                                ) {
-                                                    UserAvatarCircle(avatarBase64 = c.authorAvatar, displayName = cAuthor, size = 34.dp)
-                                                }
-                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Text(
-                                                            text = cHandle,
-                                                            color = primaryInk,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 12.sp,
-                                                            modifier = Modifier.clickable { onOpenProfileUid(c.authorUid) }
-                                                        )
-                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                            Text(fmtSocialRel(c.createdAtMs), color = secondaryInk, fontSize = 10.sp)
-                                                            Text(
-                                                                text = localizedText(lang, "Yanıtla", "Reply"),
-                                                                color = secondaryInk,
-                                                                fontSize = 11.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                                modifier = Modifier.clickable {
-                                                                    val prefix = "$cHandle "
-                                                                    replyTargetHandle = cHandle
-                                                                    if (!textInput.startsWith(prefix)) {
-                                                                        textInput = "$prefix$textInput".take(500)
-                                                                    }
-                                                                    commentFocusRequester.requestFocus()
-                                                                    keyboardController?.show()
+                                            CommentItemCard(
+                                                comment = parent,
+                                                postOwnerUid = post.ownerUid,
+                                                myUid = myUid,
+                                                lang = lang,
+                                                isReply = false,
+                                                isHighlighted = highlightedCommentId == parent.commentId,
+                                                onOpenProfileUid = onOpenProfileUid,
+                                                onResolveMentionUid = resolveMentionUid,
+                                                onZoomAvatar = { zoomAvatarTarget = it },
+                                                onZoomPhoto = { inspectLightbox = PhotoLightboxRequest(photos = listOf(it), initialIndex = 0) },
+                                                onReply = { selectReplyTarget(parent) },
+                                                onDelete = { deleteCommentItem(parent) }
+                                            )
+
+                                            if (replies.isNotEmpty()) {
+                                                if (isExpanded) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(start = 22.dp)
+                                                            .drawBehind {
+                                                                val lineX = 1.dp.toPx()
+                                                                val inset = 4.dp.toPx()
+                                                                if (size.height > inset * 2f) {
+                                                                    drawLine(
+                                                                        color = guideColor,
+                                                                        start = Offset(lineX, inset),
+                                                                        end = Offset(lineX, size.height - inset),
+                                                                        strokeWidth = 2.dp.toPx(),
+                                                                        cap = StrokeCap.Round
+                                                                    )
                                                                 }
-                                                            )
-                                                            if (canDel) {
-                                                                Icon(
-                                                                    Icons.Outlined.DeleteOutline,
-                                                                    contentDescription = localizedText(lang, "Sil", "Delete"),
-                                                                    tint = Color(0xFFF43F5E),
-                                                                    modifier = Modifier.size(16.dp).clickable {
-                                                                        scope.launch {
-                                                                            SocialFeedService.deleteComment(context, post, c.commentId).onSuccess {
-                                                                                comments = comments.filterNot { it.commentId == c.commentId }
-                                                                                displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, -1)
-                                                                                onCommentCountChanged(displayedCommentCount)
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                )
                                                             }
+                                                            .padding(start = 12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        replies.forEach { reply ->
+                                                            CommentItemCard(
+                                                                comment = reply,
+                                                                postOwnerUid = post.ownerUid,
+                                                                myUid = myUid,
+                                                                lang = lang,
+                                                                isReply = true,
+                                                                isHighlighted = highlightedCommentId == reply.commentId,
+                                                                onOpenProfileUid = onOpenProfileUid,
+                                                                onResolveMentionUid = resolveMentionUid,
+                                                                onZoomAvatar = { zoomAvatarTarget = it },
+                                                                onZoomPhoto = { inspectLightbox = PhotoLightboxRequest(photos = listOf(it), initialIndex = 0) },
+                                                                onReply = { selectReplyTarget(reply) },
+                                                                onDelete = { deleteCommentItem(reply) }
+                                                            )
                                                         }
                                                     }
-                                                    if (c.text.isNotBlank()) {
-                                                        Text(c.text, color = primaryInk, fontSize = 13.sp)
-                                                    }
-                                                    if (c.mediaBase64.isNotBlank() || c.mediaUrl.isNotBlank()) {
-                                                        CommentMediaPreview(
-                                                            dataUrl = c.mediaBase64,
-                                                            remoteUrl = c.mediaUrl,
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .heightIn(min = 96.dp, max = 180.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .let { mod ->
-                                                                    if (c.mediaBase64.startsWith("data:image/") && !c.mediaBase64.startsWith("data:image/gif;")) {
-                                                                        mod.clickable { inspectLightbox = PhotoLightboxRequest(photos = listOf(c.mediaBase64), initialIndex = 0) }
-                                                                    } else mod
-                                                                }
-                                                        )
-                                                    }
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier
+                                                        .padding(start = 22.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            expandedThreads[parent.commentId] = !isExpanded
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 3.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(18.dp)
+                                                            .height(1.5.dp)
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(guideColor)
+                                                    )
+                                                    Text(
+                                                        text = if (isExpanded) {
+                                                            localizedText(lang, "Yanıtları gizle", "Hide replies")
+                                                        } else {
+                                                            localizedText(
+                                                                lang,
+                                                                "${replies.size} yanıtı gör",
+                                                                if (replies.size == 1) "View 1 reply" else "View ${replies.size} replies"
+                                                            )
+                                                        },
+                                                        color = if (isExpanded) secondaryInk else DressKitStyle.accentColor(),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Icon(
+                                                        imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                                        contentDescription = null,
+                                                        tint = if (isExpanded) secondaryInk else DressKitStyle.accentColor(),
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
                                                 }
                                             }
                                         }
@@ -3405,34 +3483,76 @@ fun PostCommentsDialog(
                             }
                         }
 
-                        replyTargetHandle?.let { replyHandle ->
-                            Row(
+                        replyTarget?.let { target ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = DressKitStyle.secondarySurface(),
+                                border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(DressKitStyle.secondarySurface().copy(alpha = 0.72f))
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
                             ) {
-                                Text(
-                                    text = localizedText(lang, "Yanıtlanıyor: $replyHandle", "Replying to $replyHandle"),
-                                    color = DressKitStyle.accentColor(),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { replyTargetHandle = null },
-                                    modifier = Modifier.size(24.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(if (target.previewText.isNotBlank()) 30.dp else 18.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(DressKitStyle.accentColor())
+                                    )
                                     Icon(
-                                        Icons.Outlined.Close,
-                                        contentDescription = localizedText(lang, "Yanıtı iptal et", "Cancel reply"),
-                                        tint = secondaryInk,
+                                        imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                        contentDescription = null,
+                                        tint = DressKitStyle.accentColor(),
                                         modifier = Modifier.size(15.dp)
                                     )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = if (target.handle.isNotBlank()) {
+                                                localizedText(
+                                                    lang,
+                                                    "${target.handle} yorumuna yanıt veriyorsun",
+                                                    "Replying to ${target.handle}"
+                                                )
+                                            } else {
+                                                localizedText(lang, "Yoruma yanıt veriyorsun", "Replying to comment")
+                                            },
+                                            color = DressKitStyle.accentColor(),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (target.previewText.isNotBlank()) {
+                                            Text(
+                                                text = target.previewText,
+                                                color = secondaryInk,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { replyTarget = null },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Close,
+                                            contentDescription = localizedText(lang, "Yanıtı iptal et", "Cancel reply"),
+                                            tint = secondaryInk,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3482,8 +3602,19 @@ fun PostCommentsDialog(
                                         contentAlignment = Alignment.CenterStart
                                     ) {
                                         if (textInput.isEmpty()) {
+                                            val placeholderText = replyTarget?.let { target ->
+                                                if (target.handle.isNotBlank()) {
+                                                    localizedText(
+                                                        lang,
+                                                        "${target.handle} kullanıcısına yanıt yaz...",
+                                                        "Reply to ${target.handle}..."
+                                                    )
+                                                } else {
+                                                    localizedText(lang, "Yanıt yaz...", "Write a reply...")
+                                                }
+                                            } ?: localizedText(lang, "Yorum yaz...", "Add a comment...")
                                             Text(
-                                                text = localizedText(lang, "Yorum yaz...", "Add a comment..."),
+                                                text = placeholderText,
                                                 color = secondaryInk,
                                                 fontSize = 13.sp,
                                                 maxLines = 1,
@@ -3494,7 +3625,6 @@ fun PostCommentsDialog(
                                             value = textInput,
                                             onValueChange = { next ->
                                                 textInput = next.take(500)
-                                                if (next.isEmpty()) replyTargetHandle = null
                                             },
                                             singleLine = false,
                                             maxLines = 4,
@@ -3523,6 +3653,7 @@ fun PostCommentsDialog(
                                                 return@clickable
                                             }
                                             sending = true
+                                            val activeReply = replyTarget
                                             scope.launch {
                                                 SocialFeedService.addComment(
                                                     context = context,
@@ -3531,18 +3662,33 @@ fun PostCommentsDialog(
                                                     text = textInput,
                                                     mediaType = mediaType,
                                                     mediaBase64 = mediaBase64,
-                                                    mediaUrl = mediaUrl
+                                                    mediaUrl = mediaUrl,
+                                                    replyToCommentId = activeReply?.rootCommentId.orEmpty(),
+                                                    replyToAuthorUid = activeReply?.authorUid.orEmpty(),
+                                                    replyToUsername = activeReply?.authorUsername.orEmpty()
                                                 ).onSuccess { created ->
-                                                    comments = comments + created
+                                                    val nextComments = comments + created
+                                                    comments = nextComments
+                                                    if (created.parentCommentId.isNotBlank()) {
+                                                        expandedThreads[created.parentCommentId] = true
+                                                    }
+                                                    highlightedCommentId = created.commentId
                                                     displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, +1)
                                                     onCommentCountChanged(displayedCommentCount)
                                                     textInput = ""
-                                                    replyTargetHandle = null
+                                                    replyTarget = null
                                                     mediaType = "none"
                                                     mediaBase64 = ""
                                                     mediaUrl = ""
-                                                    if (comments.isNotEmpty()) {
-                                                        commentsListState.animateScrollToItem(comments.lastIndex)
+                                                    val nextThreads = SocialFeedService.buildCommentThreads(nextComments)
+                                                    val targetIdx = if (created.parentCommentId.isNotBlank()) {
+                                                        nextThreads.indexOfFirst { it.parent.commentId == created.parentCommentId }
+                                                            .takeIf { it >= 0 } ?: nextThreads.lastIndex
+                                                    } else {
+                                                        nextThreads.lastIndex
+                                                    }
+                                                    if (targetIdx >= 0) {
+                                                        commentsListState.animateScrollToItem(targetIdx)
                                                     }
                                                 }.onFailure { err ->
                                                     if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
@@ -3563,6 +3709,243 @@ fun PostCommentsDialog(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CommentItemCard(
+    comment: PostCommentData,
+    postOwnerUid: String,
+    myUid: String,
+    lang: AppLanguage,
+    isReply: Boolean,
+    isHighlighted: Boolean,
+    onOpenProfileUid: (String) -> Unit,
+    onResolveMentionUid: (String) -> String?,
+    onZoomAvatar: (AvatarZoomRequest) -> Unit,
+    onZoomPhoto: (String) -> Unit,
+    onReply: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val primaryInk = DressKitStyle.primaryInk()
+    val secondaryInk = DressKitStyle.secondaryInk()
+    val accent = DressKitStyle.accentColor()
+    val cAuthor = comment.authorDisplayName.ifBlank { comment.authorUsername.ifBlank { localizedText(lang, "Kullanıcı", "User") } }
+    val cHandle = if (comment.authorUsername.isNotBlank()) "@${comment.authorUsername}" else cAuthor
+    val canDel = comment.authorUid == myUid || postOwnerUid == myUid
+    val isPostAuthor = comment.authorUid.isNotBlank() && comment.authorUid == postOwnerUid
+    val (mentionHandle, bodyText) = remember(comment.text, isReply) {
+        SocialFeedService.extractLeadingReplyMention(comment.text, isReply)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(if (isReply) 12.dp else 14.dp),
+        color = if (isReply) DressKitStyle.secondarySurface().copy(alpha = 0.72f) else DressKitStyle.secondarySurface(),
+        border = BorderStroke(
+            width = if (isHighlighted) 1.5.dp else 1.dp,
+            color = if (isHighlighted) accent else DressKitStyle.borderColor()
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = if (isReply) 8.dp else 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isReply) 8.dp else 10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = { onOpenProfileUid(comment.authorUid) },
+                        onLongClick = {
+                            onZoomAvatar(
+                                AvatarZoomRequest(
+                                    uid = comment.authorUid,
+                                    avatarBase64 = comment.authorAvatar,
+                                    displayName = cAuthor,
+                                    username = comment.authorUsername
+                                )
+                            )
+                        }
+                    )
+            ) {
+                UserAvatarCircle(
+                    avatarBase64 = comment.authorAvatar,
+                    displayName = cAuthor,
+                    size = if (isReply) 26.dp else 34.dp
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(if (isReply) 3.dp else 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = cHandle,
+                            color = primaryInk,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (isReply) 11.5.sp else 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable { onOpenProfileUid(comment.authorUid) }
+                        )
+                        if (isPostAuthor) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = localizedText(lang, "Gönderi sahibi", "Author"),
+                                    color = accent,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = fmtSocialRel(comment.createdAtMs),
+                            color = secondaryInk,
+                            fontSize = 10.sp
+                        )
+                        if (canDel) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = localizedText(lang, "Sil", "Delete"),
+                                tint = Color(0xFFF43F5E),
+                                modifier = Modifier
+                                    .size(if (isReply) 15.dp else 16.dp)
+                                    .clickable(onClick = onDelete)
+                            )
+                        }
+                    }
+                }
+
+                if (isReply && mentionHandle != null) {
+                    val mentionUid = onResolveMentionUid(mentionHandle)
+                    if (bodyText.isNotBlank()) {
+                        val annotated = buildAnnotatedString {
+                            val linkStyle = TextLinkStyles(
+                                style = SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)
+                            )
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "mention",
+                                    styles = linkStyle
+                                ) {
+                                    if (!mentionUid.isNullOrBlank()) {
+                                        onOpenProfileUid(mentionUid)
+                                    }
+                                }
+                            ) {
+                                append(mentionHandle)
+                            }
+                            append(" ")
+                            append(bodyText)
+                        }
+                        Text(
+                            text = annotated,
+                            color = primaryInk,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.5.sp
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !mentionUid.isNullOrBlank()) {
+                                    if (!mentionUid.isNullOrBlank()) onOpenProfileUid(mentionUid)
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = mentionHandle,
+                                color = accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else if (comment.text.isNotBlank()) {
+                    Text(
+                        text = comment.text,
+                        color = primaryInk,
+                        fontSize = if (isReply) 12.5.sp else 13.sp,
+                        lineHeight = if (isReply) 17.5.sp else 18.sp
+                    )
+                }
+
+                if (comment.mediaBase64.isNotBlank() || comment.mediaUrl.isNotBlank()) {
+                    CommentMediaPreview(
+                        dataUrl = comment.mediaBase64,
+                        remoteUrl = comment.mediaUrl,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = if (isReply) 80.dp else 96.dp, max = if (isReply) 150.dp else 180.dp)
+                            .clip(RoundedCornerShape(if (isReply) 9.dp else 10.dp))
+                            .let { mod ->
+                                if (comment.mediaBase64.startsWith("data:image/") && !comment.mediaBase64.startsWith("data:image/gif;")) {
+                                    mod.clickable { onZoomPhoto(comment.mediaBase64) }
+                                } else mod
+                            }
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(top = 1.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onReply)
+                            .padding(horizontal = 2.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Reply,
+                            contentDescription = null,
+                            tint = secondaryInk,
+                            modifier = Modifier.size(if (isReply) 13.dp else 14.dp)
+                        )
+                        Text(
+                            text = localizedText(lang, "Yanıtla", "Reply"),
+                            color = secondaryInk,
+                            fontSize = if (isReply) 11.sp else 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

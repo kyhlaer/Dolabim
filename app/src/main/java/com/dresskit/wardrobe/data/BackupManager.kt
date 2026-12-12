@@ -38,7 +38,6 @@ object BackupManager {
     private const val MAX_BACKUP_BYTES = 50L * 1024L * 1024L // 50 MB
     private const val PREFS_APP = "dolabim_prefs"
     private const val PREFS_DM = "dolabim_dm_prefs"
-    private const val PREFS_AUTH = "dolabim_telemetry"
     private const val KEY_MUTED_UIDS = "muted_partner_uids_v1"
 
     suspend fun exportBackupToUri(
@@ -126,9 +125,7 @@ object BackupManager {
         if (includeAccount) {
             val profileObj = runCatching { SocialProfileService.loadLocalProfile(appCtx).toJson() }
                 .getOrElse { JSONObject() }
-            val authPrefs = appCtx.getSharedPreferences(PREFS_AUTH, Context.MODE_PRIVATE)
-            val uid = authPrefs.getString("auth_uid", "").orEmpty()
-            val refreshToken = authPrefs.getString("auth_refresh_token", "").orEmpty()
+            val (uid, refreshToken) = AnalyticsService.readBackupAuth(appCtx)
             val accountObj = JSONObject()
                 .put("profile", profileObj)
                 .put(
@@ -294,6 +291,15 @@ object BackupManager {
         var accountRestored = false
         val account = root.optJSONObject("account")
         if (restoreAccount && account != null) {
+            val auth = account.optJSONObject("auth")
+            if (auth != null) {
+                val uid = auth.optString("uid", "").trim()
+                val ref = auth.optString("refreshToken", "").trim()
+                if (uid.isNotBlank() && ref.isNotBlank()) {
+                    AnalyticsService.restoreBackupAuth(appCtx, uid, ref)
+                    accountRestored = true
+                }
+            }
             val prof = account.optJSONObject("profile")
             if (prof != null && prof.length() > 0) {
                 runCatching {
@@ -301,20 +307,6 @@ object BackupManager {
                         appCtx,
                         com.dresskit.wardrobe.model.LocalProfileConfig.fromJson(prof)
                     )
-                    accountRestored = true
-                }
-            }
-            val auth = account.optJSONObject("auth")
-            if (auth != null) {
-                val uid = auth.optString("uid", "").trim()
-                val ref = auth.optString("refreshToken", "").trim()
-                if (uid.isNotBlank() && ref.isNotBlank()) {
-                    appCtx.getSharedPreferences(PREFS_AUTH, Context.MODE_PRIVATE).edit()
-                        .putString("auth_uid", uid)
-                        .putString("auth_refresh_token", ref)
-                        .putString("auth_id_token", "")
-                        .putLong("auth_expires_ms", 0L)
-                        .apply()
                     accountRestored = true
                 }
             }

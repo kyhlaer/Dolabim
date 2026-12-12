@@ -256,7 +256,12 @@ object SocialNotificationService {
             "follow_accepted" -> "Takip İsteği Onaylandı" to "$actor takip isteğini kabul etti"
             "new_follower" -> "Yeni Takipçi" to "$actor seni takip etmeye başladı"
             "post_like" -> "Yeni Beğeni" to "$actor gönderini beğendi"
-            "post_comment" -> "Yeni Yorum" to "$actor: ${n.previewText.ifBlank { "gönderine yorum yaptı" }}"
+            "post_comment" -> if (SocialFeedService.isCommentReplyNotification(n.type, n.previewText)) {
+                val replyBody = SocialFeedService.stripCommentReplyPrefix(n.previewText)
+                "Yorumuna Yanıt" to "$actor: ${replyBody.ifBlank { "yorumuna yanıt verdi" }}"
+            } else {
+                "Yeni Yorum" to "$actor: ${n.previewText.ifBlank { "gönderine yorum yaptı" }}"
+            }
             "dm_request" -> "Yeni Mesaj İsteği" to "$actor: ${n.previewText.ifBlank { "sana mesaj isteği gönderdi" }}"
             "dm_post_reply" -> "Gönderine Özel Yanıt" to "$actor: ${n.previewText.ifBlank { "gönderine yanıt verdi" }}"
             "dm_message" -> "Yeni Mesaj" to "$actor: ${n.previewText.ifBlank { "mesaj gönderdi" }}"

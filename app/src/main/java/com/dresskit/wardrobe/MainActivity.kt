@@ -3648,11 +3648,24 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.296",
+        version = "v1.43.297",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.296",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Sosyal akışta uzun dikey (9:16) fotoğrafların başlık ve açıklama metinlerinin üzerine taşması sorunu giderildi.",
+            "Fotoğraf/video/GIF yükleme doğrulamaları, profil ve yedek veri koruması ile genel uygulama güvenliği güçlendirildi."
+        ),
+        bulletsEn = listOf(
+            "Fixed an issue in the social feed where tall vertical (9:16) photos could overlap post titles and captions.",
+            "Strengthened overall app security with enhanced photo/video/GIF upload checks, profile protection, and backup data safeguards."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.295",

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.296`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.297`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -183,11 +183,14 @@ async function checkInbox(update) {
       const dm = type.startsWith('dm_');
       const uid = f.fromUid?.stringValue;
       if (!f.read?.booleanValue && !(dm && state.muted?.includes(uid))) {
+        const rawPreview = f.previewText?.stringValue || '';
+        const isCommentReply = type === 'post_comment' && rawPreview.startsWith('↩ ');
+        const displayPreview = isCommentReply ? rawPreview.slice(2).trim() : rawPreview;
         const titles = { dm_request: 'Yeni mesaj isteği', dm_message: 'Yeni mesaj', dm_post_reply: 'Gönderine özel yanıt',
           follow_request: 'Yeni takip isteği', follow_accepted: 'Takip isteği onaylandı', new_follower: 'Yeni takipçi',
-          post_like: 'Yeni beğeni', post_comment: 'Yeni yorum' };
+          post_like: 'Yeni beğeni', post_comment: isCommentReply ? 'Yorumuna yanıt' : 'Yeni yorum' };
         await self.registration.showNotification(titles[type] || 'Dolabım', {
-          body: [f.fromUsername?.stringValue || f.fromDisplayName?.stringValue, f.previewText?.stringValue].filter(Boolean).join(' · '),
+          body: [f.fromUsername?.stringValue || f.fromDisplayName?.stringValue, displayPreview].filter(Boolean).join(' · '),
           tag: doc.name, icon: new URL('./icons/icon-192.png', self.registration.scope).href,
           data: { inbox: dm ? 'dm-' + uid : 'activity' }
         });

@@ -5953,7 +5953,9 @@ async function pollActivityNotificationsOnce() {
       const body = top.type === 'follow_request'
         ? `${actor} seni takip etmek istedi`
         : top.type === 'post_comment'
-          ? `${actor} gönderine yorum yaptı`
+          ? (String(top.previewText || '').startsWith('↩ ')
+            ? `${actor} yorumuna yanıt verdi`
+            : `${actor} gönderine yorum yaptı`)
           : top.type === 'post_like'
             ? `${actor} gönderini beğendi`
             : top.type === 'dm_request'

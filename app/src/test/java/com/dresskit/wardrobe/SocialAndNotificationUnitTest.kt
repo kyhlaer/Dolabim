@@ -2,6 +2,7 @@ package com.dresskit.wardrobe
 
 import com.dresskit.wardrobe.data.SocialFeedService
 import com.dresskit.wardrobe.data.SocialNotificationService
+import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.SocialNotificationData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,5 +171,96 @@ class SocialAndNotificationUnitTest {
         assertTrue(xml.contains("android:width=\"24dp\""))
         assertTrue(xml.contains("android:height=\"24dp\""))
         assertTrue(xml.contains("#FFFFFF"))
+    }
+
+    @Test
+    fun commentReplyIdEncoding_roundTripsAndFlattensNestedReplies() {
+        val parentId = "c_Ab3_dE-7HjKm9p"
+        val replyId = SocialFeedService.buildReplyCommentId(parentId, nonceOverride = "Aa1Bb2Cc3D")
+        assertTrue("Reply ID must stay within Firestore 48-char limit", replyId.length <= 48)
+        assertTrue("Reply ID must match safe ID charset", replyId.matches(Regex("^[A-Za-z0-9_-]{8,48}$")))
+        assertEquals(parentId, SocialFeedService.parseParentCommentIdFromId(replyId))
+
+        // Replying to a reply always flattens to the root top-level comment
+        val replyToReplyId = SocialFeedService.buildReplyCommentId(replyId, nonceOverride = "Zz9Yy8Xx7W")
+        assertEquals(parentId, SocialFeedService.parseParentCommentIdFromId(replyToReplyId))
+
+        // Top-level comment IDs must not be mistaken for replies
+        assertEquals("", SocialFeedService.parseParentCommentIdFromId(parentId))
+        assertEquals("", SocialFeedService.parseParentCommentIdFromId("c_1234567890abcd"))
+    }
+
+    @Test
+    fun commentReplyMentionComposeAndExtract_preservesSingleHandleAndClampsLength() {
+        assertEquals("@ayse Çok şık olmuş!", SocialFeedService.composeReplyStoredText("Çok şık olmuş!", "ayse"))
+        assertEquals("@ayse Çok şık olmuş!", SocialFeedService.composeReplyStoredText("@ayse Çok şık olmuş!", "@ayse"))
+        assertEquals("@ayse", SocialFeedService.composeReplyStoredText("", "ayse"))
+        val longText = "a".repeat(600)
+        assertEquals(500, SocialFeedService.composeReplyStoredText(longText, "ayse").length)
+
+        val (mention, body) = SocialFeedService.extractLeadingReplyMention("@ayse Harika kombin!", isReply = true)
+        assertEquals("@ayse", mention)
+        assertEquals("Harika kombin!", body)
+
+        val (mediaMention, mediaBody) = SocialFeedService.extractLeadingReplyMention("@ayse", isReply = true)
+        assertEquals("@ayse", mediaMention)
+        assertEquals("", mediaBody)
+
+        // Top-level comment starting with @handle must NOT be stripped
+        val (topMention, topBody) = SocialFeedService.extractLeadingReplyMention("@ayse selam", isReply = false)
+        assertEquals(null, topMention)
+        assertEquals("@ayse selam", topBody)
+    }
+
+    @Test
+    fun commentThreading_groupsRepliesChronologicallyAndPromotesOrphans() {
+        fun mk(id: String, ts: Long, text: String = "hi", parentId: String = "", mediaType: String = "none") =
+            PostCommentData(
+                commentId = id,
+                postId = "p_12345678",
+                authorUid = "u_$id",
+                authorUsername = "user_$id",
+                authorDisplayName = "User $id",
+                authorAvatar = "",
+                text = text,
+                mediaType = mediaType,
+                mediaBase64 = "",
+                mediaUrl = "",
+                createdAtMs = ts,
+                parentCommentId = parentId
+            )
+
+        val c1 = mk("c_parentOne00001", 1000L, "İlk yorum")
+        val c2 = mk("c_parentTwo00002", 2000L, "İkinci yorum")
+        val r1 = mk(SocialFeedService.buildReplyCommentId(c1.commentId, "1111111111"), 3000L, "@user_1 yanıt 1")
+        val r2 = mk(SocialFeedService.buildReplyCommentId(c1.commentId, "2222222222"), 1500L, "@user_1 yanıt 0")
+        val orphan = mk(SocialFeedService.buildReplyCommentId("c_deletedParent1", "3333333333"), 2500L, "@old sahipsiz yanıt")
+
+        val threads = SocialFeedService.buildCommentThreads(listOf(c2, r1, c1, orphan, r2))
+        assertEquals(3, threads.size)
+        assertEquals(c1.commentId, threads[0].parent.commentId)
+        assertEquals(listOf(r2.commentId, r1.commentId), threads[0].replies.map { it.commentId })
+        assertEquals(c2.commentId, threads[1].parent.commentId)
+        assertTrue(threads[1].replies.isEmpty())
+        assertEquals(orphan.commentId, threads[2].parent.commentId)
+        assertTrue(threads[2].replies.isEmpty())
+
+        // Total count matches exact flat input
+        assertEquals(5, threads.sumOf { 1 + it.replies.size })
+
+        // Expansion threshold: <= 2 auto-expanded, >= 3 collapsed unless overridden
+        assertTrue(SocialFeedService.isCommentThreadExpanded(c1.commentId, 2, emptyMap()))
+        assertFalse(SocialFeedService.isCommentThreadExpanded(c1.commentId, 3, emptyMap()))
+        assertTrue(SocialFeedService.isCommentThreadExpanded(c1.commentId, 3, mapOf(c1.commentId to true)))
+        assertFalse(SocialFeedService.isCommentThreadExpanded(c1.commentId, 1, mapOf(c1.commentId to false)))
+
+        // Reply notification helpers & preview snippet formatting
+        assertTrue(SocialFeedService.isCommentReplyNotification("post_comment", "↩ Teşekkürler!"))
+        assertFalse(SocialFeedService.isCommentReplyNotification("post_comment", "Normal yorum"))
+        assertEquals("Teşekkürler!", SocialFeedService.stripCommentReplyPrefix("↩ Teşekkürler!"))
+        assertEquals("yanıt 1", SocialFeedService.formatReplyPreviewSnippet(r1, isTurkish = true))
+        assertEquals("[Fotoğraf]", SocialFeedService.formatReplyPreviewSnippet(mk("c_img0000000001", 10L, "", "", "image"), isTurkish = true))
+        assertEquals("[Photo]", SocialFeedService.formatReplyPreviewSnippet(mk("c_img0000000002", 10L, "", "", "image"), isTurkish = false))
+        assertEquals("[GIF]", SocialFeedService.formatReplyPreviewSnippet(mk("c_gif0000000001", 10L, "", "", "gif"), isTurkish = true))
     }
 }

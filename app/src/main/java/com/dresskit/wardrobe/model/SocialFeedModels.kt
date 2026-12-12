@@ -106,8 +106,27 @@ data class PostCommentData(
     val mediaType: String, // "none" | "image" | "gif"
     val mediaBase64: String,
     val mediaUrl: String,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val parentCommentId: String = ""
 )
+
+data class CommentThread(
+    val parent: PostCommentData,
+    val replies: List<PostCommentData> = emptyList()
+)
+
+data class CommentReplyTarget(
+    val commentId: String,
+    val rootCommentId: String,
+    val authorUid: String,
+    val authorUsername: String,
+    val authorDisplayName: String,
+    val previewText: String
+) {
+    val handle: String
+        get() = authorUsername.takeIf { it.isNotBlank() }?.let { "@$it" }
+            ?: authorDisplayName.ifBlank { "" }
+}
 
 data class SocialNotificationData(
     val notifId: String,
