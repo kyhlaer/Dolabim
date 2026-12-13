@@ -110,13 +110,13 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Sosyal akış yorumlarına zincirli yanıtlama (cevapla), katlanabilir yanıt dizileri, gönderi sahibi rozeti, tıklanabilir @bahsetme ve yanıt bildirimleri eklendi.",
-        "Android oturum anahtarları donanım destekli şifreli depolamaya taşındı."
+        "Sosyal akıştaki yorumları ve yanıtları beğenme, beğeni sayacı ve yorum beğenisi bildirimleri eklendi.",
+        "Kullanıcı adıyla giriş ve parola sıfırlama doğrulaması sunucu tarafına taşınarak hesap güvenliği artırıldı."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Added threaded comment replies, collapsible reply threads, post author badge, clickable @mentions, and reply notifications to social feed comments.",
-        "Migrated Android session keys to hardware-backed encrypted storage."
+        "Added liking for comments and replies in the social feed, along with like counters and comment-like notifications.",
+        "Moved username sign-in and password reset verification to the server side for stronger account security."
     )
 
     /**

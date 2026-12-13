@@ -30,6 +30,10 @@ import {
   parseLoginIdentifier,
   refreshFirebaseIdTokenDirect,
   remainingOtpCooldownSec,
+  requestUsernameLogin,
+  requestUsernamePasswordReset,
+  requestUsernameResend,
+  requestUsernameVerify,
   sanitizeOtpCode,
   sendOtpCode,
   sendPasswordResetEmail,
@@ -861,17 +865,6 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
       if (owner !== uid) {
         throw new Error(localizedText(lang, `Bu kullanıcı adı (@${cleanUser}) başka biri tarafından alınmış`, `Username @${cleanUser} is already taken`));
       }
-      if (!resolvedLoginEmail) {
-        const existingEmail = fsStr(check.data?.fields, 'loginEmail').trim().toLowerCase();
-        if (isValidAuthEmail(existingEmail)) resolvedLoginEmail = existingEmail;
-      }
-    }
-    if (!resolvedLoginEmail && oldUser && oldUser !== cleanUser) {
-      const oldDoc = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(oldUser)}`, idToken).catch(() => null);
-      if (oldDoc?.ok && fsStr(oldDoc.data?.fields, 'uid') === uid) {
-        const carriedEmail = fsStr(oldDoc.data?.fields, 'loginEmail').trim().toLowerCase();
-        if (isValidAuthEmail(carriedEmail)) resolvedLoginEmail = carriedEmail;
-      }
     }
     const usernameFields = {
       uid: strVal(uid),
@@ -881,7 +874,10 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
     if (resolvedLoginEmail) {
       usernameFields.loginEmail = strVal(resolvedLoginEmail);
     }
-    const uRes = await execFs('PATCH', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, idToken, {
+    const preserveMask = check.ok && !resolvedLoginEmail
+      ? '?updateMask.fieldPaths=uid&updateMask.fieldPaths=username&updateMask.fieldPaths=updatedAtMs'
+      : '';
+    const uRes = await execFs('PATCH', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}${preserveMask}`, idToken, {
       fields: usernameFields
     });
     if (!uRes.ok) {
@@ -1952,60 +1948,7 @@ export async function fetchSharedOutfit(shareId) {
   };
 }
 
-// ==================== Cross-Platform Account Auth (Email + Username + Password) ====================
-
-export async function lookupLoginEmailForUsername(rawUsername, lang = 'TR') {
-  const norm = normalizeUsername(rawUsername);
-  if (!isValidUsername(norm)) {
-    throw new Error(localizedText(
-      lang,
-      'Geçerli bir kullanıcı adı veya e-posta adresi gir.',
-      'Enter a valid username or email address.'
-    ));
-  }
-  const auth = await ensureFirebaseAuth();
-  if (!auth) {
-    throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı.', 'Could not connect to server.'));
-  }
-  const res = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, auth.idToken);
-  if (res.status === 404) {
-    throw new Error(localizedText(
-      lang,
-      'Bu kullanıcı adı bulunamadı. Kullanıcı adını veya e-posta adresini kontrol et.',
-      'Username not found. Please check your username or email.'
-    ));
-  }
-  if (!res.ok) {
-    throw new Error(formatFsError(res.status, res.data, localizedText(lang, 'Kullanıcı bilgisi alınamadı', 'Could not look up username')));
-  }
-  const email = fsStr(res.data?.fields, 'loginEmail').trim().toLowerCase();
-  if (!isValidAuthEmail(email)) {
-    throw new Error(localizedText(
-      lang,
-      'Bu kullanıcı adına bağlı e-posta/şifre bulunamadı. Önce hesabına şifre eklemelisin.',
-      'No email/password is linked to this username. Add a password to your account first.'
-    ));
-  }
-  return email;
-}
-
-export async function resolveEmailFromIdentifier(rawIdentifier, lang = 'TR') {
-  const parsed = parseLoginIdentifier(rawIdentifier);
-  if (parsed.kind === 'email') {
-    if (!isValidAuthEmail(parsed.value)) {
-      throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
-    }
-    return parsed.value;
-  }
-  if (parsed.kind === 'username') {
-    return lookupLoginEmailForUsername(parsed.value, lang);
-  }
-  throw new Error(localizedText(
-    lang,
-    'Lütfen kullanıcı adını veya e-posta adresini gir.',
-    'Please enter your username or email address.'
-  ));
-}
+// ==================== Cross-Platform Account Auth (Email + Username Worker + Password) ====================
 
 export async function hydrateLocalProfileFromCloud(uid, idToken) {
   if (!uid || !UID_REGEX.test(uid) || !idToken) return loadLocalProfile();
@@ -2212,16 +2155,59 @@ export async function startAddCredentialsWithOtp({
 
 /**
  * Step 1 of Sign-In (`purpose: "login"`):
- * Verifies password via `accounts:signInWithPassword` first (never sends OTP on wrong password).
- * NEVER activates or saves the session; keeps returned tokens strictly in memory (`otpVerified = false`)
- * and automatically sends the 6-digit OTP code.
+ * - Username identifier (`@user` or `user`): calls Cloudflare Worker `POST /auth/username/login` directly
+ *   (NEVER reads Firestore `usernames/{username}.loginEmail`) and returns a challenge with `maskedEmail`.
+ * - Email identifier: verifies password via `accounts:signInWithPassword` first (never sends OTP on wrong password),
+ *   keeps returned tokens strictly in memory (`otpVerified = false`), and sends the 6-digit OTP code.
  */
 export async function startSignInWithOtp({ identifier, password, lang = 'TR' }) {
   if (!String(password || '')) {
     throw new Error(translateFirebaseAuthError('MISSING_PASSWORD', lang));
   }
-  const email = await resolveEmailFromIdentifier(identifier, lang);
-  const auth = await signInWithEmailPasswordUncommitted(email, password, lang);
+  const parsed = parseLoginIdentifier(identifier);
+  if (parsed.kind === 'invalid') {
+    throw new Error(localizedText(
+      lang,
+      'Lütfen kullanıcı adını veya e-posta adresini gir.',
+      'Please enter your username or email address.'
+    ));
+  }
+  if (parsed.kind === 'username') {
+    const norm = normalizeUsername(parsed.value);
+    if (!isValidUsername(norm)) {
+      throw new Error(translateOtpError('invalid_username', { lang }));
+    }
+    const resp = await requestUsernameLogin({ username: norm, password: String(password), lang });
+    if (!resp.ok || !resp.challengeId) {
+      throw new Error(translateOtpError(resp.error, { retryAfterSec: resp.retryAfterSec, lang }));
+    }
+    const now = Date.now();
+    const challenge = {
+      purpose: 'login',
+      email: resp.maskedEmail,
+      maskedEmail: resp.maskedEmail,
+      isUsernameWorkerFlow: true,
+      challengeId: resp.challengeId,
+      expiresAtMs: now + resp.expiresInSec * 1000,
+      cooldownUntilMs: now + resp.cooldownSec * 1000,
+      attemptsLeft: null,
+      lastError: '',
+      lastInfo: '',
+      username: norm,
+      displayName: '',
+      profileDraft: null,
+      pendingPassword: '',
+      pendingLogin: null,
+      otpVerified: false
+    };
+    setActiveOtpChallenge(challenge);
+    setActiveOtpCodeInput('');
+    return challenge;
+  }
+  if (!isValidAuthEmail(parsed.value)) {
+    throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+  }
+  const auth = await signInWithEmailPasswordUncommitted(parsed.value, password, lang);
   const sendResp = await sendOtpCode({ email: auth.email, purpose: 'login', lang });
   if (!sendResp.ok || !sendResp.challengeId) {
     throw new Error(translateOtpError(sendResp.error, { retryAfterSec: sendResp.retryAfterSec, lang }));
@@ -2230,6 +2216,8 @@ export async function startSignInWithOtp({ identifier, password, lang = 'TR' }) 
   const challenge = {
     purpose: 'login',
     email: auth.email,
+    maskedEmail: '',
+    isUsernameWorkerFlow: false,
     challengeId: sendResp.challengeId,
     expiresAtMs: now + sendResp.expiresInSec * 1000,
     cooldownUntilMs: now + sendResp.cooldownSec * 1000,
@@ -2366,12 +2354,19 @@ export async function resendOtpForChallenge(challenge, lang = 'TR') {
       message: translateOtpError('cooldown', { retryAfterSec: localRem, lang })
     };
   }
-  const resp = await sendOtpCode({ email: challenge.email, purpose: challenge.purpose, lang });
+  const resp = challenge?.isUsernameWorkerFlow
+    ? await requestUsernameResend({ challengeId: challenge.challengeId, lang })
+    : await sendOtpCode({ email: challenge.email, purpose: challenge.purpose, lang });
   const after = Date.now();
   if (resp.ok && resp.challengeId) {
+    const nextMasked = challenge?.isUsernameWorkerFlow
+      ? (resp.maskedEmail || challenge.maskedEmail || challenge.email)
+      : (challenge.maskedEmail || '');
     const updated = {
       ...challenge,
       challengeId: resp.challengeId,
+      email: challenge?.isUsernameWorkerFlow ? nextMasked : challenge.email,
+      maskedEmail: nextMasked,
       expiresAtMs: after + resp.expiresInSec * 1000,
       cooldownUntilMs: after + resp.cooldownSec * 1000,
       attemptsLeft: null,
@@ -2424,20 +2419,49 @@ export async function verifyAndCompleteOtpChallenge({
     };
   }
 
-  const verifyResp = await verifyOtpCode({
-    challengeId: challenge.challengeId,
-    email: challenge.email,
-    purpose: challenge.purpose,
-    code: cleanCode
-  });
-
-  if (!verifyResp.ok || !verifyResp.verified) {
-    return {
-      status: 'failed',
-      message: translateOtpError(verifyResp.error, { attemptsLeft: verifyResp.attemptsLeft, lang }),
-      errorCode: verifyResp.error,
-      attemptsLeft: verifyResp.attemptsLeft
+  let verifiedWorkerLogin = null;
+  if (challenge?.isUsernameWorkerFlow && challenge?.purpose === 'login') {
+    const workerVerify = await requestUsernameVerify({
+      challengeId: challenge.challengeId,
+      code: cleanCode
+    });
+    if (!workerVerify.ok || !workerVerify.verified) {
+      return {
+        status: 'failed',
+        message: translateOtpError(workerVerify.error, { attemptsLeft: workerVerify.attemptsLeft, lang }),
+        errorCode: workerVerify.error,
+        attemptsLeft: workerVerify.attemptsLeft
+      };
+    }
+    const expiresInSec = workerVerify.expiresInSec || 3600;
+    verifiedWorkerLogin = {
+      uid: workerVerify.uid,
+      email: workerVerify.email,
+      idToken: workerVerify.idToken,
+      refreshToken: workerVerify.refreshToken || '',
+      expiresInSec,
+      expiresAtMs: Date.now() + Math.max(60, expiresInSec - 90) * 1000,
+      oauthProvider: '',
+      oauthDisplayName: '',
+      oauthPreferredUsername: '',
+      isNewOAuthUser: false
     };
+  } else {
+    const verifyResp = await verifyOtpCode({
+      challengeId: challenge.challengeId,
+      email: challenge.email,
+      purpose: challenge.purpose,
+      code: cleanCode
+    });
+
+    if (!verifyResp.ok || !verifyResp.verified) {
+      return {
+        status: 'failed',
+        message: translateOtpError(verifyResp.error, { attemptsLeft: verifyResp.attemptsLeft, lang }),
+        errorCode: verifyResp.error,
+        attemptsLeft: verifyResp.attemptsLeft
+      };
+    }
   }
 
   try {
@@ -2490,7 +2514,7 @@ export async function verifyAndCompleteOtpChallenge({
     }
 
     // purpose === 'login'
-    const pendingLogin = challenge.pendingLogin;
+    const pendingLogin = verifiedWorkerLogin || challenge.pendingLogin;
     if (!pendingLogin || !pendingLogin.uid || !pendingLogin.idToken) {
       throw new Error(translateFirebaseAuthError('TOKEN_EXPIRED', lang));
     }
@@ -2543,17 +2567,14 @@ export async function verifyAndCompleteOtpChallenge({
     } else if (session.oauthProvider && isValidUsername(finalProfile?.username || '')) {
       const existingNorm = normalizeUsername(finalProfile.username);
       const existingUserDoc = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(existingNorm)}`, session.idToken).catch(() => null);
-      if (existingUserDoc?.ok && fsStr(existingUserDoc.data?.fields, 'uid') === session.uid) {
-        const curLoginEmail = fsStr(existingUserDoc.data?.fields, 'loginEmail').trim().toLowerCase();
-        if (!isValidAuthEmail(curLoginEmail) && isValidAuthEmail(session.email)) {
-          await patchUsernameLoginEmailWeb({
-            uid: session.uid,
-            cleanUser: existingNorm,
-            idToken: session.idToken,
-            loginEmail: session.email,
-            lang
-          }).catch(() => {});
-        }
+      if (existingUserDoc?.ok && fsStr(existingUserDoc.data?.fields, 'uid') === session.uid && isValidAuthEmail(session.email)) {
+        await patchUsernameLoginEmailWeb({
+          uid: session.uid,
+          cleanUser: existingNorm,
+          idToken: session.idToken,
+          loginEmail: session.email,
+          lang
+        }).catch(() => {});
       }
     }
     if (session.oauthProvider) {
@@ -2575,10 +2596,32 @@ export async function verifyAndCompleteOtpChallenge({
 }
 
 export async function requestCrossPlatformPasswordReset({ identifier, lang = 'TR' }) {
-  const email = await resolveEmailFromIdentifier(identifier, lang);
-  await sendPasswordResetEmail(email, lang);
+  const parsed = parseLoginIdentifier(identifier);
+  if (parsed.kind === 'invalid') {
+    throw new Error(localizedText(
+      lang,
+      'Lütfen e-posta adresini veya kullanıcı adını gir.',
+      'Please enter your email or username.'
+    ));
+  }
+  if (parsed.kind === 'username') {
+    const norm = normalizeUsername(parsed.value);
+    if (!isValidUsername(norm)) {
+      throw new Error(translateOtpError('invalid_username', { lang }));
+    }
+    const resp = await requestUsernamePasswordReset({ username: norm, lang });
+    if (!resp.ok) {
+      throw new Error(translateOtpError(resp.error, { retryAfterSec: resp.retryAfterSec, lang }));
+    }
+    trackFeature('account_password_reset');
+    return { ok: true, email: '' };
+  }
+  if (!isValidAuthEmail(parsed.value)) {
+    throw new Error(translateFirebaseAuthError('INVALID_EMAIL', lang));
+  }
+  await sendPasswordResetEmail(parsed.value, lang);
   trackFeature('account_password_reset');
-  return { email };
+  return { ok: true, email: parsed.value };
 }
 
 export async function signOutCrossPlatformAccount() {

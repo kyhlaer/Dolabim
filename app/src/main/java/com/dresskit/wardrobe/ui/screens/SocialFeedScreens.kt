@@ -28,9 +28,11 @@ import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -38,6 +40,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -160,6 +163,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -187,6 +192,7 @@ import com.dresskit.wardrobe.data.WardrobeRepository
 import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingCategory
 import com.dresskit.wardrobe.model.ClothingItem
+import com.dresskit.wardrobe.model.CommentLikeState
 import com.dresskit.wardrobe.model.CommentReplyTarget
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.Outfit
@@ -599,7 +605,19 @@ fun ActivityHeartDialog(
                                     "follow_request" -> "$actor seni takip etmek istedi"
                                     "follow_accepted" -> "$actor takip isteğini kabul etti"
                                     "new_follower" -> "$actor seni takip etmeye başladı"
-                                    "post_like" -> localizedText(lang, "$actor gönderini beğendi", "$actor liked your post")
+                                    "post_like", "comment_like" -> if (SocialFeedService.isCommentLikeNotification(n.type, n.previewText, n.notifId)) {
+                                        val snippet = SocialFeedService.localizeNotificationSnippet(
+                                            SocialFeedService.stripCommentLikePrefix(n.previewText),
+                                            isTurkish = lang == AppLanguage.TR
+                                        )
+                                        if (snippet.isNotBlank()) {
+                                            localizedText(lang, "$actor yorumunu beğendi: $snippet", "$actor liked your comment: $snippet")
+                                        } else {
+                                            localizedText(lang, "$actor yorumunu beğendi", "$actor liked your comment")
+                                        }
+                                    } else {
+                                        localizedText(lang, "$actor gönderini beğendi", "$actor liked your post")
+                                    }
                                     "post_comment" -> if (SocialFeedService.isCommentReplyNotification(n.type, n.previewText)) {
                                         val replyBody = SocialFeedService.stripCommentReplyPrefix(n.previewText)
                                         localizedText(
@@ -2568,11 +2586,20 @@ fun PostCommentsDialog(
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
     var zoomAvatarTarget by remember { mutableStateOf<AvatarZoomRequest?>(null) }
     var showUsernameGate by remember { mutableStateOf(false) }
+    var usernameGateReason by remember { mutableStateOf("") }
+    var pendingLikeCommentAfterUsername by remember { mutableStateOf<PostCommentData?>(null) }
     var comments by remember { mutableStateOf<List<PostCommentData>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<CommentReplyTarget?>(null) }
     val expandedThreads = remember(post.postId) { mutableStateMapOf<String, Boolean>() }
+    val commentLikes = remember(post.postId) {
+        mutableStateMapOf<String, CommentLikeState>().apply {
+            SocialFeedService.getCachedPostCommentLikes(post.postId)?.let { putAll(it) }
+        }
+    }
+    val locallyMutatedCommentIds = remember(post.postId) { mutableSetOf<String>() }
+    val likePopTriggers = remember(post.postId) { mutableStateMapOf<String, Int>() }
     var highlightedCommentId by remember { mutableStateOf<String?>(null) }
     var mediaType by remember { mutableStateOf("none") } // "none" | "image" | "gif"
     var mediaBase64 by remember { mutableStateOf("") }
@@ -2630,17 +2657,81 @@ fun PostCommentsDialog(
         )
     }
 
+    val executeCommentLikeToggle: (PostCommentData, LocalProfileConfig) -> Unit = { targetComment, activeProfile ->
+        val cid = targetComment.commentId
+        val activeUid = AnalyticsService.getCurrentUid(context)
+        val startGen = SocialFeedService.getCommentLikeSessionGeneration()
+        if (SocialFeedService.acquireCommentLikeLock(activeUid, cid)) {
+            val prev = commentLikes[cid] ?: CommentLikeState()
+            val optimistic = SocialFeedService.applyOptimisticCommentLike(prev)
+            commentLikes[cid] = optimistic
+            locallyMutatedCommentIds.add(cid)
+            SocialFeedService.updateCachedCommentLike(post.postId, cid, optimistic)
+            if (optimistic.likedByMe) {
+                likePopTriggers[cid] = (likePopTriggers[cid] ?: 0) + 1
+            }
+            scope.launch {
+                try {
+                    SocialFeedService.setCommentLike(
+                        context = context,
+                        myProfile = activeProfile,
+                        post = post,
+                        comment = targetComment,
+                        desiredLiked = optimistic.likedByMe
+                    ).onFailure { err ->
+                        val sameSession = startGen == SocialFeedService.getCommentLikeSessionGeneration()
+                        if (sameSession && comments.any { it.commentId == cid }) {
+                            commentLikes[cid] = prev
+                            SocialFeedService.updateCachedCommentLike(post.postId, cid, prev)
+                        }
+                        if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                            pendingLikeCommentAfterUsername = targetComment
+                            usernameGateReason = localizedText(
+                                lang,
+                                "Yorum beğenmek için önce kullanıcı adı oluşturmalısın.",
+                                "Create a username before liking comments."
+                            )
+                            showUsernameGate = true
+                        } else if (sameSession) {
+                            Toast.makeText(
+                                context,
+                                localizedText(
+                                    lang,
+                                    if (optimistic.likedByMe) "Yorum beğenilemedi. Lütfen tekrar dene." else "Beğeni kaldırılamadı. Lütfen tekrar dene.",
+                                    if (optimistic.likedByMe) "Could not like comment. Please try again." else "Could not remove like. Please try again."
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } finally {
+                    SocialFeedService.releaseCommentLikeLock(activeUid, cid)
+                }
+            }
+        }
+    }
+
     if (showUsernameGate) {
         UsernameRequiredDialog(
             myProfile = currentProfile,
             allItems = allItems,
             allOutfits = allOutfits,
-            reasonText = localizedText(lang, "Yorum yapmak için önce kullanıcı adı oluşturmalısın.", "Create a username before commenting."),
+            reasonText = usernameGateReason.ifBlank {
+                localizedText(lang, "Yorum yapmak için önce kullanıcı adı oluşturmalısın.", "Create a username before commenting.")
+            },
             onSaved = { saved ->
                 currentProfile = saved
                 onProfileUpdated(saved)
+                val pending = pendingLikeCommentAfterUsername
+                pendingLikeCommentAfterUsername = null
+                if (pending != null && SocialProfileService.isValidUsername(saved.username)) {
+                    executeCommentLikeToggle(pending, saved)
+                }
             },
-            onDismiss = { showUsernameGate = false }
+            onDismiss = {
+                pendingLikeCommentAfterUsername = null
+                showUsernameGate = false
+            }
         )
     }
 
@@ -2700,15 +2791,36 @@ fun PostCommentsDialog(
 
     LaunchedEffect(post.postId) {
         loading = true
-        SocialFeedService.fetchComments(context, post).onSuccess {
-            comments = it
-            displayedCommentCount = it.size
-            onCommentCountChanged(it.size)
-        }
-        SocialFeedService.fetchPostLikeState(context, post.postId).onSuccess { (cnt, liked) ->
-            postLikeCount = cnt
-            postLiked = liked
-            onLikeStateChanged(cnt, liked)
+        val fetchGen = SocialFeedService.getCommentLikeSessionGeneration()
+        coroutineScope {
+            val commentsDef = async { SocialFeedService.fetchComments(context, post) }
+            val postLikeDef = async { SocialFeedService.fetchPostLikeState(context, post.postId) }
+            val commentLikesDef = async { SocialFeedService.fetchPostCommentLikes(context, post.postId) }
+
+            commentsDef.await().onSuccess {
+                comments = it
+                displayedCommentCount = it.size
+                onCommentCountChanged(it.size)
+            }
+            postLikeDef.await().onSuccess { (cnt, liked) ->
+                postLikeCount = cnt
+                postLiked = liked
+                onLikeStateChanged(cnt, liked)
+            }
+            commentLikesDef.await().onSuccess { fetchedMap ->
+                if (fetchGen != SocialFeedService.getCommentLikeSessionGeneration()) return@onSuccess
+                val activeUid = AnalyticsService.getCurrentUid(context)
+                val validIds = comments.map { it.commentId }.toHashSet()
+                val staleKeys = commentLikes.keys.filter {
+                    it !in validIds && !SocialFeedService.isCommentLikeInFlight(activeUid, it)
+                }
+                staleKeys.forEach { commentLikes.remove(it) }
+                for (c in comments) {
+                    val cid = c.commentId
+                    if (SocialFeedService.isCommentLikeInFlight(activeUid, cid) || cid in locallyMutatedCommentIds) continue
+                    commentLikes[cid] = fetchedMap[cid] ?: CommentLikeState()
+                }
+            }
         }
         loading = false
     }
@@ -2743,10 +2855,25 @@ fun PostCommentsDialog(
         commentFocusRequester.requestFocus()
         keyboardController?.show()
     }
+    val toggleCommentLikeItem: (PostCommentData) -> Unit = { targetComment ->
+        if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+            pendingLikeCommentAfterUsername = targetComment
+            usernameGateReason = localizedText(
+                lang,
+                "Yorum beğenmek için önce kullanıcı adı oluşturmalısın.",
+                "Create a username before liking comments."
+            )
+            showUsernameGate = true
+        } else {
+            executeCommentLikeToggle(targetComment, currentProfile)
+        }
+    }
     val deleteCommentItem: (PostCommentData) -> Unit = { targetComment ->
         scope.launch {
             SocialFeedService.deleteComment(context, post, targetComment.commentId).onSuccess {
                 comments = comments.filterNot { it.commentId == targetComment.commentId }
+                commentLikes.remove(targetComment.commentId)
+                likePopTriggers.remove(targetComment.commentId)
                 if (replyTarget?.commentId == targetComment.commentId || replyTarget?.rootCommentId == targetComment.commentId) {
                     replyTarget = null
                 }
@@ -3024,6 +3151,11 @@ fun PostCommentsDialog(
                                                 .clickable {
                                                     if (togglingLike) return@clickable
                                                     if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                        usernameGateReason = localizedText(
+                                                            lang,
+                                                            "Gönderi beğenmek için önce kullanıcı adı oluşturmalısın.",
+                                                            "Create a username before liking posts."
+                                                        )
                                                         showUsernameGate = true
                                                         return@clickable
                                                     }
@@ -3303,6 +3435,9 @@ fun PostCommentsDialog(
                                                 lang = lang,
                                                 isReply = false,
                                                 isHighlighted = highlightedCommentId == parent.commentId,
+                                                likeState = commentLikes[parent.commentId] ?: CommentLikeState(),
+                                                likePopTrigger = likePopTriggers[parent.commentId] ?: 0,
+                                                onToggleLike = { toggleCommentLikeItem(parent) },
                                                 onOpenProfileUid = onOpenProfileUid,
                                                 onResolveMentionUid = resolveMentionUid,
                                                 onZoomAvatar = { zoomAvatarTarget = it },
@@ -3341,6 +3476,9 @@ fun PostCommentsDialog(
                                                                 lang = lang,
                                                                 isReply = true,
                                                                 isHighlighted = highlightedCommentId == reply.commentId,
+                                                                likeState = commentLikes[reply.commentId] ?: CommentLikeState(),
+                                                                likePopTrigger = likePopTriggers[reply.commentId] ?: 0,
+                                                                onToggleLike = { toggleCommentLikeItem(reply) },
                                                                 onOpenProfileUid = onOpenProfileUid,
                                                                 onResolveMentionUid = resolveMentionUid,
                                                                 onZoomAvatar = { zoomAvatarTarget = it },
@@ -3649,6 +3787,11 @@ fun PostCommentsDialog(
                                         .clickable(enabled = !sending) {
                                             if (sending) return@clickable
                                             if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                usernameGateReason = localizedText(
+                                                    lang,
+                                                    "Yorum yapmak için önce kullanıcı adı oluşturmalısın.",
+                                                    "Create a username before commenting."
+                                                )
                                                 showUsernameGate = true
                                                 return@clickable
                                             }
@@ -3669,6 +3812,7 @@ fun PostCommentsDialog(
                                                 ).onSuccess { created ->
                                                     val nextComments = comments + created
                                                     comments = nextComments
+                                                    commentLikes[created.commentId] = CommentLikeState()
                                                     if (created.parentCommentId.isNotBlank()) {
                                                         expandedThreads[created.parentCommentId] = true
                                                     }
@@ -3725,6 +3869,9 @@ private fun CommentItemCard(
     lang: AppLanguage,
     isReply: Boolean,
     isHighlighted: Boolean,
+    likeState: CommentLikeState = CommentLikeState(),
+    likePopTrigger: Int = 0,
+    onToggleLike: () -> Unit = {},
     onOpenProfileUid: (String) -> Unit,
     onResolveMentionUid: (String) -> String?,
     onZoomAvatar: (AvatarZoomRequest) -> Unit,
@@ -3735,6 +3882,34 @@ private fun CommentItemCard(
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
     val accent = DressKitStyle.accentColor()
+    val likedHeartColor = Color(0xFFF43F5E)
+    val likedCountColor = if (DressKitStyle.isDark()) Color(0xFFFB7185) else Color(0xFFBE123C)
+    val heartScale = remember(comment.commentId) { Animatable(1f) }
+    LaunchedEffect(likePopTrigger) {
+        if (likePopTrigger > 0) {
+            heartScale.snapTo(1f)
+            heartScale.animateTo(1.28f, animationSpec = tween(durationMillis = 90))
+            heartScale.animateTo(
+                1f,
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+    val formattedLikeCount = SocialFeedService.formatCompactLikeCount(likeState.count, lang == AppLanguage.TR)
+    val enCountNoun = if (likeState.count == 1) "like" else "likes"
+    val likeA11yLabel = if (likeState.likedByMe) {
+        if (formattedLikeCount.isNotEmpty()) {
+            localizedText(lang, "Beğeniyi geri al, $formattedLikeCount beğeni", "Unlike comment, $formattedLikeCount $enCountNoun")
+        } else {
+            localizedText(lang, "Beğeniyi geri al", "Unlike comment")
+        }
+    } else {
+        if (formattedLikeCount.isNotEmpty()) {
+            localizedText(lang, "Yorumu beğen, $formattedLikeCount beğeni", "Like comment, $formattedLikeCount $enCountNoun")
+        } else {
+            localizedText(lang, "Yorumu beğen", "Like comment")
+        }
+    }
     val cAuthor = comment.authorDisplayName.ifBlank { comment.authorUsername.ifBlank { localizedText(lang, "Kullanıcı", "User") } }
     val cHandle = if (comment.authorUsername.isNotBlank()) "@${comment.authorUsername}" else cAuthor
     val canDel = comment.authorUid == myUid || postOwnerUid == myUid
@@ -3923,7 +4098,7 @@ private fun CommentItemCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(top = 1.dp)
                 ) {
                     Row(
@@ -3931,8 +4106,45 @@ private fun CommentItemCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
+                            .heightIn(min = 28.dp)
+                            .semantics { contentDescription = likeA11yLabel }
+                            .toggleable(
+                                value = likeState.likedByMe,
+                                role = Role.Button,
+                                onValueChange = { onToggleLike() }
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (likeState.likedByMe) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (likeState.likedByMe) likedHeartColor else secondaryInk,
+                            modifier = Modifier
+                                .size(if (isReply) 14.dp else 15.dp)
+                                .graphicsLayer {
+                                    scaleX = heartScale.value
+                                    scaleY = heartScale.value
+                                }
+                        )
+                        if (formattedLikeCount.isNotEmpty()) {
+                            Text(
+                                text = formattedLikeCount,
+                                color = if (likeState.likedByMe) likedCountColor else secondaryInk,
+                                fontSize = if (isReply) 11.sp else 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .heightIn(min = 28.dp)
                             .clickable(onClick = onReply)
-                            .padding(horizontal = 2.dp, vertical = 2.dp)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Reply,
@@ -3944,7 +4156,9 @@ private fun CommentItemCard(
                             text = localizedText(lang, "Yanıtla", "Reply"),
                             color = secondaryInk,
                             fontSize = if (isReply) 11.sp else 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

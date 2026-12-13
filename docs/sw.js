@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.297`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.298`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -184,11 +184,19 @@ async function checkInbox(update) {
       const uid = f.fromUid?.stringValue;
       if (!f.read?.booleanValue && !(dm && state.muted?.includes(uid))) {
         const rawPreview = f.previewText?.stringValue || '';
+        const docId = String(doc.name || '').split('/').pop() || '';
         const isCommentReply = type === 'post_comment' && rawPreview.startsWith('↩ ');
-        const displayPreview = isCommentReply ? rawPreview.slice(2).trim() : rawPreview;
+        const isCommentLike = type === 'comment_like'
+          || /^cl_[0-9a-f]{24}$/.test(docId)
+          || (!docId && type === 'post_like' && (rawPreview.startsWith('♥ ') || rawPreview.trim() === '♥'));
+        const displayPreview = isCommentReply
+          ? rawPreview.slice(2).trim()
+          : (isCommentLike ? rawPreview.replace(/^♥\s*/, '').trim() : rawPreview);
         const titles = { dm_request: 'Yeni mesaj isteği', dm_message: 'Yeni mesaj', dm_post_reply: 'Gönderine özel yanıt',
           follow_request: 'Yeni takip isteği', follow_accepted: 'Takip isteği onaylandı', new_follower: 'Yeni takipçi',
-          post_like: 'Yeni beğeni', post_comment: isCommentReply ? 'Yorumuna yanıt' : 'Yeni yorum' };
+          post_like: isCommentLike ? 'Yorumun beğenildi' : 'Yeni beğeni',
+          comment_like: 'Yorumun beğenildi',
+          post_comment: isCommentReply ? 'Yorumuna yanıt' : 'Yeni yorum' };
         await self.registration.showNotification(titles[type] || 'Dolabım', {
           body: [f.fromUsername?.stringValue || f.fromDisplayName?.stringValue, displayPreview].filter(Boolean).join(' · '),
           tag: doc.name, icon: new URL('./icons/icon-192.png', self.registration.scope).href,

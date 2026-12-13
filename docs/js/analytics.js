@@ -1,6 +1,6 @@
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FIREBASE_API_KEY = 'AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ';
-const APP_VERSION = '1.43.290';
+const APP_VERSION = '1.43.298';
 const STORAGE_KEY = 'dolabim_telemetry_v1';
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
@@ -23,6 +23,7 @@ let soonFlushTimer = null;
 let flushInFlight = false;
 let flushQueued = false;
 let pendingAuth = null;
+let sessionGeneration = 0;
 let memStore = {};
 
 const sessionFeatureCounts = Object.create(null);
@@ -238,6 +239,14 @@ export function translateOtpError(errorCode, { retryAfterSec = null, attemptsLef
     : null;
 
   switch (norm) {
+    case 'invalid_credentials':
+      return isTr
+        ? 'Kullanıcı adı veya şifre hatalı. Bilgilerini kontrol edip tekrar dene.'
+        : 'Incorrect username or password. Please check your credentials and try again.';
+    case 'invalid_username':
+      return isTr
+        ? 'Geçerli bir kullanıcı adı gir (3-24 karakter: a-z, 0-9, _, .).'
+        : 'Please enter a valid username (3-24 characters: a-z, 0-9, _, .).';
     case 'cooldown':
       if (safeRetry !== null) {
         return isTr
@@ -250,12 +259,12 @@ export function translateOtpError(errorCode, { retryAfterSec = null, attemptsLef
     case 'rate_limited':
       if (safeRetry !== null) {
         return isTr
-          ? `Çok fazla kod isteği gönderildi. ${safeRetry} saniye sonra tekrar dene.`
-          : `Too many code requests. Please try again in ${safeRetry} seconds.`;
+          ? `Çok fazla istek gönderildi. ${safeRetry} saniye sonra tekrar dene.`
+          : `Too many requests. Please try again in ${safeRetry} seconds.`;
       }
       return isTr
-        ? 'Çok fazla kod isteği gönderildi. Lütfen birkaç dakika sonra tekrar dene.'
-        : 'Too many code requests. Please wait a few minutes and try again.';
+        ? 'Çok fazla istek gönderildi. Lütfen birkaç dakika sonra tekrar dene.'
+        : 'Too many requests. Please wait a few minutes and try again.';
     case 'invalid_email':
       return isTr
         ? 'Geçersiz e-posta adresi. Lütfen doğru bir e-posta gir.'
@@ -264,6 +273,10 @@ export function translateOtpError(errorCode, { retryAfterSec = null, attemptsLef
       return isTr
         ? 'Doğrulama kodu e-postası gönderilemedi. Lütfen biraz sonra tekrar dene.'
         : 'Could not send the verification code email. Please try again shortly.';
+    case 'invalid_code_format':
+      return isTr
+        ? 'Lütfen 6 haneli doğrulama kodunu eksiksiz gir.'
+        : 'Please enter the full 6-digit verification code.';
     case 'invalid_code':
       if (safeAttempts !== null) {
         return isTr
@@ -281,6 +294,14 @@ export function translateOtpError(errorCode, { retryAfterSec = null, attemptsLef
       return isTr
         ? 'Çok fazla hatalı deneme yapıldı. Lütfen yeni doğrulama kodu gönder.'
         : 'Too many incorrect attempts. Please request a new verification code.';
+    case 'auth_service_unavailable':
+      return isTr
+        ? 'Kimlik doğrulama servisine şu anda ulaşılamıyor. Lütfen biraz sonra tekrar dene.'
+        : 'Authentication service is currently unavailable. Please try again shortly.';
+    case 'missing_config':
+      return isTr
+        ? 'Sunucu yapılandırması tamamlanmamış. Lütfen biraz sonra tekrar dene.'
+        : 'Server configuration is incomplete. Please try again shortly.';
     default:
       return isTr
         ? 'Doğrulama servisine bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene.'
@@ -325,6 +346,125 @@ export function parseOtpVerifyResponse(data) {
     verified,
     error: verified ? '' : (error || 'invalid_code'),
     attemptsLeft
+  };
+}
+
+export function parseUsernameLoginResponse(data) {
+  if (!data || typeof data !== 'object') {
+    return {
+      ok: false,
+      challengeId: '',
+      maskedEmail: '',
+      expiresInSec: DEFAULT_OTP_EXPIRES_SEC,
+      cooldownSec: DEFAULT_OTP_COOLDOWN_SEC,
+      error: 'network_error',
+      retryAfterSec: null
+    };
+  }
+  const ok = data.ok === true;
+  const challengeId = String(data.challengeId || '').trim();
+  const maskedEmail = String(data.maskedEmail || '').trim();
+  const expiresInSec = Math.max(30, Math.min(3600, Math.trunc(Number(data.expiresInSec) || DEFAULT_OTP_EXPIRES_SEC)));
+  const cooldownSec = Math.max(1, Math.min(600, Math.trunc(Number(data.cooldownSec) || DEFAULT_OTP_COOLDOWN_SEC)));
+  const error = String(data.error || '').trim();
+  const retryRaw = Number(data.retryAfterSec);
+  const retryAfterSec = Number.isFinite(retryRaw) && retryRaw > 0 ? Math.trunc(retryRaw) : null;
+  if (ok && !challengeId) {
+    return {
+      ok: false,
+      challengeId: '',
+      maskedEmail: '',
+      expiresInSec,
+      cooldownSec,
+      error: 'invalid_response',
+      retryAfterSec: null
+    };
+  }
+  return {
+    ok,
+    challengeId,
+    maskedEmail,
+    expiresInSec,
+    cooldownSec,
+    error: ok ? '' : (error || 'unknown_error'),
+    retryAfterSec
+  };
+}
+
+export function parseUsernameVerifyResponse(data) {
+  if (!data || typeof data !== 'object') {
+    return {
+      ok: false,
+      verified: false,
+      uid: '',
+      email: '',
+      idToken: '',
+      refreshToken: '',
+      expiresInSec: 3600,
+      error: 'network_error',
+      attemptsLeft: null
+    };
+  }
+  const verified = data.ok === true && data.verified === true;
+  const error = String(data.error || '').trim();
+  const attemptsRaw = data.attemptsLeft !== undefined && data.attemptsLeft !== null ? Number(data.attemptsLeft) : NaN;
+  const attemptsLeft = Number.isFinite(attemptsRaw) && attemptsRaw >= 0 ? Math.trunc(attemptsRaw) : null;
+  if (!verified) {
+    return {
+      ok: false,
+      verified: false,
+      uid: '',
+      email: '',
+      idToken: '',
+      refreshToken: '',
+      expiresInSec: 3600,
+      error: error || 'invalid_code',
+      attemptsLeft
+    };
+  }
+  const uid = String(data.uid || '').trim();
+  const email = String(data.email || '').trim().toLowerCase();
+  const idToken = String(data.idToken || '').trim();
+  const refreshToken = String(data.refreshToken || '').trim();
+  const expiresInSec = Math.max(120, Math.trunc(Number(data.expiresIn) || 3600));
+  if (!UID_REGEX.test(uid) || !idToken || !refreshToken || !isValidAuthEmail(email)) {
+    return {
+      ok: false,
+      verified: false,
+      uid: '',
+      email: '',
+      idToken: '',
+      refreshToken: '',
+      expiresInSec: 3600,
+      error: 'invalid_response',
+      attemptsLeft
+    };
+  }
+  return {
+    ok: true,
+    verified: true,
+    uid,
+    email,
+    idToken,
+    refreshToken,
+    expiresInSec,
+    error: '',
+    attemptsLeft: null
+  };
+}
+
+export function parseUsernamePasswordResetResponse(data) {
+  if (!data || typeof data !== 'object') {
+    return { ok: false, error: 'network_error', retryAfterSec: null };
+  }
+  const ok = data.ok === true;
+  const error = String(data.error || '').trim();
+  const retryRaw = Number(data.retryAfterSec);
+  const retryAfterSec = Number.isFinite(retryRaw) && retryRaw > 0 ? Math.trunc(retryRaw) : null;
+  return {
+    ok,
+    error: ok ? '' : (error || 'unknown_error'),
+    retryAfterSec
   };
 }
 
@@ -385,6 +525,119 @@ export async function verifyOtpCode({ challengeId, email, purpose, code }) {
     return parseOtpVerifyResponse(data);
   } catch {
     return { ok: false, verified: false, error: 'network_error', attemptsLeft: null };
+  }
+}
+
+export async function requestUsernameLogin({ username, password, lang = 'TR' }) {
+  const cleanUser = String(username || '').trim().replace(/^@+/, '').toLowerCase();
+  if (!cleanUser) {
+    return parseUsernameLoginResponse({ ok: false, error: 'invalid_username' });
+  }
+  try {
+    const res = await fetch(`${OTP_API_BASE}/auth/username/login`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: cleanUser,
+        password: String(password || ''),
+        lang: lang === 'EN' ? 'en' : 'tr'
+      })
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseUsernameLoginResponse(data);
+  } catch {
+    return parseUsernameLoginResponse(null);
+  }
+}
+
+export async function requestUsernameResend({ challengeId, lang = 'TR' }) {
+  const cleanId = String(challengeId || '').trim();
+  if (!cleanId) {
+    return parseUsernameLoginResponse({ ok: false, error: 'expired_or_invalid' });
+  }
+  try {
+    const res = await fetch(`${OTP_API_BASE}/auth/username/resend`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: cleanId,
+        lang: lang === 'EN' ? 'en' : 'tr'
+      })
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseUsernameLoginResponse(data);
+  } catch {
+    return parseUsernameLoginResponse(null);
+  }
+}
+
+export async function requestUsernameVerify({ challengeId, code }) {
+  const cleanId = String(challengeId || '').trim();
+  const cleanCode = sanitizeOtpCode(code);
+  if (!cleanId) {
+    return parseUsernameVerifyResponse({ ok: false, error: 'expired_or_invalid' });
+  }
+  if (!isValidOtpCode(cleanCode)) {
+    return parseUsernameVerifyResponse({ ok: false, error: 'invalid_code_format' });
+  }
+  try {
+    const res = await fetch(`${OTP_API_BASE}/auth/username/verify`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: cleanId,
+        code: cleanCode
+      })
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseUsernameVerifyResponse(data);
+  } catch {
+    return parseUsernameVerifyResponse(null);
+  }
+}
+
+export async function requestUsernamePasswordReset({ username, lang = 'TR' }) {
+  const cleanUser = String(username || '').trim().replace(/^@+/, '').toLowerCase();
+  if (!cleanUser) {
+    return parseUsernamePasswordResetResponse({ ok: false, error: 'invalid_username' });
+  }
+  try {
+    const res = await fetch(`${OTP_API_BASE}/auth/username/password-reset`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: cleanUser,
+        lang: lang === 'EN' ? 'en' : 'tr'
+      })
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return parseUsernamePasswordResetResponse(data);
+  } catch {
+    return parseUsernamePasswordResetResponse(null);
   }
 }
 
@@ -454,12 +707,13 @@ export async function refreshFirebaseIdTokenDirect(refreshToken, expectedUid = '
 
 export function commitVerifiedAuthSession({ uid, idToken, refreshToken = '', expiresInSec = 3600, email = '', emailVerified = true, resetProfileCache = false }) {
   if (!UID_REGEX.test(uid || '') || !idToken) return;
+  sessionGeneration += 1;
   const st = readLocalStore();
   const prevUid = st.uid || '';
   const now = clampInt(Date.now(), MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000);
   const expSec = Math.max(60, (Number(expiresInSec) || 3600) - 90);
   const cleanEmail = String(email || '').trim().toLowerCase();
-  const nextRefresh = refreshToken || st.refreshToken || '';
+  const nextRefresh = refreshToken || (prevUid === uid ? (st.refreshToken || '') : '');
   if (prevUid !== uid || resetProfileCache) {
     sessionId = `${uid}_${now}`;
   }
@@ -523,6 +777,7 @@ export async function linkEmailPasswordToCurrentAccount(email, password, lang = 
   const expiresInSec = Math.max(120, Number(d.expiresIn || 3600) || 3600);
   const expSec = Math.max(60, expiresInSec - 90);
   const linkedEmail = String(d.email || cleanEmail).trim().toLowerCase();
+  sessionGeneration += 1;
   writeLocalStore({
     ...st,
     uid: nextUid,
@@ -583,6 +838,7 @@ export async function sendPasswordResetEmail(email, lang = 'TR') {
 }
 
 export async function signOutAndResetAuthSession() {
+  sessionGeneration += 1;
   const st = readLocalStore();
   delete st.uid;
   delete st.idToken;
@@ -869,6 +1125,7 @@ export function buildSessionFirestoreDoc(input) {
 }
 
 async function signUpNewAnonUid() {
+  const startGen = sessionGeneration;
   const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(FIREBASE_API_KEY)}`, {
     method: 'POST',
     signal: AbortSignal.timeout(9000),
@@ -879,6 +1136,9 @@ async function signUpNewAnonUid() {
   const d = await res.json();
   if (!UID_REGEX.test(d.localId || '') || !d.idToken) return null;
   const st = readLocalStore();
+  if (startGen !== sessionGeneration || (UID_REGEX.test(st.uid || '') && st.idToken && st.authEmail)) {
+    return UID_REGEX.test(st.uid || '') && st.idToken ? { uid: st.uid, idToken: st.idToken } : null;
+  }
   const now = clampInt(Date.now(), MIN_VALID_EPOCH_MS, MAX_VALID_EPOCH_MS - 10000);
   st.uid = d.localId;
   st.idToken = d.idToken;
@@ -909,6 +1169,7 @@ function ensureAnonAuth(forceRefresh = false) {
 }
 
 async function loadAnonymousSession(forceRefresh) {
+  const startGen = sessionGeneration;
   const st = readLocalStore();
   if (!forceRefresh && UID_REGEX.test(st.uid || '') && st.idToken && Date.now() < (Number(st.expiresAtMs) || 0)) {
     return { uid: st.uid, idToken: st.idToken };
@@ -923,18 +1184,28 @@ async function loadAnonymousSession(forceRefresh) {
       });
       if (res.ok) {
         const d = await res.json();
+        const latest = readLocalStore();
+        if (startGen !== sessionGeneration || latest.uid !== st.uid) {
+          return UID_REGEX.test(latest.uid || '') && latest.idToken
+            ? { uid: latest.uid, idToken: latest.idToken }
+            : null;
+        }
         if (d.id_token && d.user_id === st.uid) {
           st.uid = d.user_id || st.uid;
           st.idToken = d.id_token;
           st.refreshToken = d.refresh_token || st.refreshToken;
           st.expiresAtMs = Date.now() + Math.max(60, Number(d.expires_in || 3600) - 90) * 1000;
-          writeLocalStore({ ...readLocalStore(), uid: st.uid, idToken: st.idToken, refreshToken: st.refreshToken, expiresAtMs: st.expiresAtMs });
+          writeLocalStore({ ...latest, uid: st.uid, idToken: st.idToken, refreshToken: st.refreshToken, expiresAtMs: st.expiresAtMs });
           return { uid: st.uid, idToken: st.idToken };
         }
       }
     } catch {
       // A failed refresh must preserve the account that owns the social data.
     }
+  }
+  if (startGen !== sessionGeneration) {
+    const latest = readLocalStore();
+    return UID_REGEX.test(latest.uid || '') && latest.idToken ? { uid: latest.uid, idToken: latest.idToken } : null;
   }
   return (st.uid || st.refreshToken || st.authEmail) ? null : signUpNewAnonUid();
 }

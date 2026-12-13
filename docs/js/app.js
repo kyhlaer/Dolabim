@@ -5956,8 +5956,10 @@ async function pollActivityNotificationsOnce() {
           ? (String(top.previewText || '').startsWith('↩ ')
             ? `${actor} yorumuna yanıt verdi`
             : `${actor} gönderine yorum yaptı`)
-          : top.type === 'post_like'
-            ? `${actor} gönderini beğendi`
+          : (top.type === 'post_like' || top.type === 'comment_like')
+            ? ((top.type === 'comment_like' || /^cl_[0-9a-f]{24}$/.test(String(top.notifId || '').trim()))
+              ? localizedText(appState.language, `${actor} yorumunu beğendi`, `${actor} liked your comment`)
+              : localizedText(appState.language, `${actor} gönderini beğendi`, `${actor} liked your post`))
             : top.type === 'dm_request'
               ? `${actor} sana mesaj isteği gönderdi`
               : top.type === 'dm_post_reply'

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.util.Base64
 import com.dresskit.wardrobe.model.ClothingItem
+import com.dresskit.wardrobe.model.CommentLikeState
 import com.dresskit.wardrobe.model.CommentThread
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.PostCommentData
@@ -33,6 +34,7 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -51,10 +53,13 @@ object SocialFeedService {
         "https://firestore.googleapis.com/v1/projects/$FIREBASE_PROJECT_ID/databases/(default)/documents"
     private val ALLOWED_HOSTS = setOf("firestore.googleapis.com")
     private val POST_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,48}$")
+    private val COMMENT_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,80}$")
+    private val COMMENT_LIKE_NOTIF_ID_REGEX = Regex("^cl_[0-9a-f]{24}$")
     private val REPLY_COMMENT_ID_REGEX = Regex("^c_r[A-Za-z0-9]{10}_([A-Za-z0-9_-]{1,48})$")
     private val LEADING_MENTION_REGEX = Regex("^@([a-zA-Z0-9][a-zA-Z0-9_.]{1,22}[a-zA-Z0-9])(?:\\s+([\\s\\S]*))?$")
     private const val REPLY_NONCE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
     const val COMMENT_REPLY_PREVIEW_PREFIX = "↩ "
+    const val COMMENT_LIKE_PREVIEW_PREFIX = "♥ "
     const val AUTO_EXPAND_REPLY_THRESHOLD = 2
     private const val MIN_VALID_EPOCH_MS = 1700000000001L
     private const val MAX_VALID_EPOCH_MS = 4102444800000L
@@ -74,7 +79,26 @@ object SocialFeedService {
     // In-memory Stale-While-Revalidate caches for instant first-frame post & counter rendering
     private val postLikeStateCache = ConcurrentHashMap<String, Pair<Int, Boolean>>()
     private val postCommentCountCache = ConcurrentHashMap<String, Int>()
+    private val postCommentLikesCache = ConcurrentHashMap<String, ConcurrentHashMap<String, CommentLikeState>>()
+    private val inFlightCommentLikeKeys = ConcurrentHashMap.newKeySet<String>()
+    private val sentCommentLikeNotifs = ConcurrentHashMap.newKeySet<String>()
+    private val commentLikeSessionGen = AtomicLong(0L)
     private val feedPostsCache = ConcurrentHashMap<String, List<SocialPostData>>()
+
+    fun getCommentLikeSessionGeneration(): Long = commentLikeSessionGen.get()
+
+    fun acquireCommentLikeLock(uid: String, commentId: String): Boolean {
+        val cid = commentId.trim()
+        if (cid.isEmpty()) return false
+        return inFlightCommentLikeKeys.add("${uid.trim()}:$cid")
+    }
+
+    fun releaseCommentLikeLock(uid: String, commentId: String) {
+        inFlightCommentLikeKeys.remove("${uid.trim()}:${commentId.trim()}")
+    }
+
+    fun isCommentLikeInFlight(uid: String, commentId: String): Boolean =
+        "${uid.trim()}:${commentId.trim()}" in inFlightCommentLikeKeys
 
     fun getCachedFeedPosts(followingOnly: Boolean): List<SocialPostData>? =
         feedPostsCache[if (followingOnly) "following" else "all"]
@@ -93,9 +117,31 @@ object SocialFeedService {
         postCommentCountCache[postId] = count.coerceAtLeast(0)
     }
 
+    fun getCachedPostCommentLikes(postId: String): Map<String, CommentLikeState>? =
+        postCommentLikesCache[postId]?.toMap()
+
+    fun cachePostCommentLikes(postId: String, states: Map<String, CommentLikeState>) {
+        val map = ConcurrentHashMap<String, CommentLikeState>()
+        states.forEach { (k, v) -> map[k] = CommentLikeState(v.count.coerceAtLeast(0), v.likedByMe) }
+        postCommentLikesCache[postId] = map
+    }
+
+    fun updateCachedCommentLike(postId: String, commentId: String, state: CommentLikeState) {
+        val map = postCommentLikesCache.computeIfAbsent(postId) { ConcurrentHashMap() }
+        map[commentId] = CommentLikeState(state.count.coerceAtLeast(0), state.likedByMe)
+    }
+
+    fun removeCachedCommentLike(postId: String, commentId: String) {
+        postCommentLikesCache[postId]?.remove(commentId)
+    }
+
     fun clearSessionCaches() {
+        commentLikeSessionGen.incrementAndGet()
         postLikeStateCache.clear()
         postCommentCountCache.clear()
+        postCommentLikesCache.clear()
+        inFlightCommentLikeKeys.clear()
+        sentCommentLikeNotifs.clear()
         feedPostsCache.clear()
     }
 
@@ -1046,6 +1092,239 @@ object SocialFeedService {
     fun stripCommentReplyPrefix(previewText: String): String =
         previewText.removePrefix(COMMENT_REPLY_PREVIEW_PREFIX).trim()
 
+    fun isCommentLikeNotification(type: String, previewText: String, notifId: String = ""): Boolean {
+        val cleanType = type.trim()
+        val cleanId = notifId.trim()
+        if (cleanType == "comment_like") return true
+        if (COMMENT_LIKE_NOTIF_ID_REGEX.matches(cleanId)) return true
+        return cleanId.isEmpty() && cleanType == "post_like" && (
+            previewText.startsWith(COMMENT_LIKE_PREVIEW_PREFIX) || previewText.trim() == "♥"
+        )
+    }
+
+    fun stripCommentLikePrefix(previewText: String): String {
+        val trimmed = previewText.trimStart()
+        return when {
+            trimmed.startsWith(COMMENT_LIKE_PREVIEW_PREFIX) -> trimmed.removePrefix(COMMENT_LIKE_PREVIEW_PREFIX).trim()
+            trimmed.startsWith("♥") -> trimmed.removePrefix("♥").trim()
+            else -> trimmed.trim()
+        }
+    }
+
+    fun localizeNotificationSnippet(snippet: String, isTurkish: Boolean): String = when (snippet.trim()) {
+        "[Fotoğraf]", "[Photo]" -> if (isTurkish) "[Fotoğraf]" else "[Photo]"
+        else -> snippet.trim()
+    }
+
+    fun formatCompactLikeCount(count: Int, isTurkish: Boolean): String {
+        if (count <= 0) return ""
+        if (count < 1_000) return count.toString()
+        val sep = if (isTurkish) "," else "."
+        if (count < 1_000_000) {
+            val suffix = if (isTurkish) "B" else "K"
+            val tenths = count / 100
+            val whole = tenths / 10
+            val frac = tenths % 10
+            return if (count < 100_000 && frac != 0) "$whole$sep$frac$suffix" else "$whole$suffix"
+        }
+        val tenths = count / 100_000
+        val whole = tenths / 10
+        val frac = tenths % 10
+        return if (count < 100_000_000 && frac != 0) "${whole}${sep}${frac}M" else "${whole}M"
+    }
+
+    fun buildCommentLikeDocId(uid: String, commentId: String): String = "${uid.trim()}_${commentId.trim()}"
+
+    private fun fnv1a32(input: String, seed: Int): Int {
+        var h = seed
+        for (i in input.indices) {
+            h = (h xor input[i].code) * 16777619
+        }
+        return h
+    }
+
+    /**
+     * Deterministic notification ID for comment likes (`cl_<24 hex>`, 27 chars, safe Firestore ID),
+     * bit-for-bit identical between Android and Web so repeat like/unlike cycles never spam duplicates.
+     */
+    fun buildCommentLikeNotifId(fromUid: String, commentId: String): String {
+        val key = "${fromUid.trim()}|${commentId.trim()}"
+        val h1 = fnv1a32(key, 0x811c9dc5.toInt())
+        val h2 = fnv1a32(key, 0x9e3779b9.toInt())
+        val h3 = fnv1a32(key, 0x517cc1b7.toInt())
+        return String.format(Locale.ROOT, "cl_%08x%08x%08x", h1, h2, h3)
+    }
+
+    fun shouldSendCommentLikeNotification(
+        actorUid: String,
+        commentAuthorUid: String,
+        alreadySentKeys: Set<String>,
+        commentId: String
+    ): Boolean {
+        val cleanActor = actorUid.trim()
+        val cleanAuthor = commentAuthorUid.trim()
+        val cleanCommentId = commentId.trim()
+        if (cleanActor.isEmpty() || cleanAuthor.isEmpty() || cleanCommentId.isEmpty()) return false
+        if (cleanActor == cleanAuthor) return false
+        return "${cleanActor}_$cleanCommentId" !in alreadySentKeys
+    }
+
+    fun applyOptimisticCommentLike(current: CommentLikeState): CommentLikeState {
+        val nextLiked = !current.likedByMe
+        val nextCount = (current.count + if (nextLiked) 1 else -1).coerceAtLeast(0)
+        return CommentLikeState(count = nextCount, likedByMe = nextLiked)
+    }
+
+    fun aggregateCommentLikes(
+        records: List<Pair<String, String>>,
+        myUid: String
+    ): Map<String, CommentLikeState> {
+        if (records.isEmpty()) return emptyMap()
+        val uidsByComment = LinkedHashMap<String, LinkedHashSet<String>>()
+        for ((cidRaw, uidRaw) in records) {
+            val cid = cidRaw.trim()
+            val uid = uidRaw.trim()
+            if (cid.isEmpty() || uid.isEmpty()) continue
+            uidsByComment.getOrPut(cid) { LinkedHashSet() }.add(uid)
+        }
+        val cleanMe = myUid.trim()
+        return uidsByComment.mapValues { (_, uids) ->
+            CommentLikeState(
+                count = uids.size,
+                likedByMe = cleanMe.isNotEmpty() && cleanMe in uids
+            )
+        }
+    }
+
+    /**
+     * Pure testable optimistic comment-like coordinator with per-comment in-flight lock
+     * and clean rollback on persistence failure.
+     */
+    suspend fun executeOptimisticCommentLikeToggle(
+        commentId: String,
+        states: MutableMap<String, CommentLikeState>,
+        inFlight: MutableSet<String>,
+        persistToggle: suspend (desiredLiked: Boolean) -> Result<Boolean>
+    ): Result<CommentLikeState>? {
+        if (commentId.isBlank() || !inFlight.add(commentId)) return null
+        val prev = states[commentId] ?: CommentLikeState()
+        val optimistic = applyOptimisticCommentLike(prev)
+        states[commentId] = optimistic
+        return try {
+            val res = persistToggle(optimistic.likedByMe)
+            if (res.isSuccess) {
+                Result.success(optimistic)
+            } else {
+                states[commentId] = prev
+                Result.failure(res.exceptionOrNull() ?: IllegalStateException("Beğeni güncellenemedi"))
+            }
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            states[commentId] = prev
+            Result.failure(err)
+        } finally {
+            inFlight.remove(commentId)
+        }
+    }
+
+    suspend fun fetchPostCommentLikes(
+        context: Context,
+        postId: String
+    ): Result<Map<String, CommentLikeState>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!POST_ID_REGEX.matches(postId)) return@runCatching emptyMap()
+            val gen = commentLikeSessionGen.get()
+            val creds = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı kurulamadı")
+            val (myUid, token) = creds
+            val docs = queryBySingleField(token, "comment_likes", "postId", postId, strict = true, limit = 500)
+            val records = docs.mapNotNull { doc ->
+                val f = doc.optJSONObject("fields") ?: return@mapNotNull null
+                val cid = fsString(f, "commentId")
+                val uid = fsString(f, "uid")
+                if (cid.isBlank() || uid.isBlank()) null else cid to uid
+            }
+            val aggregated = aggregateCommentLikes(records, myUid)
+            if (gen == commentLikeSessionGen.get()) {
+                cachePostCommentLikes(postId, aggregated)
+            }
+            aggregated
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    suspend fun setCommentLike(
+        context: Context,
+        myProfile: LocalProfileConfig,
+        post: SocialPostData,
+        comment: PostCommentData,
+        desiredLiked: Boolean
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (!POST_ID_REGEX.matches(post.postId) || !COMMENT_ID_REGEX.matches(comment.commentId)) {
+            return@withContext Result.failure(SecurityException("Geçersiz yorum kimliği"))
+        }
+        val creds = AnalyticsService.getOrCreateAuthCredentials(context)
+            ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
+        val (myUid, token) = creds
+        val effMe = myProfile.takeIf { SocialProfileService.isValidUsername(it.username) }
+            ?: SocialProfileService.loadLocalProfile(context)
+        if (!SocialProfileService.isValidUsername(effMe.username)) {
+            return@withContext Result.failure(
+                IllegalStateException("USERNAME_REQUIRED:Yorum beğenmek için önce bir kullanıcı adı oluşturmalısın")
+            )
+        }
+        val likeId = buildCommentLikeDocId(myUid, comment.commentId)
+        if (!desiredLiked) {
+            val (dCode, dBody) = execFs("DELETE", "$FS_BASE/comment_likes/${enc(likeId)}", token, null)
+            return@withContext if (dCode in 200..299 || dCode == 404) {
+                Result.success(false)
+            } else {
+                Result.failure(IllegalStateException(SocialProfileService.formatFsError(dCode, dBody, "Beğeni kaldırılamadı")))
+            }
+        }
+        val fields = JSONObject()
+            .put("uid", strVal(myUid))
+            .put("postId", strVal(post.postId))
+            .put("commentId", strVal(comment.commentId))
+            .put("createdAtMs", intVal(safeNowMs()))
+        val (pCode, pBody) = execFs(
+            "PATCH",
+            "$FS_BASE/comment_likes/${enc(likeId)}",
+            token,
+            JSONObject().put("fields", fields).toString()
+        )
+        if (pCode !in 200..299) {
+            return@withContext Result.failure(
+                IllegalStateException(SocialProfileService.formatFsError(pCode, pBody, "Yorum beğenilemedi"))
+            )
+        }
+        AnalyticsService.trackFeature("comment_like", if (comment.parentCommentId.isNotBlank()) "reply" else "comment")
+        if (shouldSendCommentLikeNotification(myUid, comment.authorUid, sentCommentLikeNotifs, comment.commentId)) {
+            val snippet = formatReplyPreviewSnippet(comment, isTurkish = true)
+            val preview = "$COMMENT_LIKE_PREVIEW_PREFIX$snippet".take(160)
+            val notifCode = sendNotificationBestEffort(
+                context = context,
+                targetUid = comment.authorUid,
+                type = "post_like",
+                myProfile = effMe,
+                postId = post.postId,
+                postOwnerUid = post.ownerUid,
+                previewText = preview,
+                notifIdOverride = buildCommentLikeNotifId(myUid, comment.commentId),
+                createOnly = true
+            )
+            if (notifCode in 200..299 || notifCode == 409 || notifCode == 412) {
+                sentCommentLikeNotifs.add("${myUid}_${comment.commentId}")
+            }
+        }
+        Result.success(true)
+    }
+
     fun formatReplyPreviewSnippet(comment: PostCommentData, isTurkish: Boolean): String {
         val isReply = comment.parentCommentId.isNotBlank() || parseParentCommentIdFromId(comment.commentId).isNotBlank()
         val (_, body) = extractLeadingReplyMention(comment.text, isReply)
@@ -1239,8 +1518,10 @@ object SocialFeedService {
             val (_, token) = creds
             val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
             val (code, _) = execFs("DELETE", "$FS_BASE/$baseCol/${enc(post.postId)}/comments/${enc(commentId)}", token, null)
-            if (code in 200..299 || code == 404) Result.success(Unit)
-            else Result.failure(IllegalStateException("Yorum silinemedi ($code)"))
+            if (code in 200..299 || code == 404) {
+                removeCachedCommentLike(post.postId, commentId)
+                Result.success(Unit)
+            } else Result.failure(IllegalStateException("Yorum silinemedi ($code)"))
         }
 
     suspend fun sendNotificationBestEffort(
@@ -1250,14 +1531,18 @@ object SocialFeedService {
         myProfile: LocalProfileConfig,
         postId: String = "",
         postOwnerUid: String = "",
-        previewText: String = ""
-    ) = withContext(Dispatchers.IO) {
-        if (!targetUid.matches(Regex("^[A-Za-z0-9_-]{1,128}$"))) return@withContext
-        val creds = AnalyticsService.getOrCreateAuthCredentials(context) ?: return@withContext
+        previewText: String = "",
+        notifIdOverride: String = "",
+        createOnly: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        if (!targetUid.matches(Regex("^[A-Za-z0-9_-]{1,128}$"))) return@withContext 0
+        val creds = AnalyticsService.getOrCreateAuthCredentials(context) ?: return@withContext 0
         val (myUid, token) = creds
-        if (targetUid == myUid) return@withContext
+        if (targetUid == myUid) return@withContext 0
         val (cleanUser, cleanDisplay, cleanAvatar) = cleanOwnerMeta(context, myProfile)
-        val notifId = if (type == "follow_request") "fr_${myUid}" else randomId("n_")
+        val notifId = notifIdOverride.trim()
+            .takeIf { it.matches(Regex("^[A-Za-z0-9_-]{8,64}$")) }
+            ?: if (type == "follow_request") "fr_${myUid}" else randomId("n_")
         val nowMs = safeNowMs()
         val fields = JSONObject()
             .put("notifId", strVal(notifId))
@@ -1272,12 +1557,14 @@ object SocialFeedService {
             .put("previewText", strVal(previewText.take(160)))
             .put("read", boolVal(false))
             .put("createdAtMs", intVal(nowMs))
-        execFs(
+        val qs = if (createOnly) "?currentDocument.exists=false" else ""
+        val (code, _) = execFs(
             "PATCH",
-            "$FS_BASE/notifications/${enc(targetUid)}/items/${enc(notifId)}",
+            "$FS_BASE/notifications/${enc(targetUid)}/items/${enc(notifId)}$qs",
             token,
             JSONObject().put("fields", fields).toString()
         )
+        code
     }
 
     fun notificationPage(uid: String, token: String, lastSeen: Long, lastName: String): List<Pair<String, SocialNotificationData>> {
@@ -1308,7 +1595,7 @@ object SocialFeedService {
         if (type == "dm_message" || type == "dm_request" || type == "dm_post_reply") {
             if (fromUid.isNotEmpty()) return NotificationAction.OpenDm(fromUid)
         }
-        if ((type == "post_like" || type == "post_comment" || notif.postId.isNotBlank()) && notif.postId.isNotBlank()) {
+        if ((type == "post_like" || type == "post_comment" || type == "comment_like" || notif.postId.isNotBlank()) && notif.postId.isNotBlank()) {
             return NotificationAction.OpenPost(
                 postId = notif.postId.trim(),
                 ownerUid = notif.postOwnerUid.ifBlank { notif.targetUid }.trim(),
@@ -1591,23 +1878,27 @@ object SocialFeedService {
     }
 
     private fun queryBySingleField(
-        token: String, collection: String, field: String, value: String, strict: Boolean = false
+        token: String,
+        collection: String,
+        field: String,
+        value: String,
+        strict: Boolean = false,
+        limit: Int? = null
     ): List<JSONObject> {
-        val payload = JSONObject().put(
-            "structuredQuery",
-            JSONObject()
-                .put("from", JSONArray().put(JSONObject().put("collectionId", collection)))
-                .put(
-                    "where",
-                    JSONObject().put(
-                        "fieldFilter",
-                        JSONObject()
-                            .put("field", JSONObject().put("fieldPath", field))
-                            .put("op", "EQUAL")
-                            .put("value", strVal(value))
-                    )
+        val sq = JSONObject()
+            .put("from", JSONArray().put(JSONObject().put("collectionId", collection)))
+            .put(
+                "where",
+                JSONObject().put(
+                    "fieldFilter",
+                    JSONObject()
+                        .put("field", JSONObject().put("fieldPath", field))
+                        .put("op", "EQUAL")
+                        .put("value", strVal(value))
                 )
-        )
+            )
+        if (limit != null && limit > 0) sq.put("limit", limit)
+        val payload = JSONObject().put("structuredQuery", sq)
         val (code, body) = execFs("POST", "$FS_BASE:runQuery", token, payload.toString())
         val arr = socialQueryRows(code, body, strict)
         return buildList {

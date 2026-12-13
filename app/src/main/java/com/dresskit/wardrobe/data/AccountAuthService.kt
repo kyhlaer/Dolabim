@@ -50,6 +50,34 @@ data class OtpVerifyResponse(
     val attemptsLeft: Int? = null
 )
 
+data class UsernameLoginResponse(
+    val ok: Boolean,
+    val challengeId: String = "",
+    val maskedEmail: String = "",
+    val expiresInSec: Int = 600,
+    val cooldownSec: Int = 60,
+    val error: String = "",
+    val retryAfterSec: Int? = null
+)
+
+data class UsernameVerifyResponse(
+    val ok: Boolean,
+    val verified: Boolean = false,
+    val uid: String = "",
+    val email: String = "",
+    val idToken: String = "",
+    val refreshToken: String = "",
+    val expiresInSec: Long = 3600L,
+    val error: String = "",
+    val attemptsLeft: Int? = null
+)
+
+data class UsernamePasswordResetResponse(
+    val ok: Boolean,
+    val error: String = "",
+    val retryAfterSec: Int? = null
+)
+
 data class LinkedAccountResult(
     val uid: String,
     val idToken: String,
@@ -92,8 +120,13 @@ data class PendingOtpChallenge(
     val profileDraft: LocalProfileConfig? = null,
     val pendingPassword: String = "",
     val pendingLogin: PendingLoginSession? = null,
-    val otpVerified: Boolean = false
-)
+    val otpVerified: Boolean = false,
+    val maskedEmail: String = "",
+    val isUsernameWorkerFlow: Boolean = false
+) {
+    val displayEmail: String
+        get() = maskedEmail.ifBlank { email }
+}
 
 sealed class RegisterOtpStartResult {
     data class Completed(val profile: LocalProfileConfig) : RegisterOtpStartResult()
@@ -147,6 +180,10 @@ object AccountAuthService {
     private const val OTP_API_BASE = "https://dolabim-otp.dolabim-api.workers.dev"
     private const val OTP_SEND_URL = "$OTP_API_BASE/otp/send"
     private const val OTP_VERIFY_URL = "$OTP_API_BASE/otp/verify"
+    private const val USERNAME_LOGIN_URL = "$OTP_API_BASE/auth/username/login"
+    private const val USERNAME_RESEND_URL = "$OTP_API_BASE/auth/username/resend"
+    private const val USERNAME_VERIFY_URL = "$OTP_API_BASE/auth/username/verify"
+    private const val USERNAME_RESET_URL = "$OTP_API_BASE/auth/username/password-reset"
 
     private const val FIREBASE_PROJECT_ID = "dolabim-stats"
     private const val FS_BASE =
@@ -163,8 +200,6 @@ object AccountAuthService {
     private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
     private val UID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
     private val OTP_CODE_REGEX = Regex("^\\d{6}$")
-    private val LOGIN_EMAIL_FIELD_REGEX =
-        Regex("\"loginEmail\"\\s*:\\s*\\{\\s*\"stringValue\"\\s*:\\s*\"([^\"]*)\"")
 
     // Process-scoped in-memory OTP state so switching to Gmail and returning (or config change)
     // NEVER resets the open verification dialog or leaks secrets to SharedPreferences.
@@ -280,6 +315,16 @@ object AccountAuthService {
         val safeRetry = retryAfterSec?.takeIf { it > 0 }
         val safeAttempts = attemptsLeft?.takeIf { it >= 0 }
         return when (norm) {
+            "invalid_credentials" -> localizedText(
+                lang,
+                "Kullanıcı adı veya şifre hatalı. Bilgilerini kontrol edip tekrar dene.",
+                "Incorrect username or password. Please check your credentials and try again."
+            )
+            "invalid_username" -> localizedText(
+                lang,
+                "Geçerli bir kullanıcı adı gir (3-24 karakter: a-z, 0-9, _, .).",
+                "Please enter a valid username (3-24 characters: a-z, 0-9, _, .)."
+            )
             "cooldown" -> if (safeRetry != null) {
                 localizedText(
                     lang,
@@ -296,14 +341,14 @@ object AccountAuthService {
             "rate_limited" -> if (safeRetry != null) {
                 localizedText(
                     lang,
-                    "Çok fazla kod isteği gönderildi. $safeRetry saniye sonra tekrar dene.",
-                    "Too many code requests. Please try again in $safeRetry seconds."
+                    "Çok fazla istek gönderildi. $safeRetry saniye sonra tekrar dene.",
+                    "Too many requests. Please try again in $safeRetry seconds."
                 )
             } else {
                 localizedText(
                     lang,
-                    "Çok fazla kod isteği gönderildi. Lütfen birkaç dakika sonra tekrar dene.",
-                    "Too many code requests. Please wait a few minutes and try again."
+                    "Çok fazla istek gönderildi. Lütfen birkaç dakika sonra tekrar dene.",
+                    "Too many requests. Please wait a few minutes and try again."
                 )
             }
             "invalid_email" -> localizedText(
@@ -315,6 +360,11 @@ object AccountAuthService {
                 lang,
                 "Doğrulama kodu e-postası gönderilemedi. Lütfen biraz sonra tekrar dene.",
                 "Could not send the verification code email. Please try again shortly."
+            )
+            "invalid_code_format" -> localizedText(
+                lang,
+                "Lütfen 6 haneli doğrulama kodunu eksiksiz gir.",
+                "Please enter the full 6-digit verification code."
             )
             "invalid_code" -> if (safeAttempts != null) {
                 localizedText(
@@ -338,6 +388,16 @@ object AccountAuthService {
                 lang,
                 "Çok fazla hatalı deneme yapıldı. Lütfen yeni doğrulama kodu gönder.",
                 "Too many incorrect attempts. Please request a new verification code."
+            )
+            "auth_service_unavailable" -> localizedText(
+                lang,
+                "Kimlik doğrulama servisine şu anda ulaşılamıyor. Lütfen biraz sonra tekrar dene.",
+                "Authentication service is currently unavailable. Please try again shortly."
+            )
+            "missing_config" -> localizedText(
+                lang,
+                "Sunucu yapılandırması tamamlanmamış. Lütfen biraz sonra tekrar dene.",
+                "Server configuration is incomplete. Please try again shortly."
             )
             else -> localizedText(
                 lang,
@@ -490,6 +550,208 @@ object AccountAuthService {
         )
     }
 
+    fun parseUsernameLoginResponse(jsonBody: String): UsernameLoginResponse {
+        val trimmed = jsonBody.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+            return UsernameLoginResponse(ok = false, error = "network_error")
+        }
+        val ok = readJsonBooleanField(trimmed, "ok") == true
+        val challengeId = readJsonStringField(trimmed, "challengeId")
+        val maskedEmail = readJsonStringField(trimmed, "maskedEmail")
+        val expiresInSec = (readJsonIntField(trimmed, "expiresInSec") ?: DEFAULT_OTP_EXPIRES_SEC).coerceIn(30, 3600)
+        val cooldownSec = (readJsonIntField(trimmed, "cooldownSec") ?: DEFAULT_OTP_COOLDOWN_SEC).coerceIn(1, 600)
+        val error = readJsonStringField(trimmed, "error")
+        val retryAfterSec = readJsonIntField(trimmed, "retryAfterSec")?.takeIf { it > 0 }
+        if (ok && challengeId.isBlank()) {
+            return UsernameLoginResponse(ok = false, error = "invalid_response")
+        }
+        return UsernameLoginResponse(
+            ok = ok,
+            challengeId = challengeId,
+            maskedEmail = maskedEmail,
+            expiresInSec = expiresInSec,
+            cooldownSec = cooldownSec,
+            error = if (ok) "" else error.ifBlank { "unknown_error" },
+            retryAfterSec = retryAfterSec
+        )
+    }
+
+    fun parseUsernameVerifyResponse(jsonBody: String): UsernameVerifyResponse {
+        val trimmed = jsonBody.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+            return UsernameVerifyResponse(ok = false, verified = false, error = "network_error")
+        }
+        val ok = readJsonBooleanField(trimmed, "ok") == true
+        val verified = readJsonBooleanField(trimmed, "verified") == true
+        val error = readJsonStringField(trimmed, "error")
+        val attemptsLeft = readJsonIntField(trimmed, "attemptsLeft")?.takeIf { it >= 0 }
+        if (!ok || !verified) {
+            return UsernameVerifyResponse(
+                ok = false,
+                verified = false,
+                error = error.ifBlank { "invalid_code" },
+                attemptsLeft = attemptsLeft
+            )
+        }
+        val uid = readJsonStringField(trimmed, "uid")
+        val email = readJsonStringField(trimmed, "email").lowercase(Locale.ROOT)
+        val idToken = readJsonStringField(trimmed, "idToken")
+        val refreshToken = readJsonStringField(trimmed, "refreshToken")
+        val expiresRawStr = readJsonStringField(trimmed, "expiresIn")
+        val expiresInSec = (
+            expiresRawStr.toLongOrNull()
+                ?: readJsonIntField(trimmed, "expiresIn")?.toLong()
+                ?: 3600L
+            ).coerceAtLeast(120L)
+        if (!UID_REGEX.matches(uid) || idToken.isBlank() || refreshToken.isBlank() || !isValidEmail(email)) {
+            return UsernameVerifyResponse(
+                ok = false,
+                verified = false,
+                error = "invalid_response",
+                attemptsLeft = attemptsLeft
+            )
+        }
+        return UsernameVerifyResponse(
+            ok = true,
+            verified = true,
+            uid = uid,
+            email = email,
+            idToken = idToken,
+            refreshToken = refreshToken,
+            expiresInSec = expiresInSec,
+            error = "",
+            attemptsLeft = null
+        )
+    }
+
+    fun parseUsernamePasswordResetResponse(jsonBody: String): UsernamePasswordResetResponse {
+        val trimmed = jsonBody.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+            return UsernamePasswordResetResponse(ok = false, error = "network_error")
+        }
+        val ok = readJsonBooleanField(trimmed, "ok") == true
+        val error = readJsonStringField(trimmed, "error")
+        val retryAfterSec = readJsonIntField(trimmed, "retryAfterSec")?.takeIf { it > 0 }
+        return UsernamePasswordResetResponse(
+            ok = ok,
+            error = if (ok) "" else error.ifBlank { "unknown_error" },
+            retryAfterSec = retryAfterSec
+        )
+    }
+
+    /**
+     * Pure testable Worker username-login gate:
+     * NEVER touches Firestore `usernames/{username}`; delegates directly to Worker `/auth/username/login`
+     * and returns a challenge holding only `maskedEmail` (no tokens until `/auth/username/verify`).
+     */
+    suspend fun executeUsernameLoginFlow(
+        rawUsername: String,
+        password: String,
+        lang: AppLanguage = AppLanguage.TR,
+        nowMs: Long? = null,
+        loginProvider: suspend (String, String, AppLanguage) -> UsernameLoginResponse
+    ): SignInOtpGateOutcome {
+        val norm = SocialProfileService.normalizeUsername(rawUsername)
+        if (!SocialProfileService.isValidUsername(norm)) {
+            return SignInOtpGateOutcome.Failed(mapOtpError("invalid_username", lang = lang))
+        }
+        if (password.isEmpty()) {
+            return SignInOtpGateOutcome.Failed(mapFirebaseAuthError("MISSING_PASSWORD", lang))
+        }
+        val resp = loginProvider(norm, password, lang)
+        if (!resp.ok || resp.challengeId.isBlank()) {
+            return SignInOtpGateOutcome.Failed(
+                message = mapOtpError(resp.error, retryAfterSec = resp.retryAfterSec, lang = lang),
+                retryAfterSec = resp.retryAfterSec
+            )
+        }
+        val effectiveNow = nowMs ?: System.currentTimeMillis()
+        val challenge = PendingOtpChallenge(
+            purpose = OtpPurpose.LOGIN,
+            email = resp.maskedEmail,
+            maskedEmail = resp.maskedEmail,
+            isUsernameWorkerFlow = true,
+            username = norm,
+            challengeId = resp.challengeId,
+            expiresAtMs = effectiveNow + resp.expiresInSec * 1000L,
+            cooldownUntilMs = effectiveNow + resp.cooldownSec * 1000L,
+            pendingLogin = null,
+            otpVerified = false
+        )
+        return SignInOtpGateOutcome.OtpRequired(challenge)
+    }
+
+    suspend fun executeUsernameResendFlow(
+        challenge: PendingOtpChallenge,
+        lang: AppLanguage = AppLanguage.TR,
+        nowMs: Long = System.currentTimeMillis(),
+        resendProvider: suspend (String, AppLanguage) -> UsernameLoginResponse
+    ): OtpResendOutcome {
+        val localRem = remainingCooldownSec(challenge.cooldownUntilMs, nowMs)
+        if (localRem > 0) {
+            return OtpResendOutcome.Cooldown(
+                challenge = challenge,
+                message = mapOtpError("cooldown", retryAfterSec = localRem, lang = lang)
+            )
+        }
+        val resp = resendProvider(challenge.challengeId, lang)
+        val after = maxOf(nowMs, System.currentTimeMillis())
+        if (resp.ok && resp.challengeId.isNotBlank()) {
+            val nextMasked = resp.maskedEmail.ifBlank { challenge.maskedEmail }
+            val updated = challenge.copy(
+                challengeId = resp.challengeId,
+                email = nextMasked.ifBlank { challenge.email },
+                maskedEmail = nextMasked,
+                expiresAtMs = after + resp.expiresInSec * 1000L,
+                cooldownUntilMs = after + resp.cooldownSec * 1000L,
+                attemptsLeft = null,
+                lastError = null,
+                lastInfo = localizedText(
+                    lang,
+                    "Yeni 6 haneli doğrulama kodu e-postana gönderildi.",
+                    "A new 6-digit verification code has been sent to your email."
+                )
+            )
+            return OtpResendOutcome.Sent(updated)
+        }
+        val retrySec = resp.retryAfterSec
+        if (resp.error.equals("cooldown", ignoreCase = true) || (retrySec != null && retrySec > 0)) {
+            val syncedSec = (retrySec ?: DEFAULT_OTP_COOLDOWN_SEC).coerceIn(1, 600)
+            val syncedChallenge = challenge.copy(
+                cooldownUntilMs = after + syncedSec * 1000L,
+                lastInfo = null
+            )
+            return OtpResendOutcome.Cooldown(
+                challenge = syncedChallenge,
+                message = mapOtpError(resp.error.ifBlank { "cooldown" }, retryAfterSec = syncedSec, lang = lang)
+            )
+        }
+        return OtpResendOutcome.Failed(
+            message = mapOtpError(resp.error, retryAfterSec = resp.retryAfterSec, lang = lang)
+        )
+    }
+
+    suspend fun executeUsernamePasswordResetFlow(
+        rawUsername: String,
+        lang: AppLanguage = AppLanguage.TR,
+        resetProvider: suspend (String, AppLanguage) -> UsernamePasswordResetResponse
+    ): Result<Unit> {
+        val norm = SocialProfileService.normalizeUsername(rawUsername)
+        if (!SocialProfileService.isValidUsername(norm)) {
+            return Result.failure(IllegalArgumentException(mapOtpError("invalid_username", lang = lang)))
+        }
+        val resp = resetProvider(norm, lang)
+        return if (resp.ok) {
+            Result.success(Unit)
+        } else {
+            Result.failure(
+                IllegalStateException(
+                    mapOtpError(resp.error, retryAfterSec = resp.retryAfterSec, lang = lang)
+                )
+            )
+        }
+    }
+
     /**
      * Pure testable gate guaranteeing that a pending login session is NEVER persisted/activated
      * unless `otpVerified == true`.
@@ -538,21 +800,6 @@ object AccountAuthService {
             otpVerified = false
         )
         return SignInOtpGateOutcome.OtpRequired(challenge)
-    }
-
-    fun extractLoginEmailFromUsernameDocJson(jsonBody: String): String {
-        val fromOrgJson = runCatching {
-            JSONObject(jsonBody)
-                .optJSONObject("fields")
-                ?.optJSONObject("loginEmail")
-                ?.optString("stringValue")
-                ?.trim()
-                .orEmpty()
-        }.getOrNull()
-        val candidate = (if (!fromOrgJson.isNullOrEmpty()) fromOrgJson else {
-            LOGIN_EMAIL_FIELD_REGEX.find(jsonBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        }).lowercase(Locale.ROOT)
-        return if (isValidEmail(candidate)) candidate else ""
     }
 
     fun buildUsernameDocumentFieldValues(
@@ -674,6 +921,116 @@ object AccountAuthService {
         parseOtpVerifyResponse(body)
     }
 
+    suspend fun requestUsernameLogin(
+        username: String,
+        password: String,
+        lang: AppLanguage = AppLanguage.TR
+    ): UsernameLoginResponse = withContext(Dispatchers.IO) {
+        val norm = SocialProfileService.normalizeUsername(username)
+        if (!SocialProfileService.isValidUsername(norm)) {
+            return@withContext UsernameLoginResponse(ok = false, error = "invalid_username")
+        }
+        val payload = JSONObject()
+            .put("username", norm)
+            .put("password", password)
+            .put("lang", if (lang == AppLanguage.EN) "en" else "tr")
+            .toString()
+        val (status, body) = execHttps(
+            method = "POST",
+            url = USERNAME_LOGIN_URL,
+            token = null,
+            body = payload,
+            contentType = "application/json; charset=UTF-8",
+            overridePatch = false
+        )
+        if (status == 0 || body.isBlank()) {
+            return@withContext UsernameLoginResponse(ok = false, error = "network_error")
+        }
+        parseUsernameLoginResponse(body)
+    }
+
+    suspend fun requestUsernameResend(
+        challengeId: String,
+        lang: AppLanguage = AppLanguage.TR
+    ): UsernameLoginResponse = withContext(Dispatchers.IO) {
+        val cleanId = challengeId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext UsernameLoginResponse(ok = false, error = "expired_or_invalid")
+        }
+        val payload = JSONObject()
+            .put("challengeId", cleanId)
+            .put("lang", if (lang == AppLanguage.EN) "en" else "tr")
+            .toString()
+        val (status, body) = execHttps(
+            method = "POST",
+            url = USERNAME_RESEND_URL,
+            token = null,
+            body = payload,
+            contentType = "application/json; charset=UTF-8",
+            overridePatch = false
+        )
+        if (status == 0 || body.isBlank()) {
+            return@withContext UsernameLoginResponse(ok = false, error = "network_error")
+        }
+        parseUsernameLoginResponse(body)
+    }
+
+    suspend fun requestUsernameVerify(
+        challengeId: String,
+        code: String
+    ): UsernameVerifyResponse = withContext(Dispatchers.IO) {
+        val cleanId = challengeId.trim()
+        val cleanCode = sanitizeOtpCode(code)
+        if (cleanId.isBlank()) {
+            return@withContext UsernameVerifyResponse(ok = false, verified = false, error = "expired_or_invalid")
+        }
+        if (!isValidOtpCode(cleanCode)) {
+            return@withContext UsernameVerifyResponse(ok = false, verified = false, error = "invalid_code_format")
+        }
+        val payload = JSONObject()
+            .put("challengeId", cleanId)
+            .put("code", cleanCode)
+            .toString()
+        val (status, body) = execHttps(
+            method = "POST",
+            url = USERNAME_VERIFY_URL,
+            token = null,
+            body = payload,
+            contentType = "application/json; charset=UTF-8",
+            overridePatch = false
+        )
+        if (status == 0 || body.isBlank()) {
+            return@withContext UsernameVerifyResponse(ok = false, verified = false, error = "network_error")
+        }
+        parseUsernameVerifyResponse(body)
+    }
+
+    suspend fun requestUsernamePasswordReset(
+        username: String,
+        lang: AppLanguage = AppLanguage.TR
+    ): UsernamePasswordResetResponse = withContext(Dispatchers.IO) {
+        val norm = SocialProfileService.normalizeUsername(username)
+        if (!SocialProfileService.isValidUsername(norm)) {
+            return@withContext UsernamePasswordResetResponse(ok = false, error = "invalid_username")
+        }
+        val payload = JSONObject()
+            .put("username", norm)
+            .put("lang", if (lang == AppLanguage.EN) "en" else "tr")
+            .toString()
+        val (status, body) = execHttps(
+            method = "POST",
+            url = USERNAME_RESET_URL,
+            token = null,
+            body = payload,
+            contentType = "application/json; charset=UTF-8",
+            overridePatch = false
+        )
+        if (status == 0 || body.isBlank()) {
+            return@withContext UsernamePasswordResetResponse(ok = false, error = "network_error")
+        }
+        parseUsernamePasswordResetResponse(body)
+    }
+
     // ==================== Firebase Auth & Firestore Helpers ====================
 
     private fun refreshIdTokenDirect(
@@ -771,84 +1128,6 @@ object AccountAuthService {
                 Result.failure(err)
             }
         )
-    }
-
-    suspend fun lookupLoginEmailForUsername(
-        context: Context,
-        rawUsername: String,
-        lang: AppLanguage = AppLanguage.TR
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val norm = SocialProfileService.normalizeUsername(rawUsername)
-            if (!SocialProfileService.isValidUsername(norm)) {
-                throw IllegalArgumentException(
-                    localizedText(lang, "Geçerli bir kullanıcı adı veya e-posta adresi gir.", "Enter a valid username or email address.")
-                )
-            }
-            val creds = AnalyticsService.getOrCreateAuthCredentials(context)
-                ?: throw IllegalStateException(localizedText(lang, "Sunucuya bağlanılamadı.", "Could not connect to server."))
-            val (code, body) = getFirestoreDoc(
-                "$FS_BASE/usernames/${URLEncoder.encode(norm, "UTF-8")}",
-                creds.second
-            )
-            if (code == 404) {
-                throw IllegalStateException(
-                    localizedText(
-                        lang,
-                        "Bu kullanıcı adı bulunamadı. Kullanıcı adını veya e-posta adresini kontrol et.",
-                        "Username not found. Please check your username or email."
-                    )
-                )
-            }
-            if (code !in 200..299) {
-                throw IllegalStateException(
-                    SocialProfileService.formatFsError(
-                        code,
-                        body,
-                        localizedText(lang, "Kullanıcı bilgisi alınamadı", "Could not look up username")
-                    )
-                )
-            }
-            val email = extractLoginEmailFromUsernameDocJson(body)
-            if (email.isBlank()) {
-                throw IllegalStateException(
-                    localizedText(
-                        lang,
-                        "Bu kullanıcı adına bağlı e-posta/şifre bulunamadı. Önce hesabına şifre eklemelisin.",
-                        "No email/password is linked to this username. Add a password to your account first."
-                    )
-                )
-            }
-            email
-        }.fold(
-            onSuccess = { Result.success(it) },
-            onFailure = { err ->
-                if (err is CancellationException) throw err
-                Result.failure(err)
-            }
-        )
-    }
-
-    suspend fun resolveEmailFromIdentifier(
-        context: Context,
-        rawIdentifier: String,
-        lang: AppLanguage = AppLanguage.TR
-    ): Result<String> {
-        return when (val parsed = parseLoginIdentifier(rawIdentifier)) {
-            is LoginIdentifier.Email -> {
-                if (!isValidEmail(parsed.email)) {
-                    Result.failure(IllegalArgumentException(mapFirebaseAuthError("INVALID_EMAIL", lang)))
-                } else {
-                    Result.success(parsed.email)
-                }
-            }
-            is LoginIdentifier.Username -> lookupLoginEmailForUsername(context, parsed.username, lang)
-            LoginIdentifier.Invalid -> Result.failure(
-                IllegalArgumentException(
-                    localizedText(lang, "Lütfen kullanıcı adını veya e-posta adresini gir.", "Please enter your username or email address.")
-                )
-            )
-        }
     }
 
     // ==================== Mandatory 6-Digit OTP Account Flows ====================
@@ -986,12 +1265,13 @@ object AccountAuthService {
 
     /**
      * Step 1 of Sign-In (`purpose: "login"`):
-     * Verifies password via Firebase `accounts:signInWithPassword` first (never sends OTP if password is wrong).
-     * Even when password is correct, NEVER activates or persists the session; keeps tokens in memory only
-     * and automatically triggers `/otp/send` (`purpose: "login"`).
+     * - Username identifier (`@user` or `user`): calls Cloudflare Worker `POST /auth/username/login` directly
+     *   (NEVER reads Firestore `usernames/{username}.loginEmail`) and returns a challenge with `maskedEmail`.
+     * - Email identifier: verifies password via Firebase `accounts:signInWithPassword` first (never sends OTP on wrong password),
+     *   keeps tokens in memory only (`otpVerified = false`), and triggers `/otp/send`.
      */
     suspend fun startSignInWithOtp(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         identifier: String,
         password: String,
         lang: AppLanguage = AppLanguage.TR
@@ -1000,46 +1280,71 @@ object AccountAuthService {
             if (password.isEmpty()) {
                 throw IllegalArgumentException(mapFirebaseAuthError("MISSING_PASSWORD", lang))
             }
-            val email = resolveEmailFromIdentifier(context, identifier, lang).getOrElse { throw it }
-            val outcome = executeSignInOtpGate(
-                lang = lang,
-                signInProvider = {
-                    runCatching {
-                        val (code, body) = postIdentityToolkit(
-                            "accounts:signInWithPassword",
-                            JSONObject()
-                                .put("email", email)
-                                .put("password", password)
-                                .put("returnSecureToken", true)
-                        )
-                        if (code !in 200..299) {
-                            throw IllegalStateException(mapFirebaseAuthError(extractAuthErrorCode(body), lang))
+            when (val parsed = parseLoginIdentifier(identifier)) {
+                is LoginIdentifier.Username -> {
+                    when (val outcome = executeUsernameLoginFlow(
+                        rawUsername = parsed.username,
+                        password = password,
+                        lang = lang,
+                        loginProvider = { normUser, pw, language ->
+                            requestUsernameLogin(normUser, pw, language)
                         }
-                        val json = JSONObject(body)
-                        val uid = json.optString("localId", "").trim()
-                        val idToken = json.optString("idToken", "").trim()
-                        val refreshToken = json.optString("refreshToken", "").trim()
-                        val expSec = json.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
-                        val signedEmail = json.optString("email", email).trim().lowercase(Locale.ROOT)
-                        if (!UID_REGEX.matches(uid) || idToken.isBlank()) {
-                            throw IllegalStateException(mapFirebaseAuthError("UNKNOWN", lang))
-                        }
-                        PendingLoginSession(
-                            uid = uid,
-                            email = signedEmail,
-                            idToken = idToken,
-                            refreshToken = refreshToken,
-                            expiresInSec = expSec
-                        )
+                    )) {
+                        is SignInOtpGateOutcome.OtpRequired -> outcome.challenge
+                        is SignInOtpGateOutcome.Failed -> throw IllegalStateException(outcome.message)
                     }
-                },
-                otpSendProvider = { targetEmail, purpose, language ->
-                    sendOtpCode(targetEmail, purpose, language)
                 }
-            )
-            when (outcome) {
-                is SignInOtpGateOutcome.OtpRequired -> outcome.challenge
-                is SignInOtpGateOutcome.Failed -> throw IllegalStateException(outcome.message)
+                is LoginIdentifier.Email -> {
+                    if (!isValidEmail(parsed.email)) {
+                        throw IllegalArgumentException(mapFirebaseAuthError("INVALID_EMAIL", lang))
+                    }
+                    val email = parsed.email
+                    val outcome = executeSignInOtpGate(
+                        lang = lang,
+                        signInProvider = {
+                            runCatching {
+                                val (code, body) = postIdentityToolkit(
+                                    "accounts:signInWithPassword",
+                                    JSONObject()
+                                        .put("email", email)
+                                        .put("password", password)
+                                        .put("returnSecureToken", true)
+                                )
+                                if (code !in 200..299) {
+                                    throw IllegalStateException(mapFirebaseAuthError(extractAuthErrorCode(body), lang))
+                                }
+                                val json = JSONObject(body)
+                                val uid = json.optString("localId", "").trim()
+                                val idToken = json.optString("idToken", "").trim()
+                                val refreshToken = json.optString("refreshToken", "").trim()
+                                val expSec = json.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
+                                val signedEmail = json.optString("email", email).trim().lowercase(Locale.ROOT)
+                                if (!UID_REGEX.matches(uid) || idToken.isBlank()) {
+                                    throw IllegalStateException(mapFirebaseAuthError("UNKNOWN", lang))
+                                }
+                                PendingLoginSession(
+                                    uid = uid,
+                                    email = signedEmail,
+                                    idToken = idToken,
+                                    refreshToken = refreshToken,
+                                    expiresInSec = expSec
+                                )
+                            }
+                        },
+                        otpSendProvider = { targetEmail, purpose, language ->
+                            sendOtpCode(targetEmail, purpose, language)
+                        }
+                    )
+                    when (outcome) {
+                        is SignInOtpGateOutcome.OtpRequired -> outcome.challenge
+                        is SignInOtpGateOutcome.Failed -> throw IllegalStateException(outcome.message)
+                    }
+                }
+                LoginIdentifier.Invalid -> {
+                    throw IllegalArgumentException(
+                        localizedText(lang, "Lütfen kullanıcı adını veya e-posta adresini gir.", "Please enter your username or email address.")
+                    )
+                }
             }
         }.fold(
             onSuccess = { Result.success(it) },
@@ -1130,6 +1435,13 @@ object AccountAuthService {
         challenge: PendingOtpChallenge,
         lang: AppLanguage = AppLanguage.TR
     ): OtpResendOutcome = withContext(Dispatchers.IO) {
+        if (challenge.isUsernameWorkerFlow) {
+            return@withContext executeUsernameResendFlow(
+                challenge = challenge,
+                lang = lang,
+                resendProvider = { chId, language -> requestUsernameResend(chId, language) }
+            )
+        }
         val now = System.currentTimeMillis()
         val localRem = remainingCooldownSec(challenge.cooldownUntilMs, now)
         if (localRem > 0) {
@@ -1173,9 +1485,8 @@ object AccountAuthService {
     }
 
     /**
-     * Verifies the 6-digit code via `/otp/verify` and ONLY when `ok == true && verified == true`
-     * finalizes signup (`accounts:update` + `usernames` + `public_profiles`), link (`accounts:update` + `usernames`),
-     * or login (commits pending session + hydrates cloud profile).
+     * Verifies the 6-digit code via `/otp/verify` (or `/auth/username/verify` for username login)
+     * and ONLY when `ok == true && verified == true` finalizes signup, link, or login.
      */
     suspend fun verifyAndCompleteOtpChallenge(
         context: Context,
@@ -1194,22 +1505,48 @@ object AccountAuthService {
             )
         }
 
-        val verifyResp = verifyOtpCode(
-            challengeId = challenge.challengeId,
-            email = challenge.email,
-            purpose = challenge.purpose,
-            code = cleanCode
-        )
-        if (!verifyResp.ok || !verifyResp.verified) {
-            return@withContext OtpVerifyOutcome.Failed(
-                message = mapOtpError(
-                    errorCode = verifyResp.error,
-                    attemptsLeft = verifyResp.attemptsLeft,
-                    lang = lang
-                ),
-                errorCode = verifyResp.error,
-                attemptsLeft = verifyResp.attemptsLeft
+        var verifiedWorkerSession: PendingLoginSession? = null
+        if (challenge.isUsernameWorkerFlow && challenge.purpose == OtpPurpose.LOGIN) {
+            val workerVerify = requestUsernameVerify(
+                challengeId = challenge.challengeId,
+                code = cleanCode
             )
+            if (!workerVerify.ok || !workerVerify.verified) {
+                return@withContext OtpVerifyOutcome.Failed(
+                    message = mapOtpError(
+                        errorCode = workerVerify.error,
+                        attemptsLeft = workerVerify.attemptsLeft,
+                        lang = lang
+                    ),
+                    errorCode = workerVerify.error,
+                    attemptsLeft = workerVerify.attemptsLeft
+                )
+            }
+            verifiedWorkerSession = PendingLoginSession(
+                uid = workerVerify.uid,
+                email = workerVerify.email,
+                idToken = workerVerify.idToken,
+                refreshToken = workerVerify.refreshToken,
+                expiresInSec = workerVerify.expiresInSec
+            )
+        } else {
+            val verifyResp = verifyOtpCode(
+                challengeId = challenge.challengeId,
+                email = challenge.email,
+                purpose = challenge.purpose,
+                code = cleanCode
+            )
+            if (!verifyResp.ok || !verifyResp.verified) {
+                return@withContext OtpVerifyOutcome.Failed(
+                    message = mapOtpError(
+                        errorCode = verifyResp.error,
+                        attemptsLeft = verifyResp.attemptsLeft,
+                        lang = lang
+                    ),
+                    errorCode = verifyResp.error,
+                    attemptsLeft = verifyResp.attemptsLeft
+                )
+            }
         }
 
         try {
@@ -1274,7 +1611,7 @@ object AccountAuthService {
                 }
 
                 OtpPurpose.LOGIN -> {
-                    val pendingSession = challenge.pendingLogin
+                    val pendingSession = verifiedWorkerSession ?: challenge.pendingLogin
                         ?: throw IllegalStateException(mapFirebaseAuthError("TOKEN_EXPIRED", lang))
                     val effectiveSession = if (
                         pendingSession.refreshToken.isNotBlank() &&
@@ -1347,8 +1684,7 @@ object AccountAuthService {
                                 val ownerUid = runCatching {
                                     JSONObject(uBody).optJSONObject("fields")?.optJSONObject("uid")?.optString("stringValue")?.trim().orEmpty()
                                 }.getOrDefault("")
-                                val curEmail = extractLoginEmailFromUsernameDocJson(uBody)
-                                if (ownerUid == effectiveSession.uid && curEmail.isBlank() && isValidEmail(effectiveSession.email)) {
+                                if (ownerUid == effectiveSession.uid && isValidEmail(effectiveSession.email)) {
                                     runCatching {
                                         patchUsernameLoginEmail(
                                             uid = effectiveSession.uid,
@@ -1415,23 +1751,45 @@ object AccountAuthService {
     }
 
     suspend fun sendPasswordReset(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         identifier: String,
         lang: AppLanguage = AppLanguage.TR
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val email = resolveEmailFromIdentifier(context, identifier, lang).getOrElse { throw it }
-            val (code, body) = postIdentityToolkit(
-                "accounts:sendOobCode",
-                JSONObject()
-                    .put("requestType", "PASSWORD_RESET")
-                    .put("email", email)
-            )
-            if (code !in 200..299) {
-                throw IllegalStateException(mapFirebaseAuthError(extractAuthErrorCode(body), lang))
+            when (val parsed = parseLoginIdentifier(identifier)) {
+                is LoginIdentifier.Username -> {
+                    executeUsernamePasswordResetFlow(
+                        rawUsername = parsed.username,
+                        lang = lang,
+                        resetProvider = { normUser, language ->
+                            requestUsernamePasswordReset(normUser, language)
+                        }
+                    ).getOrElse { throw it }
+                    AnalyticsService.trackFeature("account_password_reset")
+                    ""
+                }
+                is LoginIdentifier.Email -> {
+                    if (!isValidEmail(parsed.email)) {
+                        throw IllegalArgumentException(mapFirebaseAuthError("INVALID_EMAIL", lang))
+                    }
+                    val (code, body) = postIdentityToolkit(
+                        "accounts:sendOobCode",
+                        JSONObject()
+                            .put("requestType", "PASSWORD_RESET")
+                            .put("email", parsed.email)
+                    )
+                    if (code !in 200..299) {
+                        throw IllegalStateException(mapFirebaseAuthError(extractAuthErrorCode(body), lang))
+                    }
+                    AnalyticsService.trackFeature("account_password_reset")
+                    parsed.email
+                }
+                LoginIdentifier.Invalid -> {
+                    throw IllegalArgumentException(
+                        localizedText(lang, "Lütfen e-posta adresini veya kullanıcı adını gir.", "Please enter your email or username.")
+                    )
+                }
             }
-            AnalyticsService.trackFeature("account_password_reset")
-            email
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { err ->

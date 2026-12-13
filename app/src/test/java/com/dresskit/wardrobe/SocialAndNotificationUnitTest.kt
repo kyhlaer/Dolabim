@@ -2,10 +2,16 @@ package com.dresskit.wardrobe
 
 import com.dresskit.wardrobe.data.SocialFeedService
 import com.dresskit.wardrobe.data.SocialNotificationService
+import com.dresskit.wardrobe.model.CommentLikeState
 import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.SocialNotificationData
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -262,5 +268,155 @@ class SocialAndNotificationUnitTest {
         assertEquals("[Fotoğraf]", SocialFeedService.formatReplyPreviewSnippet(mk("c_img0000000001", 10L, "", "", "image"), isTurkish = true))
         assertEquals("[Photo]", SocialFeedService.formatReplyPreviewSnippet(mk("c_img0000000002", 10L, "", "", "image"), isTurkish = false))
         assertEquals("[GIF]", SocialFeedService.formatReplyPreviewSnippet(mk("c_gif0000000001", 10L, "", "", "gif"), isTurkish = true))
+    }
+
+    @Test
+    fun commentLikes_compactCountFormatterMatchesTrAndEn() {
+        assertEquals("", SocialFeedService.formatCompactLikeCount(0, isTurkish = true))
+        assertEquals("", SocialFeedService.formatCompactLikeCount(-5, isTurkish = false))
+        assertEquals("1", SocialFeedService.formatCompactLikeCount(1, isTurkish = true))
+        assertEquals("12", SocialFeedService.formatCompactLikeCount(12, isTurkish = false))
+        assertEquals("999", SocialFeedService.formatCompactLikeCount(999, isTurkish = true))
+        assertEquals("1B", SocialFeedService.formatCompactLikeCount(1000, isTurkish = true))
+        assertEquals("1K", SocialFeedService.formatCompactLikeCount(1000, isTurkish = false))
+        assertEquals("1,2B", SocialFeedService.formatCompactLikeCount(1200, isTurkish = true))
+        assertEquals("1.2K", SocialFeedService.formatCompactLikeCount(1200, isTurkish = false))
+        assertEquals("12,5B", SocialFeedService.formatCompactLikeCount(12500, isTurkish = true))
+        assertEquals("12.5K", SocialFeedService.formatCompactLikeCount(12500, isTurkish = false))
+        assertEquals("120B", SocialFeedService.formatCompactLikeCount(120000, isTurkish = true))
+        assertEquals("120K", SocialFeedService.formatCompactLikeCount(120000, isTurkish = false))
+        assertEquals("1,5M", SocialFeedService.formatCompactLikeCount(1500000, isTurkish = true))
+        assertEquals("1.5M", SocialFeedService.formatCompactLikeCount(1500000, isTurkish = false))
+    }
+
+    @Test
+    fun commentLikes_aggregationOptimisticRollbackAndSpamLockWorkForCommentsAndReplies() = runBlocking {
+        val parentId = "c_parentOne00001"
+        val replyId = SocialFeedService.buildReplyCommentId(parentId, nonceOverride = "Aa1Bb2Cc3D")
+
+        // Aggregation deduplicates UIDs per comment and computes likedByMe
+        val aggregated = SocialFeedService.aggregateCommentLikes(
+            records = listOf(
+                parentId to "u_alice",
+                parentId to "u_me",
+                parentId to "u_me", // duplicate ignored
+                replyId to "u_bob"
+            ),
+            myUid = "u_me"
+        )
+        assertEquals(CommentLikeState(count = 2, likedByMe = true), aggregated[parentId])
+        assertEquals(CommentLikeState(count = 1, likedByMe = false), aggregated[replyId])
+
+        // Optimistic toggle never produces negative count
+        assertEquals(CommentLikeState(count = 1, likedByMe = true), SocialFeedService.applyOptimisticCommentLike(CommentLikeState(0, false)))
+        assertEquals(CommentLikeState(count = 0, likedByMe = false), SocialFeedService.applyOptimisticCommentLike(CommentLikeState(1, true)))
+        assertEquals(CommentLikeState(count = 0, likedByMe = false), SocialFeedService.applyOptimisticCommentLike(CommentLikeState(0, true)))
+
+        // Happy path + rollback on failure + per-comment spam lock (independent across parent & reply)
+        val states = mutableMapOf(
+            parentId to CommentLikeState(count = 2, likedByMe = false),
+            replyId to CommentLikeState(count = 0, likedByMe = false)
+        )
+        val inFlight = mutableSetOf<String>()
+
+        // 1) Rollback when server rejects (e.g. 403 / network error)
+        val failedRes = SocialFeedService.executeOptimisticCommentLikeToggle(
+            commentId = parentId,
+            states = states,
+            inFlight = inFlight
+        ) { desired ->
+            assertTrue(desired)
+            // Optimistic state is already visible while request is in-flight
+            assertEquals(CommentLikeState(count = 3, likedByMe = true), states[parentId])
+            Result.failure(IllegalStateException("403"))
+        }
+        assertTrue(failedRes!!.isFailure)
+        assertEquals(CommentLikeState(count = 2, likedByMe = false), states[parentId])
+        assertFalse(parentId in inFlight)
+
+        // 2) Rapid double-tap spam protection on same comment; concurrent toggle on reply still runs
+        val gate = CompletableDeferred<Unit>()
+        var parentServerCalls = 0
+        var replyServerCalls = 0
+
+        val firstTap = async {
+            SocialFeedService.executeOptimisticCommentLikeToggle(
+                commentId = parentId,
+                states = states,
+                inFlight = inFlight
+            ) { desired ->
+                parentServerCalls++
+                gate.await()
+                Result.success(desired)
+            }
+        }
+        // Wait until firstTap holds lock
+        while (parentId !in inFlight) {
+            kotlinx.coroutines.yield()
+        }
+        // Second rapid tap on SAME comment is dropped by in-flight lock
+        val duplicateTap = SocialFeedService.executeOptimisticCommentLikeToggle(
+            commentId = parentId,
+            states = states,
+            inFlight = inFlight
+        ) { desired ->
+            parentServerCalls++
+            Result.success(desired)
+        }
+        assertNull(duplicateTap)
+
+        // Concurrent tap on REPLY succeeds independently
+        val replyTap = SocialFeedService.executeOptimisticCommentLikeToggle(
+            commentId = replyId,
+            states = states,
+            inFlight = inFlight
+        ) { desired ->
+            replyServerCalls++
+            Result.success(desired)
+        }
+        assertTrue(replyTap!!.isSuccess)
+        assertEquals(CommentLikeState(count = 1, likedByMe = true), states[replyId])
+
+        gate.complete(Unit)
+        val firstOutcome = firstTap.await()
+        assertTrue(firstOutcome!!.isSuccess)
+        assertEquals(1, parentServerCalls)
+        assertEquals(1, replyServerCalls)
+        assertEquals(CommentLikeState(count = 3, likedByMe = true), states[parentId])
+        assertTrue(inFlight.isEmpty())
+    }
+
+    @Test
+    fun commentLikeNotification_skipsOwnCommentDeduplicatesAndParsesPrefix() {
+        val sentKeys = mutableSetOf<String>()
+        val cid = "c_parentOne00001"
+
+        // Own comment -> NEVER notify
+        assertFalse(SocialFeedService.shouldSendCommentLikeNotification("u_me", "u_me", sentKeys, cid))
+
+        // Other user's comment -> notify once, then deduplicate repeat like/unlike cycles
+        assertTrue(SocialFeedService.shouldSendCommentLikeNotification("u_me", "u_other", sentKeys, cid))
+        sentKeys.add("u_me_$cid")
+        assertFalse(SocialFeedService.shouldSendCommentLikeNotification("u_me", "u_other", sentKeys, cid))
+
+        // Deterministic notification ID format & stability
+        val nid1 = SocialFeedService.buildCommentLikeNotifId("u_me", cid)
+        val nid2 = SocialFeedService.buildCommentLikeNotifId("u_me", cid)
+        val nidOther = SocialFeedService.buildCommentLikeNotifId("u_me", "c_otherComment99")
+        assertEquals(nid1, nid2)
+        assertNotEquals(nid1, nidOther)
+        assertTrue(nid1.startsWith("cl_"))
+        assertTrue(nid1.matches(Regex("^[A-Za-z0-9_-]{8,48}$")))
+
+        // Notification classification with deterministic ID prevents false positives on post captions starting with "♥ "
+        assertTrue(SocialFeedService.isCommentLikeNotification("post_like", "♥ Çok yakışmış!", nid1))
+        assertTrue(SocialFeedService.isCommentLikeNotification("post_like", "♥ ", nid1))
+        assertTrue(SocialFeedService.isCommentLikeNotification("comment_like", "Çok yakışmış!", "n_abc1234567890"))
+        assertFalse(SocialFeedService.isCommentLikeNotification("post_like", "♥ Benim gönderim", "n_abc1234567890"))
+        assertFalse(SocialFeedService.isCommentLikeNotification("post_like", "Gönderini beğendi", "n_abc1234567890"))
+        assertEquals("Çok yakışmış!", SocialFeedService.stripCommentLikePrefix("♥ Çok yakışmış!"))
+        assertEquals("", SocialFeedService.stripCommentLikePrefix("♥"))
+        assertEquals("[Photo]", SocialFeedService.localizeNotificationSnippet("[Fotoğraf]", isTurkish = false))
+        assertEquals("[Fotoğraf]", SocialFeedService.localizeNotificationSnippet("[Photo]", isTurkish = true))
     }
 }

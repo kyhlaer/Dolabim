@@ -6,10 +6,14 @@ import com.dresskit.wardrobe.data.OAuthAuthService
 import com.dresskit.wardrobe.data.OAuthCallbackParseResult
 import com.dresskit.wardrobe.data.OAuthProvider
 import com.dresskit.wardrobe.data.OtpPurpose
+import com.dresskit.wardrobe.data.OtpResendOutcome
 import com.dresskit.wardrobe.data.OtpSendResponse
 import com.dresskit.wardrobe.data.PendingLoginSession
+import com.dresskit.wardrobe.data.PendingOtpChallenge
 import com.dresskit.wardrobe.data.SignInOtpGateOutcome
 import com.dresskit.wardrobe.data.SocialProfileService
+import com.dresskit.wardrobe.data.UsernameLoginResponse
+import com.dresskit.wardrobe.data.UsernamePasswordResetResponse
 import com.dresskit.wardrobe.model.AppLanguage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -90,7 +94,7 @@ class AccountAuthUnitTest {
     }
 
     @Test
-    fun usernameDocFields_writesAndExtractsLoginEmailSafely() {
+    fun usernameDocFields_writesLoginEmailForLegacyApkCompatibility() {
         val withEmail = AccountAuthService.buildUsernameDocumentFieldValues(
             uid = "uid_123",
             username = "kerem_style",
@@ -101,18 +105,6 @@ class AccountAuthUnitTest {
         assertEquals("kerem_style", withEmail["username"])
         assertEquals("kerem@example.com", withEmail["loginEmail"])
 
-        val firestoreDocWithEmail = """
-            {
-              "name": "projects/dolabim-stats/databases/(default)/documents/usernames/kerem_style",
-              "fields": {
-                "uid": {"stringValue": "uid_123"},
-                "username": {"stringValue": "kerem_style"},
-                "loginEmail": {"stringValue": "Kerem@Example.com"}
-              }
-            }
-        """.trimIndent()
-        assertEquals("kerem@example.com", AccountAuthService.extractLoginEmailFromUsernameDocJson(firestoreDocWithEmail))
-
         val withoutEmail = AccountAuthService.buildUsernameDocumentFieldValues(
             uid = "uid_123",
             username = "kerem_style",
@@ -120,8 +112,6 @@ class AccountAuthUnitTest {
             loginEmail = ""
         )
         assertFalse(withoutEmail.containsKey("loginEmail"))
-        val firestoreDocWithoutEmail = """{"fields":{"uid":{"stringValue":"uid_123"},"username":{"stringValue":"kerem_style"}}}"""
-        assertEquals("", AccountAuthService.extractLoginEmailFromUsernameDocJson(firestoreDocWithoutEmail))
     }
 
     @Test
@@ -614,5 +604,241 @@ class AccountAuthUnitTest {
         val allowed = AccountAuthService.evaluateOtpLoginCompletion(pendingSession, otpVerified = true) { persisted++ }
         assertTrue(allowed)
         assertEquals(1, persisted)
+    }
+
+    // ==================== Worker @username Auth & Password Reset Unit Tests ====================
+
+    @Test
+    fun parseUsernameWorkerResponses_parsesLoginVerifyResetAndErrors() {
+        // 1) /auth/username/login & /resend success
+        val loginOk = AccountAuthService.parseUsernameLoginResponse(
+            """{"ok":true,"challengeId":"chg_u_101","maskedEmail":"k***@g***.com","expiresInSec":600,"cooldownSec":60}"""
+        )
+        assertTrue(loginOk.ok)
+        assertEquals("chg_u_101", loginOk.challengeId)
+        assertEquals("k***@g***.com", loginOk.maskedEmail)
+        assertEquals(600, loginOk.expiresInSec)
+        assertEquals(60, loginOk.cooldownSec)
+        assertEquals("", loginOk.error)
+
+        // Login errors
+        val invalidCreds = AccountAuthService.parseUsernameLoginResponse("""{"ok":false,"error":"invalid_credentials"}""")
+        assertFalse(invalidCreds.ok)
+        assertEquals("invalid_credentials", invalidCreds.error)
+
+        val cooldown = AccountAuthService.parseUsernameLoginResponse("""{"ok":false,"error":"cooldown","retryAfterSec":38}""")
+        assertFalse(cooldown.ok)
+        assertEquals("cooldown", cooldown.error)
+        assertEquals(38, cooldown.retryAfterSec)
+
+        // Missing challengeId on ok:true rejected
+        assertFalse(AccountAuthService.parseUsernameLoginResponse("""{"ok":true,"maskedEmail":"k***@g***.com"}""").ok)
+        assertEquals("network_error", AccountAuthService.parseUsernameLoginResponse("502 Bad Gateway").error)
+
+        // 2) /auth/username/verify success (string expiresIn & numeric expiresIn)
+        val verifyOk = AccountAuthService.parseUsernameVerifyResponse(
+            """{"ok":true,"verified":true,"uid":"uid_worker_77","email":"Kerem@Gmail.com","idToken":"id_tok_w","refreshToken":"ref_tok_w","expiresIn":"3600"}"""
+        )
+        assertTrue(verifyOk.ok)
+        assertTrue(verifyOk.verified)
+        assertEquals("uid_worker_77", verifyOk.uid)
+        assertEquals("kerem@gmail.com", verifyOk.email)
+        assertEquals("id_tok_w", verifyOk.idToken)
+        assertEquals("ref_tok_w", verifyOk.refreshToken)
+        assertEquals(3600L, verifyOk.expiresInSec)
+
+        val verifyNumExp = AccountAuthService.parseUsernameVerifyResponse(
+            """{"ok":true,"verified":true,"uid":"uid_worker_88","email":"a@b.co","idToken":"tok2","refreshToken":"ref2","expiresIn":1800}"""
+        )
+        assertTrue(verifyNumExp.ok)
+        assertEquals(1800L, verifyNumExp.expiresInSec)
+
+        // Verify errors & missing token protection
+        val wrongCode = AccountAuthService.parseUsernameVerifyResponse("""{"ok":false,"error":"invalid_code","attemptsLeft":3}""")
+        assertFalse(wrongCode.ok)
+        assertEquals("invalid_code", wrongCode.error)
+        assertEquals(3, wrongCode.attemptsLeft)
+
+        val tooMany = AccountAuthService.parseUsernameVerifyResponse("""{"ok":false,"error":"too_many_attempts","attemptsLeft":0}""")
+        assertFalse(tooMany.ok)
+        assertEquals("too_many_attempts", tooMany.error)
+        assertEquals(0, tooMany.attemptsLeft)
+
+        val missingToken = AccountAuthService.parseUsernameVerifyResponse("""{"ok":true,"verified":true,"uid":"uid_1"}""")
+        assertFalse(missingToken.ok)
+        assertEquals("invalid_response", missingToken.error)
+
+        val missingRefresh = AccountAuthService.parseUsernameVerifyResponse("""{"ok":true,"verified":true,"uid":"uid_1","email":"a@b.co","idToken":"tok_1"}""")
+        assertFalse(missingRefresh.ok)
+        assertEquals("invalid_response", missingRefresh.error)
+
+        val missingEmail = AccountAuthService.parseUsernameVerifyResponse("""{"ok":true,"verified":true,"uid":"uid_1","idToken":"tok_1","refreshToken":"ref_1"}""")
+        assertFalse(missingEmail.ok)
+        assertEquals("invalid_response", missingEmail.error)
+
+        // 3) /auth/username/password-reset
+        assertTrue(AccountAuthService.parseUsernamePasswordResetResponse("""{"ok":true}""").ok)
+        val resetRateLimit = AccountAuthService.parseUsernamePasswordResetResponse("""{"ok":false,"error":"rate_limited","retryAfterSec":90}""")
+        assertFalse(resetRateLimit.ok)
+        assertEquals("rate_limited", resetRateLimit.error)
+        assertEquals(90, resetRateLimit.retryAfterSec)
+    }
+
+    @Test
+    fun mapOtpError_mapsAllUsernameWorkerErrorCodesInTrAndEn() {
+        val codes = listOf(
+            "invalid_credentials",
+            "invalid_username",
+            "cooldown",
+            "rate_limited",
+            "invalid_code",
+            "invalid_code_format",
+            "too_many_attempts",
+            "expired_or_invalid",
+            "mail_send_failed",
+            "auth_service_unavailable",
+            "missing_config"
+        )
+        for (code in codes) {
+            val tr = AccountAuthService.mapOtpError(code, retryAfterSec = 30, attemptsLeft = 2, lang = AppLanguage.TR)
+            val en = AccountAuthService.mapOtpError(code, retryAfterSec = 30, attemptsLeft = 2, lang = AppLanguage.EN)
+            assertTrue("TR message for $code should be non-blank", tr.isNotBlank())
+            assertTrue("EN message for $code should be non-blank", en.isNotBlank())
+            assertFalse("TR message for $code must not equal EN message", tr == en)
+        }
+        assertTrue(AccountAuthService.mapOtpError("invalid_credentials", lang = AppLanguage.TR).contains("Kullanıcı adı"))
+        assertTrue(AccountAuthService.mapOtpError("invalid_credentials", lang = AppLanguage.EN).contains("username"))
+        assertTrue(AccountAuthService.mapOtpError("auth_service_unavailable", lang = AppLanguage.TR).contains("ulaşılamıyor"))
+        assertTrue(AccountAuthService.mapOtpError("auth_service_unavailable", lang = AppLanguage.EN).contains("unavailable"))
+        assertTrue(AccountAuthService.mapOtpError("invalid_code_format", lang = AppLanguage.TR).contains("6 haneli"))
+        assertTrue(AccountAuthService.mapOtpError("invalid_code_format", lang = AppLanguage.EN).contains("6-digit"))
+    }
+
+    @Test
+    fun usernameWorkerFlows_loginResendAndPasswordResetEnforceRulesWithoutFirestoreReads() = runBlocking {
+        var providerCalls = 0
+        var lastUsername = ""
+
+        // 1) Invalid username fails locally without calling Worker
+        val badUser = AccountAuthService.executeUsernameLoginFlow(
+            rawUsername = "a",
+            password = "secret123",
+            lang = AppLanguage.TR
+        ) { u, _, _ ->
+            providerCalls++
+            lastUsername = u
+            UsernameLoginResponse(ok = true, challengeId = "nope")
+        }
+        assertTrue(badUser is SignInOtpGateOutcome.Failed)
+        assertEquals(0, providerCalls)
+
+        // 2) Valid @Username calls Worker and returns maskedEmail challenge with no tokens yet
+        val now = 1_760_000_000_000L
+        val okLogin = AccountAuthService.executeUsernameLoginFlow(
+            rawUsername = "@Kerem_Style",
+            password = "secret123",
+            lang = AppLanguage.TR,
+            nowMs = now
+        ) { u, _, _ ->
+            providerCalls++
+            lastUsername = u
+            UsernameLoginResponse(
+                ok = true,
+                challengeId = "chg_w_1",
+                maskedEmail = "k***@g***.com",
+                expiresInSec = 600,
+                cooldownSec = 60
+            )
+        }
+        assertEquals(1, providerCalls)
+        assertEquals("kerem_style", lastUsername)
+        assertTrue(okLogin is SignInOtpGateOutcome.OtpRequired)
+        val challenge = (okLogin as SignInOtpGateOutcome.OtpRequired).challenge
+        assertTrue(challenge.isUsernameWorkerFlow)
+        assertEquals("k***@g***.com", challenge.maskedEmail)
+        assertEquals("k***@g***.com", challenge.displayEmail)
+        assertNull(challenge.pendingLogin)
+        assertFalse(challenge.otpVerified)
+
+        // 3) Resend during local cooldown does NOT call Worker
+        var resendCalls = 0
+        val blockedResend = AccountAuthService.executeUsernameResendFlow(
+            challenge = challenge,
+            lang = AppLanguage.TR,
+            nowMs = now + 20_000L
+        ) { _, _ ->
+            resendCalls++
+            UsernameLoginResponse(ok = true, challengeId = "chg_w_2", maskedEmail = "k***@g***.com")
+        }
+        assertEquals(0, resendCalls)
+        assertTrue(blockedResend is OtpResendOutcome.Cooldown)
+        assertTrue((blockedResend as OtpResendOutcome.Cooldown).message.contains("40"))
+
+        // 4) Resend after cooldown calls Worker with challengeId and rotates challengeId
+        var receivedChallengeId = ""
+        val sentResend = AccountAuthService.executeUsernameResendFlow(
+            challenge = challenge.copy(attemptsLeft = 2),
+            lang = AppLanguage.EN,
+            nowMs = now + 65_000L
+        ) { chId, _ ->
+            resendCalls++
+            receivedChallengeId = chId
+            UsernameLoginResponse(
+                ok = true,
+                challengeId = "chg_w_2",
+                maskedEmail = "k***@g***.com",
+                expiresInSec = 600,
+                cooldownSec = 60
+            )
+        }
+        assertEquals(1, resendCalls)
+        assertEquals("chg_w_1", receivedChallengeId)
+        assertTrue(sentResend is OtpResendOutcome.Sent)
+        val updated = (sentResend as OtpResendOutcome.Sent).challenge
+        assertEquals("chg_w_2", updated.challengeId)
+        assertEquals("k***@g***.com", updated.displayEmail)
+        assertNull(updated.attemptsLeft)
+
+        // 5) Resend server cooldown error syncs retryAfterSec
+        val serverCooldown = AccountAuthService.executeUsernameResendFlow(
+            challenge = PendingOtpChallenge(
+                purpose = OtpPurpose.LOGIN,
+                email = "k***@g***.com",
+                maskedEmail = "k***@g***.com",
+                isUsernameWorkerFlow = true,
+                challengeId = "chg_w_2",
+                expiresAtMs = now + 600_000L,
+                cooldownUntilMs = now
+            ),
+            lang = AppLanguage.TR,
+            nowMs = now + 5_000L
+        ) { _, _ ->
+            UsernameLoginResponse(ok = false, error = "cooldown", retryAfterSec = 42)
+        }
+        assertTrue(serverCooldown is OtpResendOutcome.Cooldown)
+        assertTrue((serverCooldown as OtpResendOutcome.Cooldown).message.contains("42"))
+
+        // 6) Password reset with @username succeeds neutrally & rejects invalid username locally
+        var resetCalls = 0
+        val badReset = AccountAuthService.executeUsernamePasswordResetFlow("x", AppLanguage.TR) { _, _ ->
+            resetCalls++
+            UsernamePasswordResetResponse(ok = true)
+        }
+        assertTrue(badReset.isFailure)
+        assertEquals(0, resetCalls)
+
+        val okReset = AccountAuthService.executeUsernamePasswordResetFlow("@Kerem_Style", AppLanguage.EN) { u, _ ->
+            resetCalls++
+            assertEquals("kerem_style", u)
+            UsernamePasswordResetResponse(ok = true)
+        }
+        assertTrue(okReset.isSuccess)
+        assertEquals(1, resetCalls)
+
+        val limitedReset = AccountAuthService.executeUsernamePasswordResetFlow("kerem_style", AppLanguage.TR) { _, _ ->
+            UsernamePasswordResetResponse(ok = false, error = "rate_limited", retryAfterSec = 60)
+        }
+        assertTrue(limitedReset.isFailure)
+        assertTrue(limitedReset.exceptionOrNull()!!.message!!.contains("60"))
     }
 }

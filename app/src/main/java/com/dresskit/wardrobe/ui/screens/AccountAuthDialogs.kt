@@ -538,7 +538,7 @@ fun OtpVerificationDialog(
                                 color = secondaryInk
                             )
                             Text(
-                                text = challenge.email,
+                                text = challenge.displayEmail,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = primaryInk,
                                 maxLines = 1,
@@ -551,8 +551,8 @@ fun OtpVerificationDialog(
                 Text(
                     text = localizedText(
                         lang,
-                        "${challenge.email} adresine 6 haneli doğrulama kodu gönderildi. Gelen kutunu (ve spam klasörünü) kontrol edip kodu aşağıya gir.",
-                        "A 6-digit verification code was sent to ${challenge.email}. Check your inbox (and spam folder) and enter the code below."
+                        "${challenge.displayEmail} adresine 6 haneli doğrulama kodu gönderildi. Gelen kutunu (ve spam klasörünü) kontrol edip kodu aşağıya gir.",
+                        "A 6-digit verification code was sent to ${challenge.displayEmail}. Check your inbox (and spam folder) and enter the code below."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = primaryInk,
@@ -1598,8 +1598,8 @@ fun AccountAuthDialog(
                                 Text(
                                     text = localizedText(
                                         lang,
-                                        "Şifre sıfırlama bağlantısı e-posta adresine gönderildi. Gelen kutunu ve spam klasörünü kontrol et.",
-                                        "A password reset link has been sent to your email address. Please check your inbox and spam folder."
+                                        "Eğer bu bilgilere bağlı bir hesap varsa şifre sıfırlama bağlantısı kayıtlı e-posta adresine gönderildi. Gelen kutunu ve spam klasörünü kontrol et.",
+                                        "If an account matches these details, a password reset link has been sent to the registered email address. Please check your inbox and spam folder."
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = primaryInk,
@@ -1659,7 +1659,11 @@ fun AccountAuthDialog(
                                             resetSentSuccess = true
                                             Toast.makeText(
                                                 context,
-                                                localizedText(lang, "Şifre sıfırlama bağlantısı gönderildi.", "Password reset link sent."),
+                                                localizedText(
+                                                    lang,
+                                                    "İstek alındı. Gelen kutunu ve spam klasörünü kontrol et.",
+                                                    "Request received. Check your inbox and spam folder."
+                                                ),
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }.onFailure { err ->

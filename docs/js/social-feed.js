@@ -25,7 +25,10 @@ const REPLY_COMMENT_ID_REGEX = /^c_r[A-Za-z0-9]{10}_([A-Za-z0-9_-]{1,48})$/;
 const LEADING_MENTION_REGEX = /^@([a-zA-Z0-9][a-zA-Z0-9_.]{1,22}[a-zA-Z0-9])(?:\s+([\s\S]*))?$/;
 const REPLY_NONCE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
 export const COMMENT_REPLY_PREVIEW_PREFIX = '↩ ';
+export const COMMENT_LIKE_PREVIEW_PREFIX = '♥ ';
 export const AUTO_EXPAND_REPLY_THRESHOLD = 2;
+const COMMENT_ID_REGEX = /^[A-Za-z0-9_-]{1,80}$/;
+const COMMENT_LIKE_NOTIF_ID_REGEX = /^cl_[0-9a-f]{24}$/;
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
 const VIDEO_CHUNK_BYTES = 500000;
@@ -137,9 +140,86 @@ function formatFeedFsError(status, dataOrText, actionLabel) {
 
 const FEED_BLOCKED_CACHE_TTL_MS = 15000;
 const feedBlockedCache = new Map();
+const postCommentLikesCache = new Map();
+const inFlightCommentLikeKeys = new Set();
+const sentCommentLikeNotifs = new Set();
+let commentLikeSessionGen = 0;
+
+export function getCommentLikeSessionGeneration() {
+  return commentLikeSessionGen;
+}
+
+export function acquireCommentLikeLock(uid = '', commentId = '') {
+  const cid = String(commentId || '').trim();
+  if (!cid) return false;
+  const key = `${String(uid || '').trim()}:${cid}`;
+  if (inFlightCommentLikeKeys.has(key)) return false;
+  inFlightCommentLikeKeys.add(key);
+  return true;
+}
+
+export function releaseCommentLikeLock(uid = '', commentId = '') {
+  inFlightCommentLikeKeys.delete(`${String(uid || '').trim()}:${String(commentId || '').trim()}`);
+}
+
+export function isCommentLikeInFlight(uid = '', commentId = '') {
+  return inFlightCommentLikeKeys.has(`${String(uid || '').trim()}:${String(commentId || '').trim()}`);
+}
 
 export function invalidateFeedBlockedCache() {
   feedBlockedCache.clear();
+}
+
+export function getCachedPostCommentLikes(postId) {
+  const map = postCommentLikesCache.get(postId);
+  if (!map) return null;
+  const copy = new Map();
+  for (const [k, v] of map.entries()) {
+    copy.set(k, { count: Math.max(0, Math.trunc(Number(v?.count) || 0)), likedByMe: Boolean(v?.likedByMe) });
+  }
+  return copy;
+}
+
+export function cachePostCommentLikes(postId, statesMap) {
+  if (!postId) return;
+  const copy = new Map();
+  if (statesMap instanceof Map) {
+    for (const [k, v] of statesMap.entries()) {
+      copy.set(k, { count: Math.max(0, Math.trunc(Number(v?.count) || 0)), likedByMe: Boolean(v?.likedByMe) });
+    }
+  } else if (statesMap && typeof statesMap === 'object') {
+    for (const [k, v] of Object.entries(statesMap)) {
+      copy.set(k, { count: Math.max(0, Math.trunc(Number(v?.count) || 0)), likedByMe: Boolean(v?.likedByMe) });
+    }
+  }
+  postCommentLikesCache.set(postId, copy);
+}
+
+export function updateCachedCommentLike(postId, commentId, state) {
+  if (!postId || !commentId) return;
+  let map = postCommentLikesCache.get(postId);
+  if (!map) {
+    map = new Map();
+    postCommentLikesCache.set(postId, map);
+  }
+  map.set(commentId, { count: Math.max(0, Math.trunc(Number(state?.count) || 0)), likedByMe: Boolean(state?.likedByMe) });
+}
+
+export function removeCachedCommentLike(postId, commentId) {
+  postCommentLikesCache.get(postId)?.delete(commentId);
+}
+
+export function clearCommentLikeSessionCaches() {
+  commentLikeSessionGen += 1;
+  postCommentLikesCache.clear();
+  inFlightCommentLikeKeys.clear();
+  sentCommentLikeNotifs.clear();
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('dolabim-auth-account-changed', () => {
+    clearCommentLikeSessionCaches();
+  });
 }
 
 async function fetchFeedBlockedUids(idToken, myUid) {
@@ -875,6 +955,180 @@ export function stripCommentReplyPrefix(previewText = '') {
   return (s.startsWith(COMMENT_REPLY_PREVIEW_PREFIX) ? s.slice(COMMENT_REPLY_PREVIEW_PREFIX.length) : s).trim();
 }
 
+export function isCommentLikeNotification(type = '', previewText = '', notifId = '') {
+  const t = String(type || '').trim();
+  const id = String(notifId || '').trim();
+  if (t === 'comment_like') return true;
+  if (COMMENT_LIKE_NOTIF_ID_REGEX.test(id)) return true;
+  const p = String(previewText || '');
+  return !id && t === 'post_like' && (p.startsWith(COMMENT_LIKE_PREVIEW_PREFIX) || p.trim() === '♥');
+}
+
+export function stripCommentLikePrefix(previewText = '') {
+  const s = String(previewText || '').trimStart();
+  if (s.startsWith(COMMENT_LIKE_PREVIEW_PREFIX)) return s.slice(COMMENT_LIKE_PREVIEW_PREFIX.length).trim();
+  if (s.startsWith('♥')) return s.slice(1).trim();
+  return s.trim();
+}
+
+export function localizeNotificationSnippet(snippet = '', lang = 'TR') {
+  const clean = String(snippet || '').trim();
+  if (clean === '[Fotoğraf]' || clean === '[Photo]') {
+    return lang === 'TR' ? '[Fotoğraf]' : '[Photo]';
+  }
+  return clean;
+}
+
+export function formatCompactLikeCount(count = 0, lang = 'TR') {
+  const n = Math.trunc(Number(count) || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1000) return String(n);
+  const isTr = lang === 'TR';
+  const sep = isTr ? ',' : '.';
+  if (n < 1000000) {
+    const suffix = isTr ? 'B' : 'K';
+    const tenths = Math.trunc(n / 100);
+    const whole = Math.trunc(tenths / 10);
+    const frac = tenths % 10;
+    return (n < 100000 && frac !== 0) ? `${whole}${sep}${frac}${suffix}` : `${whole}${suffix}`;
+  }
+  const tenths = Math.trunc(n / 100000);
+  const whole = Math.trunc(tenths / 10);
+  const frac = tenths % 10;
+  return (n < 100000000 && frac !== 0) ? `${whole}${sep}${frac}M` : `${whole}M`;
+}
+
+export function buildCommentLikeDocId(uid = '', commentId = '') {
+  return `${String(uid || '').trim()}_${String(commentId || '').trim()}`;
+}
+
+function fnv1a32Hex(input, seed) {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    h = Math.imul((h ^ input.charCodeAt(i)) >>> 0, 16777619) >>> 0;
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+export function buildCommentLikeNotifId(fromUid = '', commentId = '') {
+  const key = `${String(fromUid || '').trim()}|${String(commentId || '').trim()}`;
+  const h1 = fnv1a32Hex(key, 0x811c9dc5);
+  const h2 = fnv1a32Hex(key, 0x9e3779b9);
+  const h3 = fnv1a32Hex(key, 0x517cc1b7);
+  return `cl_${h1}${h2}${h3}`;
+}
+
+export function shouldSendCommentLikeNotification(actorUid = '', commentAuthorUid = '', alreadySentKeys = new Set(), commentId = '') {
+  const cleanActor = String(actorUid || '').trim();
+  const cleanAuthor = String(commentAuthorUid || '').trim();
+  const cleanCid = String(commentId || '').trim();
+  if (!cleanActor || !cleanAuthor || !cleanCid) return false;
+  if (cleanActor === cleanAuthor) return false;
+  const key = `${cleanActor}_${cleanCid}`;
+  return !(alreadySentKeys instanceof Set ? alreadySentKeys.has(key) : Boolean(alreadySentKeys?.[key]));
+}
+
+export function applyOptimisticCommentLike(current = { count: 0, likedByMe: false }) {
+  const prevLiked = Boolean(current?.likedByMe);
+  const prevCount = Math.max(0, Math.trunc(Number(current?.count) || 0));
+  const nextLiked = !prevLiked;
+  const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+  return { count: nextCount, likedByMe: nextLiked };
+}
+
+export function aggregateCommentLikes(records = [], myUid = '') {
+  const uidsByComment = new Map();
+  for (const row of (records || [])) {
+    const cid = String(row?.commentId || '').trim();
+    const uid = String(row?.uid || '').trim();
+    if (!cid || !uid) continue;
+    let set = uidsByComment.get(cid);
+    if (!set) {
+      set = new Set();
+      uidsByComment.set(cid, set);
+    }
+    set.add(uid);
+  }
+  const cleanMe = String(myUid || '').trim();
+  const out = new Map();
+  for (const [cid, uids] of uidsByComment.entries()) {
+    out.set(cid, {
+      count: uids.size,
+      likedByMe: Boolean(cleanMe && uids.has(cleanMe))
+    });
+  }
+  return out;
+}
+
+export async function fetchPostCommentLikes(postId) {
+  if (!POST_ID_REGEX.test(postId || '')) return new Map();
+  const gen = commentLikeSessionGen;
+  const auth = await ensureFirebaseAuth();
+  if (!auth) throw new Error('Bağlantı kurulamadı');
+  const myUid = auth.uid || getStoredUid();
+  const docs = await queryBySingleField(auth.idToken, 'comment_likes', 'postId', postId, { limit: 500 });
+  const records = docs.map((doc) => ({
+    commentId: fsStr(doc?.fields, 'commentId'),
+    uid: fsStr(doc?.fields, 'uid')
+  })).filter((r) => r.commentId && r.uid);
+  const aggregated = aggregateCommentLikes(records, myUid);
+  if (gen === commentLikeSessionGen) {
+    cachePostCommentLikes(postId, aggregated);
+  }
+  return aggregated;
+}
+
+export async function setCommentLike({ post, comment, myProfile, desiredLiked }) {
+  if (!POST_ID_REGEX.test(post?.postId || '') || !COMMENT_ID_REGEX.test(comment?.commentId || '')) {
+    throw new Error('Geçersiz yorum kimliği');
+  }
+  const auth = await ensureFirebaseAuth();
+  if (!auth) throw new Error('Bağlantı kurulamadı');
+  const { uid: myUid, idToken } = auth;
+  const { cleanUser } = cleanOwnerMeta(myProfile);
+  if (!isValidFeedUsername(cleanUser)) {
+    throwFeedUsernameRequired('Yorum beğenmek için önce bir kullanıcı adı oluşturmalısın');
+  }
+  const likeId = buildCommentLikeDocId(myUid, comment.commentId);
+  if (!desiredLiked) {
+    const dRes = await execFs('DELETE', `${FS_BASE}/comment_likes/${encodeURIComponent(likeId)}`, idToken);
+    if (!dRes.ok && dRes.status !== 404) {
+      throw new Error(formatFeedFsError(dRes.status, dRes.data, 'Beğeni kaldırılamadı'));
+    }
+    return false;
+  }
+  const pRes = await execFs('PATCH', `${FS_BASE}/comment_likes/${encodeURIComponent(likeId)}`, idToken, {
+    fields: {
+      uid: strVal(myUid),
+      postId: strVal(post.postId),
+      commentId: strVal(comment.commentId),
+      createdAtMs: intVal(safeNowMs())
+    }
+  });
+  if (!pRes.ok) {
+    throw new Error(formatFeedFsError(pRes.status, pRes.data, 'Yorum beğenilemedi'));
+  }
+  trackFeature('comment_like', comment.parentCommentId ? 'reply' : 'comment');
+  if (shouldSendCommentLikeNotification(myUid, comment.authorUid, sentCommentLikeNotifs, comment.commentId)) {
+    const snippet = formatReplyPreviewSnippet(comment, 'TR');
+    const preview = `${COMMENT_LIKE_PREVIEW_PREFIX}${snippet}`.slice(0, 160);
+    const notifRes = await sendNotificationBestEffort({
+      targetUid: comment.authorUid,
+      type: 'post_like',
+      profile: myProfile,
+      postId: post.postId,
+      postOwnerUid: post.ownerUid,
+      previewText: preview,
+      notifId: buildCommentLikeNotifId(myUid, comment.commentId),
+      createOnly: true
+    }).catch(() => ({ ok: false, status: 0 }));
+    if (notifRes?.ok || notifRes?.status === 409 || notifRes?.status === 412) {
+      sentCommentLikeNotifs.add(`${myUid}_${comment.commentId}`);
+    }
+  }
+  return true;
+}
+
 export function formatReplyPreviewSnippet(comment, lang = 'TR') {
   if (!comment) return '';
   const isReply = Boolean(comment.parentCommentId || parseParentCommentIdFromId(comment.commentId));
@@ -1050,6 +1304,7 @@ export async function deletePostComment(post, commentId) {
   const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);
   const res = await execFs('DELETE', `${FS_BASE}/${colPath}/${encodeURIComponent(post.postId)}/comments/${encodeURIComponent(commentId)}`, auth.idToken);
   if (!res.ok && res.status !== 404) throw new Error(`Yorum silinemedi (${res.status})`);
+  removeCachedCommentLike(post.postId, commentId);
 }
 
 export async function sendNotificationBestEffort({
@@ -1058,16 +1313,22 @@ export async function sendNotificationBestEffort({
   profile,
   postId = '',
   postOwnerUid = '',
-  previewText = ''
+  previewText = '',
+  notifId: notifIdOverride = '',
+  createOnly = false
 }) {
-  if (!UID_REGEX.test(targetUid)) return;
+  if (!UID_REGEX.test(targetUid)) return { ok: false, status: 0 };
   const auth = await ensureFirebaseAuth();
-  if (!auth || auth.uid === targetUid) return;
+  if (!auth || auth.uid === targetUid) return { ok: false, status: 0 };
   const { uid: myUid, idToken } = auth;
   const { cleanUser, cleanDisplay, cleanAvatar } = cleanOwnerMeta(profile);
-  const notifId = type === 'follow_request' ? `fr_${myUid}` : randomId('n_');
+  const cleanOverride = String(notifIdOverride || '').trim();
+  const notifId = /^[A-Za-z0-9_-]{8,64}$/.test(cleanOverride)
+    ? cleanOverride
+    : (type === 'follow_request' ? `fr_${myUid}` : randomId('n_'));
   const nowMs = safeNowMs();
-  await execFs('PATCH', `${FS_BASE}/notifications/${encodeURIComponent(targetUid)}/items/${encodeURIComponent(notifId)}`, idToken, {
+  const qs = createOnly ? '?currentDocument.exists=false' : '';
+  return execFs('PATCH', `${FS_BASE}/notifications/${encodeURIComponent(targetUid)}/items/${encodeURIComponent(notifId)}${qs}`, idToken, {
     fields: {
       notifId: strVal(notifId),
       targetUid: strVal(targetUid),
@@ -1082,7 +1343,7 @@ export async function sendNotificationBestEffort({
       read: boolVal(false),
       createdAtMs: intVal(nowMs)
     }
-  }).catch(() => {});
+  }).catch(() => ({ ok: false, status: 0 }));
 }
 
 export function hydrateNotificationsWithProfiles(notifs = [], profileByUid = new Map()) {
@@ -1106,7 +1367,7 @@ export function resolveNotificationRoute(notif) {
   if (type === 'dm_message' || type === 'dm_request' || type === 'dm_post_reply') {
     if (fromUid) return { kind: 'dm', uid: fromUid };
   }
-  if ((type === 'post_like' || type === 'post_comment' || notif.postId) && notif.postId) {
+  if ((type === 'post_like' || type === 'post_comment' || type === 'comment_like' || notif.postId) && notif.postId) {
     return {
       kind: 'post',
       postId: String(notif.postId),

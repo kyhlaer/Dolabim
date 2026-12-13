@@ -255,7 +255,15 @@ object SocialNotificationService {
             "follow_request" -> "Yeni Takip İsteği" to "$actor seni takip etmek istedi"
             "follow_accepted" -> "Takip İsteği Onaylandı" to "$actor takip isteğini kabul etti"
             "new_follower" -> "Yeni Takipçi" to "$actor seni takip etmeye başladı"
-            "post_like" -> "Yeni Beğeni" to "$actor gönderini beğendi"
+            "post_like", "comment_like" -> if (SocialFeedService.isCommentLikeNotification(n.type, n.previewText, n.notifId)) {
+                val snippet = SocialFeedService.localizeNotificationSnippet(
+                    SocialFeedService.stripCommentLikePrefix(n.previewText),
+                    isTurkish = true
+                )
+                "Yorumun Beğenildi" to if (snippet.isNotBlank()) "$actor yorumunu beğendi: $snippet" else "$actor yorumunu beğendi"
+            } else {
+                "Yeni Beğeni" to "$actor gönderini beğendi"
+            }
             "post_comment" -> if (SocialFeedService.isCommentReplyNotification(n.type, n.previewText)) {
                 val replyBody = SocialFeedService.stripCommentReplyPrefix(n.previewText)
                 "Yorumuna Yanıt" to "$actor: ${replyBody.ifBlank { "yorumuna yanıt verdi" }}"

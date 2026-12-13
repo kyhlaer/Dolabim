@@ -250,6 +250,9 @@ export function openOtpVerificationModal({
     }
   };
 
+  const getDisplayEmail = (ch) => String(ch?.maskedEmail || ch?.email || '').trim();
+  const initialDisplayEmail = getDisplayEmail(activeChallenge);
+
   openModal({
     title: localizedText(lang, '6 Haneli Doğrulama Kodu', '6-Digit Verification Code'),
     preventBackdropClose: true,
@@ -269,14 +272,14 @@ export function openOtpVerificationModal({
           <span style="color:var(--accent); display:inline-flex; flex-shrink:0;">${svgIcon('markEmailRead', 22)}</span>
           <div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:2px;">
             <span class="muted-note" style="font-size:11px;">${localizedText(lang, 'Doğrulama Adresi', 'Verification Email')}</span>
-            <strong id="otpTargetEmail" style="font-size:13.5px; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(activeChallenge.email)}</strong>
+            <strong id="otpTargetEmail" style="font-size:13.5px; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(initialDisplayEmail)}</strong>
           </div>
         </div>
-        <p style="margin:0; font-size:12.5px; line-height:1.5; color:var(--ink);">
+        <p id="otpTargetDesc" style="margin:0; font-size:12.5px; line-height:1.5; color:var(--ink);">
           ${esc(localizedText(
             lang,
-            `${activeChallenge.email} adresine 6 haneli doğrulama kodu gönderildi. Gelen kutunu (ve spam klasörünü) kontrol edip kodu aşağıya gir.`,
-            `A 6-digit verification code was sent to ${activeChallenge.email}. Check your inbox (and spam folder) and enter the code below.`
+            `${initialDisplayEmail} adresine 6 haneli doğrulama kodu gönderildi. Gelen kutunu (ve spam klasörünü) kontrol edip kodu aşağıya gir.`,
+            `A 6-digit verification code was sent to ${initialDisplayEmail}. Check your inbox (and spam folder) and enter the code below.`
           ))}
         </p>
         <input
@@ -311,6 +314,8 @@ export function openOtpVerificationModal({
     `,
     onMount: (close, modalEl) => {
       const codeInput = modalEl.querySelector('#otpCodeInput');
+      const targetEmailEl = modalEl.querySelector('#otpTargetEmail');
+      const targetDescEl = modalEl.querySelector('#otpTargetDesc');
       const attemptsHint = modalEl.querySelector('#otpAttemptsHint');
       const infoBox = modalEl.querySelector('#otpInfoBox');
       const errBox = modalEl.querySelector('#otpErrBox');
@@ -490,6 +495,15 @@ export function openOtpVerificationModal({
           if (res.status === 'sent') {
             activeChallenge = { ...res.challenge };
             if (codeInput) codeInput.value = '';
+            const nextDisplayEmail = getDisplayEmail(activeChallenge);
+            if (targetEmailEl && nextDisplayEmail) targetEmailEl.textContent = nextDisplayEmail;
+            if (targetDescEl && nextDisplayEmail) {
+              targetDescEl.textContent = localizedText(
+                lang,
+                `${nextDisplayEmail} adresine 6 haneli doğrulama kodu gönderildi. Gelen kutunu (ve spam klasörünü) kontrol edip kodu aşağıya gir.`,
+                `A 6-digit verification code was sent to ${nextDisplayEmail}. Check your inbox (and spam folder) and enter the code below.`
+              );
+            }
           } else if (res.status === 'cooldown') {
             activeChallenge = { ...res.challenge, lastError: res.message, lastInfo: '' };
           } else {
@@ -691,7 +705,7 @@ export function openUsernameRequiredModal({
   let draftUsername = normalizeUsername(prefillUsername || profile.username || '');
   let draftEmail = '';
   let draftIdentifier = '';
-  let resetSentEmail = '';
+  let resetSentSuccess = false;
 
   openModal({
     title: mode === 'login'
@@ -1038,7 +1052,7 @@ export function openUsernameRequiredModal({
           idInp?.addEventListener('input', () => { draftIdentifier = idInp.value; });
           mountEl.querySelector('#urForgotPwLink')?.addEventListener('click', () => {
             if (busy) return;
-            resetSentEmail = '';
+            resetSentSuccess = false;
             mode = 'reset';
             renderMode();
           });
@@ -1111,12 +1125,12 @@ export function openUsernameRequiredModal({
                 <label class="auth-field-label" for="urResetIdInput">${localizedText(lang, 'E-posta veya Kullanıcı Adı', 'Email or Username')}</label>
                 <input type="text" class="input-field" id="urResetIdInput" value="${esc(draftIdentifier)}" placeholder="${localizedText(lang, 'ornek@eposta.com veya @kullanici_adi', 'email@example.com or @username')}" maxlength="160" autocapitalize="off" spellcheck="false" />
               </div>
-              ${resetSentEmail ? `
+              ${resetSentSuccess ? `
                 <div class="auth-status-banner success" id="urResetSuccessBox">
                   ${localizedText(
                     lang,
-                    'Şifre sıfırlama bağlantısı e-posta adresine gönderildi. Gelen kutunu ve spam klasörünü kontrol et.',
-                    'A password reset link has been sent to your email address. Please check your inbox and spam folder.'
+                    'Eğer bu bilgilere bağlı bir hesap varsa şifre sıfırlama bağlantısı kayıtlı e-posta adresine gönderildi. Gelen kutunu ve spam klasörünü kontrol et.',
+                    'If an account matches these details, a password reset link has been sent to the registered email address. Please check your inbox and spam folder.'
                   )}
                 </div>
               ` : ''}
@@ -1154,10 +1168,14 @@ export function openUsernameRequiredModal({
             sendBtn.disabled = true;
             sendBtn.textContent = localizedText(lang, 'Gönderiliyor...', 'Sending...');
             try {
-              const { email } = await requestCrossPlatformPasswordReset({ identifier: idVal, lang });
-              resetSentEmail = email;
+              await requestCrossPlatformPasswordReset({ identifier: idVal, lang });
+              resetSentSuccess = true;
               busy = false;
-              showToast(localizedText(lang, 'Şifre sıfırlama bağlantısı gönderildi.', 'Password reset link sent.'));
+              showToast(localizedText(
+                lang,
+                'İstek alındı. Gelen kutunu ve spam klasörünü kontrol et.',
+                'Request received. Check your inbox and spam folder.'
+              ));
               renderMode();
             } catch (err) {
               if (errBox) {

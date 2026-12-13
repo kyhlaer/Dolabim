@@ -18,15 +18,19 @@ import {
   fetchProfileBundle,
   followUser,
   importRemoteGarmentLocally,
+  isValidUsername,
   loadLocalProfile,
   unfollowOrCancel
 } from './social.js';
 import {
+  acquireCommentLikeLock,
   addPostComment,
   adjustCommentCount,
+  applyOptimisticCommentLike,
   buildCommentThreads,
   buildSharePostUrl,
   canEditPostCaption,
+  clearCommentLikeSessionCaches,
   compressDataUrlForCloud,
   createSocialPost,
   deletePostComment,
@@ -37,28 +41,39 @@ import {
   fetchFeedPosts,
   fetchMyNotifications,
   fetchPostCommentCount,
+  fetchPostCommentLikes,
   fetchPostComments,
   fetchPostLikeState,
   fetchPostLikers,
   fetchSavedPostsFresh,
   fetchSinglePost,
+  formatCompactLikeCount,
   formatReplyPreviewSnippet,
+  getCachedPostCommentLikes,
+  getCommentLikeSessionGeneration,
   invalidateFeedBlockedCache,
+  isCommentLikeInFlight,
+  isCommentLikeNotification,
   isCommentReplyNotification,
   isCommentThreadExpanded,
   isPostSaved,
   loadPostVideoBlobUrl,
   loadSavedPostRefs,
+  localizeNotificationSnippet,
   markAllNotificationsRead,
   markNotificationRead,
+  releaseCommentLikeLock,
   removeSavedPostRef,
   resolveCommentCount,
   resolveNotificationRoute,
   resolveRootCommentId,
+  setCommentLike,
   SOCIAL_POST_KINDS,
+  stripCommentLikePrefix,
   stripCommentReplyPrefix,
   togglePostLike,
-  toggleSavedPost
+  toggleSavedPost,
+  updateCachedCommentLike
 } from './social-feed.js';
 import { openZoomablePhotoLightbox } from './photo-lightbox.js';
 import {
@@ -115,6 +130,7 @@ export function resetSocialFeedCaches() {
   feedLoadedOnce = false;
   feedLikesCache.clear();
   feedCommentsCountCache.clear();
+  clearCommentLikeSessionCaches();
   invalidateFeedBlockedCache();
 }
 
@@ -251,7 +267,16 @@ export function openActivityHeartModal({
                   if (n.type === 'follow_request') msg = `${actor} seni takip etmek istedi`;
                   else if (n.type === 'follow_accepted') msg = `${actor} takip isteğini kabul etti`;
                   else if (n.type === 'new_follower') msg = `${actor} seni takip etmeye başladı`;
-                  else if (n.type === 'post_like') msg = localizedText(lang, `${actor} gönderini beğendi`, `${actor} liked your post`);
+                  else if (n.type === 'post_like' || n.type === 'comment_like') {
+                    if (isCommentLikeNotification(n.type, n.previewText, n.notifId)) {
+                      const snippet = localizeNotificationSnippet(stripCommentLikePrefix(n.previewText), lang);
+                      msg = snippet
+                        ? localizedText(lang, `${actor} yorumunu beğendi: ${snippet}`, `${actor} liked your comment: ${snippet}`)
+                        : localizedText(lang, `${actor} yorumunu beğendi`, `${actor} liked your comment`);
+                    } else {
+                      msg = localizedText(lang, `${actor} gönderini beğendi`, `${actor} liked your post`);
+                    }
+                  }
                   else if (n.type === 'post_comment') {
                     if (isCommentReplyNotification(n.type, n.previewText)) {
                       const replyBody = stripCommentReplyPrefix(n.previewText);
@@ -1135,6 +1160,55 @@ export function openPostCommentsModal({
         return found?.authorUid || '';
       };
 
+      const commentLikesMap = getCachedPostCommentLikes(post.postId) || new Map();
+      const locallyMutatedCommentIds = new Set();
+      let comments = [];
+      let commentsLoadedOk = false;
+
+      const getCommentLikeState = (commentId) =>
+        commentLikesMap.get(commentId) || { count: 0, likedByMe: false };
+
+      const buildCommentLikeA11yLabel = (state) => {
+        const formatted = formatCompactLikeCount(state.count, lang);
+        const enNoun = state.count === 1 ? 'like' : 'likes';
+        if (state.likedByMe) {
+          return formatted
+            ? localizedText(lang, `Beğeniyi geri al, ${formatted} beğeni`, `Unlike comment, ${formatted} ${enNoun}`)
+            : localizedText(lang, 'Beğeniyi geri al', 'Unlike comment');
+        }
+        return formatted
+          ? localizedText(lang, `Yorumu beğen, ${formatted} beğeni`, `Like comment, ${formatted} ${enNoun}`)
+          : localizedText(lang, 'Yorumu beğen', 'Like comment');
+      };
+
+      const buildCommentLikeBtnInnerHtml = (state, isReply) => {
+        const iconSize = isReply ? 14 : 15;
+        const formatted = formatCompactLikeCount(state.count, lang);
+        return `
+          <span class="comment-like-icon" aria-hidden="true">${svgIcon(state.likedByMe ? 'favoriteFilled' : 'favoriteBorder', iconSize)}</span>
+          ${formatted ? `<span class="comment-like-count">${escHtml(formatted)}</span>` : ''}
+        `;
+      };
+
+      const updateCommentLikeButtonDom = (commentId, { animatePop = false } = {}) => {
+        const btn = listEl.querySelector(`[data-cm-like-id="${CSS.escape(commentId)}"]`);
+        if (!btn) return;
+        const isReply = btn.classList.contains('is-reply');
+        const state = getCommentLikeState(commentId);
+        const label = buildCommentLikeA11yLabel(state);
+        btn.classList.toggle('is-liked', Boolean(state.likedByMe));
+        btn.setAttribute('aria-pressed', String(Boolean(state.likedByMe)));
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('title', label);
+        btn.innerHTML = buildCommentLikeBtnInnerHtml(state, isReply);
+        if (animatePop) {
+          btn.classList.remove('is-popping');
+          void btn.offsetWidth;
+          btn.classList.add('is-popping');
+          scheduleTimer(() => btn.classList.remove('is-popping'), 340);
+        }
+      };
+
       const buildCommentCardHtml = (c, { isReply = false, allComments = [] } = {}) => {
         const cAuthor = c.authorUsername ? `@${c.authorUsername}` : (c.authorDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
         const mSrc = safeCommentMediaSrc(c);
@@ -1143,6 +1217,8 @@ export function openPostCommentsModal({
         const isHighlighted = Boolean(highlightedCommentId && highlightedCommentId === c.commentId);
         const { mention, body } = extractLeadingReplyMention(c.text || '', isReply);
         const mentionUid = mention ? resolveMentionUid(mention, allComments) : '';
+        const likeInfo = getCommentLikeState(c.commentId);
+        const likeLabel = buildCommentLikeA11yLabel(likeInfo);
 
         let bodyHtml = '';
         if (isReply && mention) {
@@ -1178,6 +1254,14 @@ export function openPostCommentsModal({
               ${bodyHtml}
               ${mSrc ? `<img class="comment-media-img${isReply ? ' is-reply' : ''}" src="${escHtml(mSrc)}" alt="" />` : ''}
               <div class="comment-footer-actions">
+                <button
+                  type="button"
+                  class="comment-like-btn${isReply ? ' is-reply' : ''}${likeInfo.likedByMe ? ' is-liked' : ''}"
+                  data-cm-like-id="${escHtml(c.commentId)}"
+                  aria-pressed="${String(Boolean(likeInfo.likedByMe))}"
+                  aria-label="${escHtml(likeLabel)}"
+                  title="${escHtml(likeLabel)}"
+                >${buildCommentLikeBtnInnerHtml(likeInfo, isReply)}</button>
                 <button type="button" class="comment-reply-btn${isReply ? ' is-reply' : ''}" data-cm-reply-id="${escHtml(c.commentId)}" title="${localizedText(lang, 'Yanıtla', 'Reply')}">
                   ${svgIcon('reply', isReply ? 13 : 14)}
                   <span>${localizedText(lang, 'Yanıtla', 'Reply')}</span>
@@ -1188,7 +1272,7 @@ export function openPostCommentsModal({
         `;
       };
 
-      const renderComments = (comments, { syncCount = false, refreshFeed = false } = {}) => {
+      const renderComments = ({ syncCount = false, refreshFeed = false } = {}) => {
         if (syncCount) {
           syncCommentCountUi(comments.length, refreshFeed);
         } else if (titleEl) {
@@ -1264,6 +1348,60 @@ export function openPostCommentsModal({
             openZoomablePhotoLightbox({ photos: [src], initialIndex: 0, lang });
           });
         });
+        listEl.querySelectorAll('[data-cm-like-id]').forEach((btn) => btn.addEventListener('click', async () => {
+          const cid = btn.dataset.cmLikeId || '';
+          const targetComment = comments.find((item) => item.commentId === cid);
+          if (!cid || !targetComment) return;
+          let activeUid = getStoredUid();
+          if (isCommentLikeInFlight(activeUid, cid)) return;
+          let localProf = loadLocalProfile();
+          if (!isValidUsername(localProf?.username || '')) {
+            const ok = await requireUsernameOrPrompt(
+              { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+              localizedText(lang, 'Yorum beğenmek için önce kullanıcı adı oluşturmalısın.', 'Create a username before liking comments.')
+            );
+            if (!ok) return;
+            localProf = loadLocalProfile();
+            activeUid = getStoredUid();
+          }
+          if (!acquireCommentLikeLock(activeUid, cid)) return;
+          const startGen = getCommentLikeSessionGeneration();
+          const prev = getCommentLikeState(cid);
+          const optimistic = applyOptimisticCommentLike(prev);
+          commentLikesMap.set(cid, optimistic);
+          locallyMutatedCommentIds.add(cid);
+          updateCachedCommentLike(post.postId, cid, optimistic);
+          updateCommentLikeButtonDom(cid, { animatePop: optimistic.likedByMe });
+          try {
+            await setCommentLike({
+              post,
+              comment: targetComment,
+              myProfile: localProf,
+              desiredLiked: optimistic.likedByMe
+            });
+          } catch (err) {
+            const sameSession = startGen === getCommentLikeSessionGeneration();
+            if (sameSession && comments.some((x) => x.commentId === cid)) {
+              commentLikesMap.set(cid, prev);
+              updateCachedCommentLike(post.postId, cid, prev);
+              updateCommentLikeButtonDom(cid, { animatePop: false });
+            }
+            if (err?.code === 'USERNAME_REQUIRED' || String(err?.message || '').startsWith('USERNAME_REQUIRED:')) {
+              await requireUsernameOrPrompt(
+                { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+                localizedText(lang, 'Yorum beğenmek için önce kullanıcı adı oluşturmalısın.', 'Create a username before liking comments.')
+              );
+            } else if (sameSession) {
+              showToast(localizedText(
+                lang,
+                optimistic.likedByMe ? 'Yorum beğenilemedi. Lütfen tekrar dene.' : 'Beğeni kaldırılamadı. Lütfen tekrar dene.',
+                optimistic.likedByMe ? 'Could not like comment. Please try again.' : 'Could not remove like. Please try again.'
+              ));
+            }
+          } finally {
+            releaseCommentLikeLock(activeUid, cid);
+          }
+        }));
         listEl.querySelectorAll('[data-cm-reply-id]').forEach((btn) => btn.addEventListener('click', () => {
           const targetId = btn.dataset.cmReplyId || '';
           const targetComment = comments.find((item) => item.commentId === targetId);
@@ -1296,34 +1434,53 @@ export function openPostCommentsModal({
           const count = thread?.replies?.length || 0;
           const cur = isCommentThreadExpanded(rootId, count, expandedThreads);
           expandedThreads.set(rootId, !cur);
-          renderComments(comments);
+          renderComments();
         }));
         listEl.querySelectorAll('[data-cm-del]').forEach((btn) => btn.addEventListener('click', async () => {
           const delId = btn.dataset.cmDel;
           try {
             await deletePostComment(post, delId);
             comments = comments.filter((x) => x.commentId !== delId);
+            commentLikesMap.delete(delId);
+            locallyMutatedCommentIds.delete(delId);
             if (replyTarget && (replyTarget.commentId === delId || replyTarget.rootCommentId === delId)) {
               replyTarget = null;
               updateReplyBar();
             }
             syncCommentCountUi(adjustCommentCount(currentCommentCount, -1), true);
-            renderComments(comments);
+            renderComments();
           } catch (err) {
             showToast(sanitizeErrorMessage(err));
           }
         }));
       };
 
-      let comments = [];
-      let commentsLoadedOk = false;
-      try {
-        comments = await fetchPostComments(post);
+      const fetchGen = getCommentLikeSessionGeneration();
+      const [commentsRes, likesRes] = await Promise.allSettled([
+        fetchPostComments(post),
+        fetchPostCommentLikes(post.postId)
+      ]);
+      if (commentsRes.status === 'fulfilled') {
+        comments = commentsRes.value;
         commentsLoadedOk = true;
-      } catch {
+      } else {
         comments = [];
       }
-      renderComments(comments, { syncCount: commentsLoadedOk, refreshFeed: commentsLoadedOk });
+      if (likesRes.status === 'fulfilled' && likesRes.value instanceof Map && fetchGen === getCommentLikeSessionGeneration()) {
+        const fetchedLikes = likesRes.value;
+        const activeUid = getStoredUid();
+        const validIds = new Set(comments.map((c) => c.commentId));
+        for (const existingKey of [...commentLikesMap.keys()]) {
+          if (!validIds.has(existingKey) && !isCommentLikeInFlight(activeUid, existingKey)) {
+            commentLikesMap.delete(existingKey);
+          }
+        }
+        for (const c of comments) {
+          if (isCommentLikeInFlight(activeUid, c.commentId) || locallyMutatedCommentIds.has(c.commentId)) continue;
+          commentLikesMap.set(c.commentId, fetchedLikes.get(c.commentId) || { count: 0, likedByMe: false });
+        }
+      }
+      renderComments({ syncCount: commentsLoadedOk, refreshFeed: commentsLoadedOk });
 
       modalEl.querySelector('#cmGifBtn')?.addEventListener('click', () => {
         showGifs = !showGifs;
@@ -1407,12 +1564,13 @@ export function openPostCommentsModal({
             replyToUsername: activeReply?.authorUsername || ''
           });
           comments = [...comments, added];
+          commentLikesMap.set(added.commentId, { count: 0, likedByMe: false });
           if (added.parentCommentId) {
             expandedThreads.set(added.parentCommentId, true);
           }
           highlightedCommentId = added.commentId;
           syncCommentCountUi(adjustCommentCount(currentCommentCount, +1), true);
-          renderComments(comments);
+          renderComments();
           if (textInputEl) {
             textInputEl.value = '';
             autoResizeCommentInput();

@@ -488,24 +488,11 @@ object SocialProfileService {
         // Claim username document first if provided
         if (cleanUser.isNotEmpty()) {
             val (getCode, getBody) = execFs("GET", "$FS_BASE/usernames/${enc(cleanUser)}", token, null)
-            if (getCode in 200..299) {
+            val existingOwnedDoc = getCode in 200..299
+            if (existingOwnedDoc) {
                 val owner = runCatching { fsString(JSONObject(getBody).optJSONObject("fields"), "uid") }.getOrDefault("")
                 if (owner != uid) {
                     return@withContext Result.failure(IllegalStateException("Bu kullanıcı adı (@$cleanUser) başka biri tarafından alınmış"))
-                }
-                if (resolvedLoginEmail.isBlank()) {
-                    val existingEmail = AccountAuthService.extractLoginEmailFromUsernameDocJson(getBody)
-                    if (existingEmail.isNotBlank()) resolvedLoginEmail = existingEmail
-                }
-            }
-            if (resolvedLoginEmail.isBlank() && oldUser.isNotEmpty() && oldUser != cleanUser) {
-                val (oldCode, oldBody) = execFs("GET", "$FS_BASE/usernames/${enc(oldUser)}", token, null)
-                if (oldCode in 200..299) {
-                    val oldOwner = runCatching { fsString(JSONObject(oldBody).optJSONObject("fields"), "uid") }.getOrDefault("")
-                    if (oldOwner == uid) {
-                        val carried = AccountAuthService.extractLoginEmailFromUsernameDocJson(oldBody)
-                        if (carried.isNotBlank()) resolvedLoginEmail = carried
-                    }
                 }
             }
             val userFields = AccountAuthService.buildUsernameDocumentFields(
@@ -514,9 +501,12 @@ object SocialProfileService {
                 updatedAtMs = nowMs,
                 loginEmail = resolvedLoginEmail
             )
+            val preserveExistingEmailMask = if (existingOwnedDoc && resolvedLoginEmail.isBlank()) {
+                "?updateMask.fieldPaths=uid&updateMask.fieldPaths=username&updateMask.fieldPaths=updatedAtMs"
+            } else ""
             val (uCode, uBody) = execFs(
                 "PATCH",
-                "$FS_BASE/usernames/${enc(cleanUser)}",
+                "$FS_BASE/usernames/${enc(cleanUser)}$preserveExistingEmailMask",
                 token,
                 JSONObject().put("fields", userFields).toString()
             )

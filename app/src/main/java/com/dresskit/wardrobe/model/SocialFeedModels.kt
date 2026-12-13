@@ -95,6 +95,11 @@ data class PostLiker(
     val avatarBase64: String
 )
 
+data class CommentLikeState(
+    val count: Int = 0,
+    val likedByMe: Boolean = false
+)
+
 data class PostCommentData(
     val commentId: String,
     val postId: String,
@@ -131,7 +136,7 @@ data class CommentReplyTarget(
 data class SocialNotificationData(
     val notifId: String,
     val targetUid: String,
-    val type: String, // "follow_request" | "follow_accepted" | "new_follower" | "post_like" | "post_comment"
+    val type: String, // "follow_request" | "follow_accepted" | "new_follower" | "post_like" | "post_comment" | "comment_like"
     val fromUid: String,
     val fromUsername: String,
     val fromDisplayName: String,

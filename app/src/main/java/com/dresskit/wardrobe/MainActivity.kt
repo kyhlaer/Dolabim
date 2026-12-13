@@ -3648,11 +3648,24 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.297",
+        version = "v1.43.298",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.297",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Sosyal akış yorumlarına zincirli yanıtlama (cevapla), katlanabilir yanıt dizileri, gönderi sahibi rozeti, tıklanabilir @bahsetme ve yanıt bildirimleri eklendi.",
+            "Android oturum anahtarları donanım destekli şifreli depolamaya taşındı."
+        ),
+        bulletsEn = listOf(
+            "Added threaded comment replies, collapsible reply threads, post author badge, clickable @mentions, and reply notifications to social feed comments.",
+            "Migrated Android session keys to hardware-backed encrypted storage."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.296",
