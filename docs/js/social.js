@@ -813,6 +813,7 @@ export async function checkUsernameAvailable(raw) {
   if (!auth) throw new Error('Sunucuya bağlanılamadı');
   const res = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, auth.idToken);
   if (res.status === 404) return true;
+  if (res.status === 403) return false;
   if (res.ok) return fsStr(res.data?.fields, 'uid') === auth.uid;
   throw new Error(formatFsError(res.status, res.data, 'Kontrol edilemedi'));
 }
@@ -860,6 +861,9 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
 
   if (cleanUser) {
     const check = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(cleanUser)}`, idToken);
+    if (check.status === 403) {
+      throw new Error(localizedText(lang, `Bu kullanıcı adı (@${cleanUser}) başka biri tarafından alınmış`, `Username @${cleanUser} is already taken`));
+    }
     if (check.ok) {
       const owner = fsStr(check.data?.fields, 'uid');
       if (owner !== uid) {

@@ -442,6 +442,7 @@ object SocialProfileService {
                 val (code, body) = execFs("GET", "$FS_BASE/usernames/${enc(norm)}", token, null)
                 when (code) {
                     404 -> true
+                    403 -> false
                     in 200..299 -> {
                         val docUid = fsString(JSONObject(body).optJSONObject("fields"), "uid")
                         docUid == myUid
@@ -488,6 +489,9 @@ object SocialProfileService {
         // Claim username document first if provided
         if (cleanUser.isNotEmpty()) {
             val (getCode, getBody) = execFs("GET", "$FS_BASE/usernames/${enc(cleanUser)}", token, null)
+            if (getCode == 403) {
+                return@withContext Result.failure(IllegalStateException("Bu kullanıcı adı (@$cleanUser) başka biri tarafından alınmış"))
+            }
             val existingOwnedDoc = getCode in 200..299
             if (existingOwnedDoc) {
                 val owner = runCatching { fsString(JSONObject(getBody).optJSONObject("fields"), "uid") }.getOrDefault("")

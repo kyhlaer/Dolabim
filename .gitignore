@@ -18,16 +18,28 @@ Thumbs.db
 *.keystore
 app/dolabim-keystore.jks
 *.p12
+*.pfx
+*.jceks
+*.bks
 *.pem
 *.key
 *.secret
 .env
 .env.*
+.env.local
 google-services.json
+key.properties
+**/key.properties
 keystore.properties
 *service-account*.json
+*serviceAccount*.json
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
 *.credentials.json
 service-account*.json
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
 
 # Kotlin / Gradle caches & artifacts
 .kotlin/

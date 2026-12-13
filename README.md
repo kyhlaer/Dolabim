@@ -43,6 +43,9 @@ Gardırobunu dijitalleştir, hava durumuna ve moduna göre kombinler oluştur, 3
 - 🌐 **Web / PWA (Kurulumsuz):** [kyhlaer.github.io/Dolabim](https://kyhlaer.github.io/Dolabim/) adresini telefon veya bilgisayar tarayıcında aç. Mobilde **"Ana Ekrana Ekle"** seçeneğiyle tam ekran uygulama gibi kullanabilirsin.
 - 📱 **Android APK:** [GitHub Releases](https://github.com/kyhlaer/Dolabim/releases) sayfasından en güncel `Dolabim-v*.apk` dosyasını indirip kur. Sonraki sürümler uygulama içinden otomatik güncellenir.
 
+> [!NOTE]
+> **Android Kurulum & Google Play Protect Bilgilendirmesi:** Dolabım şu an Google Play Store dışında, doğrudan resmi GitHub Releases sayfası üzerinden ücretsiz olarak dağıtılmaktadır. Bu nedenle kurulum sırasında Android'in **"Google Play Protect — Tara ve yükle"** uyarısını görmeniz tamamen standart bir güvenlik adımıdır. **"Uygulamayı tara"** seçeneğine dokunarak taramanın ardından güvenle kurulumu tamamlayabilirsiniz. Tüm sürümler açık kaynak kodludur ve uygulama içi güncellemeler SHA-256 doğrulamasından geçer.
+
 ---
 
 ## 🔒 Güvenlik & Gizlilik
