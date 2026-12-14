@@ -36,6 +36,7 @@ const APP_SHELL_URLS = [
   './js/app.js',
   './icons/icon-192.png?v=4',
   './icons/icon-512.png?v=4',
+  './icons/splash-logo-thin.png?v=1',
   './icons/icon-maskable-192.png?v=4',
   './icons/icon-maskable-512.png?v=4',
   './icons/apple-touch-icon.png?v=4'
