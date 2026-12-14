@@ -47,6 +47,7 @@ import {
   fetchReactions,
   fetchUserPresence,
   filterActiveDmPins,
+  formatDmConversationPreview,
   getOrCreateConversation,
   isConversationMuted,
   DM_MAX_REQUEST_MESSAGES,
@@ -338,9 +339,7 @@ export function openDmInboxModal(ctx) {
                 const c = t.conversation;
                 const p = t.partner;
                 const name = p.displayName || (p.username ? `@${p.username}` : 'Kullanıcı');
-                const preview = c.lastMessageType === 'deleted'
-                  ? localizedText(lang, 'Bu mesaj silindi', 'This message was deleted')
-                  : (c.lastMessageText || (c.status === 'request' ? localizedText(lang, 'Mesaj isteği', 'Message request') : localizedText(lang, 'Sohbeti aç', 'Open chat')));
+                const preview = formatDmConversationPreview(c, myUid, lang);
                 return `
                   <div class="card dm-thread-row" data-dm-start="${escHtml(p.uid)}" style="${t.isUnread ? 'border-color:var(--accent); background:var(--secondary);' : ''}">
                     <div class="dm-avatar-wrap">

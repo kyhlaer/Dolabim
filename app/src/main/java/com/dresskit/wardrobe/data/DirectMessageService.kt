@@ -1552,6 +1552,72 @@ object DirectMessageService {
             )
         }
 
+    private val PARTNER_EMOJI_REACTION_PREVIEW_REGEX = Regex("^Mesajına (.+) emojisini bıraktı$")
+    private val OWN_EMOJI_REACTION_PREVIEW_REGEX = Regex("^Bir mesaja (.+) emojisini bıraktı$")
+
+    fun isHeartReactionEmoji(emoji: String): Boolean {
+        val clean = emoji.trim().replace("\uFE0F", "")
+        return clean == "❤"
+    }
+
+    fun buildReactionConversationPreview(emoji: String, reactedToOwnMessage: Boolean = false): String {
+        val cleanEmoji = emoji.trim()
+        return if (isHeartReactionEmoji(cleanEmoji)) {
+            if (reactedToOwnMessage) "❤️ Bir mesajı beğendi" else "❤️ Mesajını beğendi"
+        } else {
+            if (reactedToOwnMessage) "Bir mesaja $cleanEmoji emojisini bıraktı"
+            else "Mesajına $cleanEmoji emojisini bıraktı"
+        }
+    }
+
+    fun formatConversationPreview(
+        conv: DmConversation?,
+        myUid: String = "",
+        isEnglish: Boolean = false
+    ): String {
+        if (conv == null) return if (isEnglish) "Open chat" else "Sohbeti aç"
+        if (conv.lastMessageType == "deleted") {
+            return if (isEnglish) "This message was deleted" else "Bu mesaj silindi"
+        }
+        val raw = conv.lastMessageText.trim()
+        if (raw.isNotEmpty()) {
+            val isMine = myUid.isNotBlank() && conv.lastMessageSenderUid.isNotBlank() && conv.lastMessageSenderUid == myUid
+            if (raw == "❤️ Mesajını beğendi" || raw == "❤ Mesajını beğendi") {
+                return if (isMine) {
+                    if (isEnglish) "❤️ You liked a message" else "❤️ Bir mesajı beğendin"
+                } else {
+                    if (isEnglish) "❤️ Liked your message" else "❤️ Mesajını beğendi"
+                }
+            }
+            if (raw == "❤️ Bir mesajı beğendi" || raw == "❤ Bir mesajı beğendi") {
+                return if (isMine) {
+                    if (isEnglish) "❤️ You liked a message" else "❤️ Bir mesajı beğendin"
+                } else {
+                    if (isEnglish) "❤️ Liked a message" else "❤️ Bir mesajı beğendi"
+                }
+            }
+            PARTNER_EMOJI_REACTION_PREVIEW_REGEX.matchEntire(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { em ->
+                return if (isMine) {
+                    if (isEnglish) "You reacted $em to a message" else "Bir mesaja $em emojisini bıraktın"
+                } else {
+                    if (isEnglish) "Reacted $em to your message" else "Mesajına $em emojisini bıraktı"
+                }
+            }
+            OWN_EMOJI_REACTION_PREVIEW_REGEX.matchEntire(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { em ->
+                return if (isMine) {
+                    if (isEnglish) "You reacted $em to a message" else "Bir mesaja $em emojisini bıraktın"
+                } else {
+                    if (isEnglish) "Reacted $em to a message" else "Bir mesaja $em emojisini bıraktı"
+                }
+            }
+            return raw
+        }
+        if (conv.status == "request") {
+            return if (isEnglish) "Message request" else "Mesaj isteği"
+        }
+        return if (isEnglish) "Open chat" else "Sohbeti aç"
+    }
+
     suspend fun upsertReaction(
         context: Context,
         conv: DmConversation,
@@ -1589,6 +1655,43 @@ object DirectMessageService {
                         429 -> "Çok fazla istek, lütfen biraz bekle (429)"
                         else -> "Tepki kaydedilemedi ($code): ${text.take(100)}"
                     }
+                )
+            }
+            // Bump conversation to top of inbox with Instagram-style reaction preview (best-effort)
+            runCatching {
+                val (cCode, cBody) = execFs(
+                    "GET",
+                    "$FS_BASE/${encPath("dm_conversations/${conv.convId}")}",
+                    token
+                )
+                val latestConv = if (cCode in 200..299 && cBody.isNotBlank()) {
+                    parseConvDoc(JSONObject(cBody)).takeIf { it.convId.isNotBlank() } ?: conv
+                } else {
+                    conv
+                }
+                val bumpNow = maxOf(
+                    reaction.updatedAtMs,
+                    latestConv.updatedAtMs + 1L,
+                    latestConv.lastMessageAtMs + 1L
+                )
+                val preview = buildReactionConversationPreview(
+                    emoji = reaction.emoji,
+                    reactedToOwnMessage = msg.senderUid == myUid
+                )
+                val updatedConv = latestConv.copy(
+                    lastMessageText = preview.take(200),
+                    lastMessageType = "text",
+                    lastMessageSenderUid = myUid,
+                    lastMessageAtMs = bumpNow,
+                    uid1LastReadAtMs = if (latestConv.uid1 == myUid) maxOf(latestConv.uid1LastReadAtMs, bumpNow) else latestConv.uid1LastReadAtMs,
+                    uid2LastReadAtMs = if (latestConv.uid2 == myUid) maxOf(latestConv.uid2LastReadAtMs, bumpNow) else latestConv.uid2LastReadAtMs,
+                    updatedAtMs = maxOf(bumpNow, latestConv.createdAtMs)
+                )
+                execFs(
+                    "PATCH",
+                    "$FS_BASE/${encPath("dm_conversations/${latestConv.convId}")}",
+                    token,
+                    JSONObject().put("fields", convToFields(updatedConv))
                 )
             }
             reaction

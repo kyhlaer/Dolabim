@@ -1121,6 +1121,58 @@ export async function fetchReactions(convId) {
   return docs.map((d) => parseReactionDoc(d, convId)).filter(Boolean);
 }
 
+export function isHeartReactionEmoji(emoji) {
+  const clean = String(emoji || '').trim().replace(/\uFE0F/g, '');
+  return clean === '❤';
+}
+
+export function buildReactionConversationPreview(emoji, reactedToOwnMessage = false) {
+  const cleanEmoji = String(emoji || '').trim();
+  if (isHeartReactionEmoji(cleanEmoji)) {
+    return reactedToOwnMessage ? '❤️ Bir mesajı beğendi' : '❤️ Mesajını beğendi';
+  }
+  return reactedToOwnMessage
+    ? `Bir mesaja ${cleanEmoji} emojisini bıraktı`
+    : `Mesajına ${cleanEmoji} emojisini bıraktı`;
+}
+
+export function formatDmConversationPreview(conv, myUid = '', lang = 'TR') {
+  const isTr = lang !== 'EN';
+  if (!conv) return isTr ? 'Sohbeti aç' : 'Open chat';
+  if (conv.lastMessageType === 'deleted') {
+    return isTr ? 'Bu mesaj silindi' : 'This message was deleted';
+  }
+  const raw = String(conv.lastMessageText || '').trim();
+  if (raw) {
+    const isMine = Boolean(myUid && conv.lastMessageSenderUid && conv.lastMessageSenderUid === myUid);
+    if (raw === '❤️ Mesajını beğendi' || raw === '❤ Mesajını beğendi') {
+      if (isMine) return isTr ? '❤️ Bir mesajı beğendin' : '❤️ You liked a message';
+      return isTr ? '❤️ Mesajını beğendi' : '❤️ Liked your message';
+    }
+    if (raw === '❤️ Bir mesajı beğendi' || raw === '❤ Bir mesajı beğendi') {
+      if (isMine) return isTr ? '❤️ Bir mesajı beğendin' : '❤️ You liked a message';
+      return isTr ? '❤️ Bir mesajı beğendi' : '❤️ Liked a message';
+    }
+    const partnerEmojiMatch = raw.match(/^Mesajına (.+) emojisini bıraktı$/);
+    if (partnerEmojiMatch && partnerEmojiMatch[1]) {
+      const em = partnerEmojiMatch[1].trim();
+      if (isMine) return isTr ? `Bir mesaja ${em} emojisini bıraktın` : `You reacted ${em} to a message`;
+      return isTr ? `Mesajına ${em} emojisini bıraktı` : `Reacted ${em} to your message`;
+    }
+    const ownEmojiMatch = raw.match(/^Bir mesaja (.+) emojisini bıraktı$/);
+    if (ownEmojiMatch && ownEmojiMatch[1]) {
+      const em = ownEmojiMatch[1].trim();
+      if (isMine) return isTr ? `Bir mesaja ${em} emojisini bıraktın` : `You reacted ${em} to a message`;
+      return isTr ? `Bir mesaja ${em} emojisini bıraktı` : `Reacted ${em} to a message`;
+    }
+    return raw;
+  }
+  if (conv.status === 'request') {
+    return isTr ? 'Mesaj isteği' : 'Message request';
+  }
+  return isTr ? 'Sohbeti aç' : 'Open chat';
+}
+
 export async function upsertReaction(conv, msg, emoji, { isBlockedByMe = false, hasBlockedMe = false, nowMs = Date.now() } = {}) {
   if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
     throw new Error('Bu mesaja tepki eklenemez');
@@ -1151,6 +1203,37 @@ export async function upsertReaction(conv, msg, emoji, { isBlockedByMe = false, 
     const err = new Error(msgErr);
     err.status = res.status;
     throw err;
+  }
+  // Bump conversation to top of inbox with Instagram-style reaction preview (best-effort)
+  try {
+    const latest = (await refreshConversation(conv.convId)) || conv;
+    const bumpNow = Math.max(
+      reaction.updatedAtMs || Date.now(),
+      (Number(latest.updatedAtMs) || 0) + 1,
+      (Number(latest.lastMessageAtMs) || 0) + 1
+    );
+    const preview = buildReactionConversationPreview(cleanEmoji, msg.senderUid === auth.uid);
+    const updatedConv = {
+      ...latest,
+      lastMessageText: preview.slice(0, 200),
+      lastMessageType: 'text',
+      lastMessageSenderUid: auth.uid,
+      lastMessageAtMs: bumpNow,
+      uid1LastReadAtMs: latest.uid1 === auth.uid ? Math.max(Number(latest.uid1LastReadAtMs) || 0, bumpNow) : latest.uid1LastReadAtMs,
+      uid2LastReadAtMs: latest.uid2 === auth.uid ? Math.max(Number(latest.uid2LastReadAtMs) || 0, bumpNow) : latest.uid2LastReadAtMs,
+      updatedAtMs: Math.max(bumpNow, Number(latest.createdAtMs) || 0)
+    };
+    const bumpRes = await fsReq(
+      'PATCH',
+      `${FS_BASE}/${encPath(`dm_conversations/${latest.convId}`)}`,
+      auth.idToken,
+      { fields: convToFields(updatedConv) }
+    );
+    if (bumpRes.ok) {
+      window.dispatchEvent(new Event('inbox-session-changed'));
+    }
+  } catch {
+    // Reaction already succeeded; do not roll back if conversation bump fails transiently
   }
   return reaction;
 }

@@ -1100,10 +1100,42 @@ function installTabSwipeGestures() {
     const targetEl = e.target instanceof Element ? e.target : null;
     if (modalOpen) {
       activeModalBody = targetEl ? targetEl.closest('.modal-body') : null;
-      if (!activeModalBody || !targetEl || targetEl.closest('.swipe-stage, .canvas-stage, input, textarea, select')) {
+      if (
+        !activeModalBody
+        || !targetEl
+        || targetEl.closest('.comments-split-modal, .dm-thread-shell, .dm-inbox-shell, .swipe-stage, .canvas-stage, input, textarea, select')
+      ) {
+        activeModalBody = null;
         tracking = false;
         lock = 'none';
         return;
+      }
+      const modalBodyOverflowY = window.getComputedStyle(activeModalBody).overflowY;
+      const modalBodyScrollable = (
+        modalBodyOverflowY === 'auto'
+        || modalBodyOverflowY === 'scroll'
+        || modalBodyOverflowY === 'overlay'
+      ) && activeModalBody.scrollHeight > activeModalBody.clientHeight + 2;
+      if (!modalBodyScrollable) {
+        activeModalBody = null;
+        tracking = false;
+        lock = 'none';
+        return;
+      }
+      // Do not hijack touch scrolling when the gesture starts inside a nested vertical scroller
+      let nested = targetEl;
+      while (nested && nested !== activeModalBody) {
+        const nestedOy = window.getComputedStyle(nested).overflowY;
+        if (
+          (nestedOy === 'auto' || nestedOy === 'scroll' || nestedOy === 'overlay')
+          && nested.scrollHeight > nested.clientHeight + 2
+        ) {
+          activeModalBody = null;
+          tracking = false;
+          lock = 'none';
+          return;
+        }
+        nested = nested.parentElement;
       }
       rowScrollInfo = inspectHorizontalTarget(targetEl, activeModalBody);
     } else {

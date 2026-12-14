@@ -427,4 +427,40 @@ class DmReactionsUnitTest {
             assertTrue("socialQueryRows($errCode, strict=true) must fail closed", queryThrew)
         }
     }
+
+    @Test
+    fun reactionConversationPreview_formatsInstagramStyleInTrAndEn() {
+        assertTrue(DirectMessageService.isHeartReactionEmoji("❤️"))
+        assertTrue(DirectMessageService.isHeartReactionEmoji("❤"))
+        assertFalse(DirectMessageService.isHeartReactionEmoji("😂"))
+
+        val partnerLikeText = DirectMessageService.buildReactionConversationPreview("❤️", reactedToOwnMessage = false)
+        assertEquals("❤️ Mesajını beğendi", partnerLikeText)
+
+        val partnerEmojiText = DirectMessageService.buildReactionConversationPreview("😂", reactedToOwnMessage = false)
+        assertEquals("Mesajına 😂 emojisini bıraktı", partnerEmojiText)
+
+        val convPartnerLiked = DmConversation(
+            convId = "uidA_uidB",
+            uid1 = "uidA",
+            uid2 = "uidB",
+            lastMessageText = partnerLikeText,
+            lastMessageType = "text",
+            lastMessageSenderUid = "uidB",
+            lastMessageAtMs = 5000L,
+            updatedAtMs = 5000L
+        )
+        assertEquals("❤️ Mesajını beğendi", DirectMessageService.formatConversationPreview(convPartnerLiked, "uidA", isEnglish = false))
+        assertEquals("❤️ Liked your message", DirectMessageService.formatConversationPreview(convPartnerLiked, "uidA", isEnglish = true))
+        assertEquals("❤️ Bir mesajı beğendin", DirectMessageService.formatConversationPreview(convPartnerLiked, "uidB", isEnglish = false))
+        assertEquals("❤️ You liked a message", DirectMessageService.formatConversationPreview(convPartnerLiked, "uidB", isEnglish = true))
+        assertTrue(convPartnerLiked.hasUnreadFromPartner("uidA"))
+        assertFalse(convPartnerLiked.copy(uid2LastReadAtMs = 5000L).hasUnreadFromPartner("uidB"))
+
+        val convPartnerEmoji = convPartnerLiked.copy(lastMessageText = partnerEmojiText)
+        assertEquals("Mesajına 😂 emojisini bıraktı", DirectMessageService.formatConversationPreview(convPartnerEmoji, "uidA", isEnglish = false))
+        assertEquals("Reacted 😂 to your message", DirectMessageService.formatConversationPreview(convPartnerEmoji, "uidA", isEnglish = true))
+        assertEquals("Bir mesaja 😂 emojisini bıraktın", DirectMessageService.formatConversationPreview(convPartnerEmoji, "uidB", isEnglish = false))
+        assertEquals("You reacted 😂 to a message", DirectMessageService.formatConversationPreview(convPartnerEmoji, "uidB", isEnglish = true))
+    }
 }

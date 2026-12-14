@@ -110,15 +110,19 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "İlham kataloğu 320 kombinlik canlı koleksiyonla güncellendi; tam boy kombin detay görünümü, dinamik sayaç ve karıştırma eklendi.",
-        "Sosyal akış yorumlarına En Yeni / Popüler sıralama ile süreli veya kalıcı yorum sabitleme eklendi.",
-        "Direkt mesajlara (DM) emoji tepkileri ve süreli/kalıcı mesaj sabitleme desteği eklendi."
+        "DM Tepki Önizlemesi & Sohbet Öne Çıkarma: Bir mesajın beğenildiğinde veya emoji bırakıldığında sohbet otomatik olarak en üste taşınır; önizlemede \"❤️ Mesajını beğendi\" veya \"Mesajına 😂 emojisini bıraktı\" şeklinde görünür.",
+        "DM Emoji Tepkileri & Mesaj Sabitleme: Direkt mesajlara çift dokunarak kalp bırakabilir, hızlı emoji tepkileri ekleyebilir ve önemli mesajları süreli ya da kalıcı olarak sabitleyebilirsin.",
+        "320 Kombinlik Canlı İlham Kataloğu: İlham sekmesi 320 kombinlik canlı koleksiyonla yenilendi; tam boy kombin detay görünümü, dinamik kombin sayacı ve karıştırma eklendi.",
+        "Yorum Sıralama, Sabitleme & Yanıt Beğenme: Gönderi yorumlarını En Yeni veya Popüler olarak sırala, öne çıkarmak istediğin yorumu sabitle, yorumlara ve yanıtlara beğeni bırak.",
+        "Akıcı Mobil Yorum Kaydırma: Web mobil sürümünde sosyal gönderi yorumlarını yukarı aşağı kaydırırken yaşanan takılma ve titreme sorunu giderildi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Updated Inspiration with a live 320-outfit catalog, full-length outfit detail view, dynamic counter, and shuffle.",
-        "Added Newest / Popular comment sorting and timed or permanent comment pinning in the social feed.",
-        "Added emoji reactions and timed or permanent message pinning to Direct Messages (DM)."
+        "DM Reaction Previews & Chat Bumping: When someone likes or reacts to your message, the chat automatically moves to the top with previews like \"❤️ Liked your message\" or \"Reacted 😂 to your message\".",
+        "DM Emoji Reactions & Pinning: Double-tap to like direct messages, add quick emoji reactions, and pin important messages temporarily or permanently.",
+        "Live 320-Outfit Inspiration Catalog: Refreshed Inspiration with a live 320-outfit catalog featuring full-length outfit detail view, a dynamic outfit counter, and shuffle.",
+        "Comment Sorting, Pinning & Reply Likes: Sort post comments by Newest or Popular, pin favorite comments, and like both comments and threaded replies.",
+        "Smooth Mobile Comment Scrolling: Fixed scroll stutter and jitter when scrolling through social post comments on mobile web."
     )
 
     /**

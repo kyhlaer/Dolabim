@@ -4325,6 +4325,8 @@ body.comments-scroll-lock {
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
   overscroll-behavior: contain;
+  will-change: scroll-position;
+  contain: layout style;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;

@@ -3643,11 +3643,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.299",
+        version = "v1.43.300",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.299",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "İlham kataloğu 320 kombinlik canlı koleksiyonla güncellendi; tam boy kombin detay görünümü, dinamik sayaç ve karıştırma eklendi.",
+            "Sosyal akış yorumlarına En Yeni / Popüler sıralama ile süreli veya kalıcı yorum sabitleme eklendi.",
+            "Direkt mesajlara (DM) emoji tepkileri ve süreli/kalıcı mesaj sabitleme desteği eklendi."
+        ),
+        bulletsEn = listOf(
+            "Updated Inspiration with a live 320-outfit catalog, full-length outfit detail view, dynamic counter, and shuffle.",
+            "Added Newest / Popular comment sorting and timed or permanent comment pinning in the social feed.",
+            "Added emoji reactions and timed or permanent message pinning to Direct Messages (DM)."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.298",

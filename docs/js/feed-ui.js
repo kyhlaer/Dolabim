@@ -1045,13 +1045,17 @@ export function openPostCommentsModal({
       };
       applyBackgroundScrollLock(window.innerWidth <= 768);
 
+      let wasKbOpen = false;
       const syncKeyboardAvoidance = () => {
         if (!modalEl.isConnected || !panelEl) return;
         const vw = window.innerWidth || document.documentElement.clientWidth || 0;
         const isMobile = vw <= 768;
         applyBackgroundScrollLock(isMobile);
         if (!isMobile) {
-          clearCommentsViewportStyles();
+          if (wasKbOpen || modalEl.classList.contains('is-kb-open')) {
+            clearCommentsViewportStyles();
+            wasKbOpen = false;
+          }
           return;
         }
         const vv = window.visualViewport;
@@ -1076,6 +1080,7 @@ export function openPostCommentsModal({
         const kbOpen = kbHeight > 80 || (isComposerFocused && vvH < Math.max(540, baselineViewportHeight - 100));
 
         if (kbOpen) {
+          wasKbOpen = true;
           modalEl.style.setProperty('--cm-vv-height', `${vvH}px`);
           modalEl.style.setProperty('--cm-vv-top', `${vvTop}px`);
           modalEl.style.setProperty('--cm-kb-height', `${kbHeight}px`);
@@ -1084,7 +1089,8 @@ export function openPostCommentsModal({
           if (isComposerFocused && typeof activeEl?.scrollIntoView === 'function') {
             activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }
-        } else {
+        } else if (wasKbOpen || modalEl.classList.contains('is-kb-open')) {
+          wasKbOpen = false;
           clearCommentsViewportStyles();
           if (sheetPane && !sheetPane.style.transition.includes('none')) {
             sheetPane.style.transform = '';
@@ -1249,9 +1255,17 @@ export function openPostCommentsModal({
         if (!modalEl.isConnected) return;
         const hadActive = Boolean(getActiveCommentPin());
         pinClockMs = Date.now();
-        const hasActive = Boolean(getActiveCommentPin());
-        if (hadActive !== hasActive || hasActive) {
+        const activeNow = getActiveCommentPin();
+        const hasActive = Boolean(activeNow);
+        if (hadActive !== hasActive) {
+          const prevScroll = listEl ? listEl.scrollTop : 0;
           renderComments();
+          if (listEl) listEl.scrollTop = prevScroll;
+        } else if (hasActive && activeNow.expiresAtMs > 0) {
+          const chip = listEl?.querySelector('.comment-pin-duration-chip');
+          if (chip) {
+            chip.textContent = formatPinRemainingLabel(activeNow.expiresAtMs, lang, pinClockMs, { compact: false });
+          }
         }
       }, 30000);
 

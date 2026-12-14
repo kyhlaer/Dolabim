@@ -677,12 +677,11 @@ fun DirectMessageInboxDialog(
                                                         )
                                                     }
                                                 }
-                                                val preview = when {
-                                                    c.lastMessageType == "deleted" -> localizedText(lang, "Bu mesaj silindi", "This message was deleted")
-                                                    c.lastMessageText.isNotBlank() -> c.lastMessageText
-                                                    c.status == "request" -> localizedText(lang, "Mesaj isteği", "Message request")
-                                                    else -> localizedText(lang, "Sohbeti aç", "Open chat")
-                                                }
+                                                val preview = DirectMessageService.formatConversationPreview(
+                                                    conv = c,
+                                                    myUid = myUid,
+                                                    isEnglish = lang == AppLanguage.EN
+                                                )
                                                 Text(
                                                     text = preview,
                                                     color = if (t.isUnread) primaryInk else secondaryInk,

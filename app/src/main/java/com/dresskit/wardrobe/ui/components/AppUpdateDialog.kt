@@ -26,13 +26,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FaceRetouchingNatural
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -662,37 +666,57 @@ fun WhatsNewDialog(
         if (isTr) {
             listOf(
                 WhatsNewFeatureCard(
+                    icon = Icons.Outlined.FavoriteBorder,
+                    title = "DM Tepki Önizlemesi & Sohbet Öne Çıkarma",
+                    description = "Bir mesajın beğenildiğinde veya emoji bırakıldığında sohbet otomatik olarak en üste taşınır; önizlemede \"❤️ Mesajını beğendi\" veya \"Mesajına 😂 emojisini bıraktı\" şeklinde görünür."
+                ),
+                WhatsNewFeatureCard(
                     icon = Icons.Outlined.AutoAwesome,
-                    title = "El ile Arka Plan Düzenleme Fırçası",
-                    description = "Arka planı kaldırdıktan sonra Arka Planı Düzenle tuşuyla fazlalıkları sil, yanlışlıkla silinen kısımları orijinal fotoğraftan geri getir ve ince kenarları yakınlaştırıp düzelt."
+                    title = "DM Emoji Tepkileri & Mesaj Sabitleme",
+                    description = "Direkt mesajlara çift dokunarak kalp bırakabilir, hızlı emoji tepkileri ekleyebilir ve önemli mesajları süreli ya da kalıcı olarak sabitleyebilirsin."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.NewReleases,
-                    title = "Kırpma Ekranı Alt Buton Düzeltmesi",
-                    description = "Ürün fotoğrafı kırparken alttaki Kırpmadan Kullan ve Kırp & Ekle butonları her telefon boyutunda kesilmeden eksiksiz görünür."
+                    icon = Icons.Outlined.CheckCircle,
+                    title = "320 Kombinlik Canlı İlham Kataloğu",
+                    description = "İlham sekmesi 320 kombinlik canlı koleksiyonla yenilendi; tam boy kombin detay görünümü, dinamik kombin sayacı ve karıştırma eklendi."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Explore,
-                    title = "Daha Sade Büyütme & Kış Işıkları Dengesi",
-                    description = "Fotoğraf büyütme ekranındaki alt zoom tuşları kaldırıldı (parmakla/çift dokunuşla zoom sürer); üst yılbaşı ışıkları ile Dolabım başlığı arasına nefes boşluğu eklendi."
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    title = "Yorum Sıralama, Sabitleme & Yanıt Beğenme",
+                    description = "Gönderi yorumlarını En Yeni veya Popüler olarak sırala, öne çıkarmak istediğin yorumu sabitle, yorumlara ve yanıtlara beğeni bırak."
+                ),
+                WhatsNewFeatureCard(
+                    icon = Icons.Outlined.Tune,
+                    title = "Akıcı Mobil Yorum Kaydırma",
+                    description = "Web mobil sürümünde sosyal gönderi yorumlarını yukarı aşağı kaydırırken yaşanan takılma ve titreme sorunu giderildi."
                 )
             )
         } else {
             listOf(
                 WhatsNewFeatureCard(
+                    icon = Icons.Outlined.FavoriteBorder,
+                    title = "DM Reaction Previews & Chat Bumping",
+                    description = "When someone likes or reacts to your message, the chat automatically moves to the top with previews like \"❤️ Liked your message\" or \"Reacted 😂 to your message\"."
+                ),
+                WhatsNewFeatureCard(
                     icon = Icons.Outlined.AutoAwesome,
-                    title = "Manual Background Brush Editor",
-                    description = "After removing background, use Edit Background to erase leftover spots, restore fabric from the original photo, zoom in, and undo/redo."
+                    title = "DM Emoji Reactions & Pinning",
+                    description = "Double-tap to like direct messages, add quick emoji reactions, and pin important messages temporarily or permanently."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.NewReleases,
-                    title = "Cropper Bottom Button Fix",
-                    description = "Use Full and Crop & Add buttons now stay completely visible with comfortable bottom spacing across all screen sizes."
+                    icon = Icons.Outlined.CheckCircle,
+                    title = "Live 320-Outfit Inspiration Catalog",
+                    description = "Refreshed Inspiration with a live 320-outfit catalog featuring full-length outfit detail view, a dynamic outfit counter, and shuffle."
                 ),
                 WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Explore,
-                    title = "Cleaner Photo Viewer & Winter Spacing",
-                    description = "Removed bottom zoom buttons while keeping pinch and double-tap zoom, and added subtle breathing room below top winter lights."
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    title = "Comment Sorting, Pinning & Reply Likes",
+                    description = "Sort post comments by Newest or Popular, pin favorite comments, and like both comments and threaded replies."
+                ),
+                WhatsNewFeatureCard(
+                    icon = Icons.Outlined.Tune,
+                    title = "Smooth Mobile Comment Scrolling",
+                    description = "Fixed scroll stutter and jitter when scrolling through social post comments on mobile web."
                 )
             )
         }
