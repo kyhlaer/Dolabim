@@ -128,7 +128,7 @@ export async function triggerInstallFlow({ getLang, openModal, showToast, onUpda
     title,
     bodyHtml: `
       <div style="display:flex; align-items:center; gap:12px;">
-        <img src="./icons/icon-192.png" alt="Dolabım" style="width:54px; height:54px; border-radius:14px; border:1px solid var(--border); background:#fff;" />
+        <img src="./icons/icon-192.png?v=3" alt="Dolabım" style="width:54px; height:54px; border-radius:14px; border:1px solid var(--border); background:#fff;" />
         <div>
           <strong style="font-size:15px;">Dolabım ${APP_VERSION}</strong>
           <div class="muted-note">${localizedText(lang, 'Ücretsiz · App Store ücreti olmadan tüm cihazlarda çalışır.', 'Works free across iPhone, Android & Desktop without App Store.')}</div>

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.300`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.301`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -34,11 +34,11 @@ const APP_SHELL_URLS = [
   './js/dm-service.js',
   './js/dm-ui.js',
   './js/app.js',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-192.png?v=2',
-  './icons/icon-maskable-512.png?v=2',
-  './icons/apple-touch-icon.png'
+  './icons/icon-192.png?v=3',
+  './icons/icon-512.png?v=3',
+  './icons/icon-maskable-192.png?v=3',
+  './icons/icon-maskable-512.png?v=3',
+  './icons/apple-touch-icon.png?v=3'
 ];
 
 const LAZY_DECODER_URLS = [

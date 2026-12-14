@@ -3643,11 +3643,24 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.300",
+        version = "v1.43.301",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.300",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "DM Tepki Önizlemesi & Sohbet Öne Çıkarma: Bir mesajın beğenildiğinde veya emoji bırakıldığında sohbet en üste taşınır ve Instagram tarzı önizleme gösterilir.",
+            "Akıcı Mobil Yorum Kaydırma: Web mobil sürümünde sosyal gönderi yorumlarını kaydırırken yaşanan takılma ve titreme giderildi."
+        ),
+        bulletsEn = listOf(
+            "DM Reaction Previews & Chat Bumping: Chats move to the top with Instagram-style previews when messages are liked or reacted to.",
+            "Smooth Mobile Comment Scrolling: Fixed scroll stutter and jitter in mobile web post comments."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.299",
