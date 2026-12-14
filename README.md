@@ -1,6 +1,6 @@
 # 🧥 Dolabım
 
-Gardırobunu dijitalleştir, hava durumuna ve moduna göre kombinler oluştur, 3D Sanal Kabin'de dene ve stilini toplulukla paylaş.
+Gardırobunu dijitalleştir, hava durumuna, renk uyumuna ve moduna göre kombinler oluştur, 3D Sanal Kabin'de dene ve stilini toplulukla paylaş!
 
 [![Web / PWA Hemen Dene](https://img.shields.io/badge/Web%20%2F%20PWA-Hemen%20Dene-111111?style=for-the-badge)](https://kyhlaer.github.io/Dolabim/)
 [![Android APK İndir](https://img.shields.io/badge/Android%20APK-Releases-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/kyhlaer/Dolabim/releases)
@@ -17,11 +17,11 @@ Gardırobunu dijitalleştir, hava durumuna ve moduna göre kombinler oluştur, 3
 - 🏷️ **İstek Listesi & Fiyat Takibi:** Ürün linkinden fiyatı otomatik çeker, indirim olduğunda bildirim verir ve satın aldığında tek dokunuşla dolabına taşır.
 
 ### 🌤️ Hava Durumu & Moduna Göre Akıllı Kombin
-- 🌦️ **Günlük & Saatlik Hava ve Renk Uyumlu Öneriler:** Konumuna göre 7 günlük ve 24 saatlik hava tahminiyle katmanlı kombinler önerir.
+- 🌦️ **Günlük & Saatlik Hava Uyumlu Öneriler:** Konumuna göre 7 günlük ve 24 saatlik hava tahminiyle katmanlı kombinler önerir.
 - 🎭 **Moduna Göre Kombin:** Günün moduna göre (Rahat, Şık, Ofis, Akşam vb.) anında kombin çıkarır ve her parçayı tek dokunuşla değiştirmene imkân tanır.
 
-### 💡 112+ Kombin İlhamı & Yüz / Ten Rengi Analizi
-- 🧭 **Kombin İlhamı & Stil Keşfi:** Erkek ve Kadın için 112+ hazır kombin, mevsim/tarz filtreleri, kaydırmalı Stil Keşfi ve mağaza arama kısayolları.
+### 💡 320+ Kombin İlhamı & Yüz / Ten Rengi Analizi
+- 🧭 **Kombin İlhamı & Stil Keşfi:** Erkek ve Kadın için 320+ hazır kombin, mevsim/tarz filtreleri, kaydırmalı Stil Keşfi ve mağaza arama kısayolları.
 - 🎨 **12 Sezon Ten Rengi Analizi:** Yüz fotoğrafından alt tonunu ve kontrastını analiz ederek sana en çok yakışan ve kaçınman gereken renk paletini çıkarır.
 
 ### 🪞 3D Sanal Kabin & Akıllı Bavul
