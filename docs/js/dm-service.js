@@ -1,7 +1,14 @@
 // Instagram-Style Direct Messaging Service over Firestore REST API (v1.43.275)
 
-import { ensureFirebaseAuth, getStoredUid } from './analytics.js';
+import { ensureFirebaseAuth, getStoredUid, trackFeature } from './analytics.js';
 import { isSafeExternalGifUrl, isSafeGifDataUrl } from './gif-library.js';
+import {
+  computePinExpiresAtMs,
+  getPinDurationOption,
+  isPinActive,
+  MAX_DM_ACTIVE_PINS,
+  VALID_DM_PIN_MSG_TYPES
+} from './pin-ui.js';
 import {
   isSafeId,
   isSafeImageDataUrl,
@@ -132,14 +139,20 @@ async function queryBySingleField(token, collectionId, fieldName, op, valueObj, 
   const error = Array.isArray(res.json) && res.json.find((row) => row.error)?.error;
   if (!res.ok || !Array.isArray(res.json) || error) {
     const code = error?.code || res.status;
-    throw new Error(code === 429 ? 'Okuma kotasına ulaşıldı (429). Daha sonra tekrar dene.' : `Sohbet bilgileri yüklenemedi (${code})`);
+    const err = new Error(code === 429 ? 'Okuma kotasına ulaşıldı (429). Daha sonra tekrar dene.' : `Sohbet bilgileri yüklenemedi (${code})`);
+    err.status = code;
+    throw err;
   }
   return res.json.map((r) => r.document).filter(Boolean);
 }
 
 async function listSubcollection(token, path, pageSize = 100) {
   const res = await fsReq('GET', `${FS_BASE}/${encPath(path)}?pageSize=${pageSize}`, token);
-  if (!res.ok || !res.json) throw new Error(`Sohbet verisi yüklenemedi (${res.status})`);
+  if (!res.ok || !res.json) {
+    const err = new Error(`Sohbet verisi yüklenemedi (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return Array.isArray(res.json.documents) ? res.json.documents : [];
 }
 
@@ -285,6 +298,32 @@ async function fetchBlockedSets(token, myUid) {
   };
 }
 
+function parseBlockDocGetResult(res) {
+  if (res.ok) return true;
+  if (res.status === 404) return false;
+  const err = new Error(res.status === 429 ? 'Okuma kotasına ulaşıldı (429). Daha sonra tekrar dene.' : `Engel durumu yüklenemedi (${res.status})`);
+  err.status = res.status;
+  throw err;
+}
+
+async function fetchPairBlockStatusRaw(token, myUid, partnerUid) {
+  const [byMeRes, againstMeRes] = await Promise.all([
+    fsReq('GET', `${FS_BASE}/${encPath(`blocks/${myUid}_${partnerUid}`)}`, token),
+    fsReq('GET', `${FS_BASE}/${encPath(`blocks/${partnerUid}_${myUid}`)}`, token)
+  ]);
+  return {
+    isBlockedByMe: parseBlockDocGetResult(byMeRes),
+    hasBlockedMe: parseBlockDocGetResult(againstMeRes)
+  };
+}
+
+export async function fetchPairBlockStatus(partnerUid) {
+  if (!isSafeId(partnerUid, 128)) throw new Error('Geçersiz kullanıcı');
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
+  return fetchPairBlockStatusRaw(auth.idToken, auth.uid, partnerUid);
+}
+
 async function checkFollowAcceptedEither(token, uidA, uidB) {
   for (const fid of [`${uidA}_${uidB}`, `${uidB}_${uidA}`]) {
     const res = await fsReq('GET', `${FS_BASE}/${encPath(`follows/${fid}`)}`, token);
@@ -406,15 +445,14 @@ export async function getOrCreateConversation(partnerUid) {
   const token = auth.idToken;
   if (!partnerUid || partnerUid === myUid) throw new Error('Geçersiz kullanıcı');
 
-  const [partner, blocked] = await Promise.all([
+  const [partner, pairBlocked] = await Promise.all([
     fetchProfileHeaderRaw(token, partnerUid),
-    fetchBlockedSets(token, myUid)
+    fetchPairBlockStatusRaw(token, myUid, partnerUid)
   ]);
   if (!isValidUsername(partner.username)) {
     throw new Error('Bu kullanıcının henüz kullanıcı adı yok.');
   }
-  const isBlockedByMe = blocked.byMe.has(partnerUid);
-  const hasBlockedMe = blocked.againstMe.has(partnerUid);
+  const { isBlockedByMe, hasBlockedMe } = pairBlocked;
   const convId = pairConvId(myUid, partnerUid);
 
   const getRes = await fsReq('GET', `${FS_BASE}/${encPath(`dm_conversations/${convId}`)}`, token);
@@ -646,8 +684,8 @@ export async function sendMessage({
     throw new Error(`Karşı taraf isteğini kabul edene kadar en fazla ${DM_MAX_REQUEST_MESSAGES} mesaj gönderebilirsin.`);
   }
   const partnerUid = convPartnerUid(latest, myUid);
-  const blocked = await fetchBlockedSets(token, myUid);
-  if (blocked.byMe.has(partnerUid) || blocked.againstMe.has(partnerUid)) {
+  const pairBlocked = await fetchPairBlockStatusRaw(token, myUid, partnerUid);
+  if (pairBlocked.isBlockedByMe || pairBlocked.hasBlockedMe) {
     throw new Error('Engellenmiş kullanıcıya mesaj gönderilemez.');
   }
 
@@ -812,5 +850,576 @@ export async function softDeleteDmMessage(conv, msg) {
       fields: convToFields({ ...conv, lastMessageType: 'deleted', lastMessageText: 'Bu mesaj silindi', updatedAtMs: Math.max(Date.now(), conv.createdAtMs) })
     }).catch(() => {});
   }
+  if (isSafeId(conv.convId, 260) && isSafeId(msg.msgId, 128)) {
+    await fsReq('DELETE', `${FS_BASE}/${encPath(`dm_conversations/${conv.convId}/pins/${msg.msgId}`)}`, auth.idToken).catch(() => {});
+  }
   return tombstone;
+}
+
+export const DM_DOUBLE_TAP_EMOJI = '❤️';
+export const DM_QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '🔥', '👍'];
+export const DM_EXTENDED_REACTIONS = ['😍', '👏', '🙏', '💯', '✨', '🫶', '😎', '🤯', '🥳', '👀'];
+const DM_REACTIONS_PAGE_SIZE = 300;
+const DM_REACTION_MAX_EMOJI_LEN = 16;
+
+export function reactionDocId(msgId, uid) {
+  return `${String(msgId || '').trim()}_${String(uid || '').trim()}`;
+}
+
+export function isValidReactionEmoji(raw) {
+  if (typeof raw !== 'string') return false;
+  if (/[\x00-\x1F\x7F<>]/.test(raw)) return false;
+  const trimmed = raw.trim();
+  return trimmed.length >= 1 && trimmed.length <= DM_REACTION_MAX_EMOJI_LEN;
+}
+
+export function canReactToMessage(conv, msg, isBlockedByMe = false, hasBlockedMe = false) {
+  if (!conv || !msg) return false;
+  if (msg.isDeleted) return false;
+  if (conv.status === 'declined') return false;
+  if (isBlockedByMe || hasBlockedMe) return false;
+  if (!isSafeId(conv.convId, 260) || !isSafeId(msg.msgId, 128)) return false;
+  return true;
+}
+
+export function parseReactionDoc(doc, fallbackConvId = '') {
+  const f = doc?.fields;
+  if (!f) return null;
+  const idFromPath = String(doc?.name || '').split('/').pop() || '';
+  const msgId = sVal(f, 'msgId').trim();
+  const uid = sVal(f, 'uid').trim();
+  const convId = (sVal(f, 'convId') || fallbackConvId || '').trim();
+  const emoji = sVal(f, 'emoji').trim();
+  const expectedId = reactionDocId(msgId, uid);
+  const reactionId = (sVal(f, 'reactionId') || idFromPath || expectedId).trim();
+  if (!isSafeId(convId, 260) || !isSafeId(msgId, 128) || !isSafeId(uid, 128)) return null;
+  if (reactionId !== expectedId || !isSafeId(reactionId, 260)) return null;
+  if (!isValidReactionEmoji(emoji)) return null;
+  return {
+    reactionId,
+    convId,
+    msgId,
+    uid,
+    emoji,
+    updatedAtMs: Math.max(0, nVal(f, 'updatedAtMs'))
+  };
+}
+
+function reactionToFields(r) {
+  return {
+    reactionId: fsStr(r.reactionId),
+    convId: fsStr(r.convId),
+    msgId: fsStr(r.msgId),
+    uid: fsStr(r.uid),
+    emoji: fsStr(r.emoji),
+    updatedAtMs: fsInt(r.updatedAtMs)
+  };
+}
+
+export function groupReactionsByMsgId(list) {
+  const map = new Map();
+  if (!Array.isArray(list) || !list.length) return map;
+  const dedup = new Map();
+  for (const r of list) {
+    if (!r || !r.msgId || !r.uid || !isValidReactionEmoji(r.emoji)) continue;
+    const key = reactionDocId(r.msgId, r.uid);
+    const prev = dedup.get(key);
+    if (!prev || Number(r.updatedAtMs || 0) >= Number(prev.updatedAtMs || 0)) {
+      dedup.set(key, r);
+    }
+  }
+  for (const r of dedup.values()) {
+    const arr = map.get(r.msgId) || [];
+    arr.push(r);
+    map.set(r.msgId, arr);
+  }
+  for (const [k, arr] of map.entries()) {
+    arr.sort((a, b) => Number(a.updatedAtMs || 0) - Number(b.updatedAtMs || 0));
+    map.set(k, arr);
+  }
+  return map;
+}
+
+export function summarizeMessageReactions(reactions, myUid) {
+  if (!Array.isArray(reactions) || !reactions.length) return null;
+  const dedup = new Map();
+  for (const r of reactions) {
+    if (!r || !r.uid || !isValidReactionEmoji(r.emoji)) continue;
+    const prev = dedup.get(r.uid);
+    if (!prev || Number(r.updatedAtMs || 0) >= Number(prev.updatedAtMs || 0)) {
+      dedup.set(r.uid, r);
+    }
+  }
+  const list = [...dedup.values()];
+  if (!list.length) return null;
+
+  const grouped = new Map();
+  for (const r of list) {
+    const cur = grouped.get(r.emoji) || { emoji: r.emoji, count: 0, includesMe: false, earliest: Number.MAX_SAFE_INTEGER };
+    cur.count += 1;
+    if (r.uid === myUid) cur.includesMe = true;
+    cur.earliest = Math.min(cur.earliest, Number(r.updatedAtMs || 0));
+    grouped.set(r.emoji, cur);
+  }
+  const groups = [...grouped.values()].sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (a.earliest !== b.earliest) return a.earliest - b.earliest;
+    return a.emoji.localeCompare(b.emoji);
+  });
+
+  const totalCount = list.length;
+  const myReaction = list.find((r) => r.uid === myUid) || null;
+  let displayText = '';
+  if (groups.length === 1 && totalCount === 1) {
+    displayText = groups[0].emoji;
+  } else if (groups.length === 1) {
+    displayText = `${groups[0].emoji} ${totalCount}`;
+  } else if (totalCount === groups.length && groups.length <= 3) {
+    displayText = groups.map((g) => g.emoji).join(' ');
+  } else {
+    displayText = `${groups.slice(0, 3).map((g) => g.emoji).join(' ')} ${totalCount}`;
+  }
+  return {
+    groups,
+    totalCount,
+    hasMine: Boolean(myReaction),
+    myEmoji: myReaction?.emoji || null,
+    displayText
+  };
+}
+
+export function applyOptimisticReaction(currentMap, {
+  conv,
+  msg,
+  myUid,
+  emoji,
+  isBlockedByMe = false,
+  hasBlockedMe = false,
+  nowMs = Date.now()
+}) {
+  if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) return null;
+  const cleanUid = String(myUid || '').trim();
+  const cleanEmoji = String(emoji || '').trim();
+  if (!isSafeId(cleanUid, 128) || !isValidReactionEmoji(cleanEmoji)) return null;
+
+  const nextMap = new Map(currentMap);
+  const currentList = [...(currentMap.get(msg.msgId) || [])];
+  const existing = currentList.find((r) => r.uid === cleanUid) || null;
+  const others = currentList.filter((r) => r.uid !== cleanUid);
+
+  if (existing && existing.emoji === cleanEmoji) {
+    if (others.length) nextMap.set(msg.msgId, others);
+    else nextMap.delete(msg.msgId);
+    return {
+      nextMap,
+      previousReaction: existing,
+      targetReaction: null,
+      operation: 'delete'
+    };
+  }
+  const nextReaction = {
+    reactionId: reactionDocId(msg.msgId, cleanUid),
+    convId: conv.convId,
+    msgId: msg.msgId,
+    uid: cleanUid,
+    emoji: cleanEmoji,
+    updatedAtMs: Math.max(0, Math.round(Number(nowMs) || Date.now()))
+  };
+  const nextList = [...others, nextReaction].sort((a, b) => Number(a.updatedAtMs || 0) - Number(b.updatedAtMs || 0));
+  nextMap.set(msg.msgId, nextList);
+  return {
+    nextMap,
+    previousReaction: existing,
+    targetReaction: nextReaction,
+    operation: 'upsert'
+  };
+}
+
+export function createReactionMutationTracker() {
+  const pendingCounts = new Map();
+  const latestSeqByMsg = new Map();
+  const confirmedSeqByMsg = new Map();
+  const confirmedByMsg = new Map();
+
+  return {
+    begin(msgId, currentList, myUid) {
+      const prevPending = pendingCounts.get(msgId) || 0;
+      if (prevPending === 0) {
+        const currentMine = (currentList || []).find((r) => r.uid === myUid) || null;
+        confirmedByMsg.set(msgId, currentMine);
+        confirmedSeqByMsg.set(msgId, 0);
+      }
+      pendingCounts.set(msgId, prevPending + 1);
+      const nextSeq = (latestSeqByMsg.get(msgId) || 0) + 1;
+      latestSeqByMsg.set(msgId, nextSeq);
+      return nextSeq;
+    },
+    markSuccess(msgId, seq, confirmedReaction) {
+      const prevConfirmedSeq = confirmedSeqByMsg.get(msgId) || 0;
+      if (seq > prevConfirmedSeq) {
+        confirmedSeqByMsg.set(msgId, seq);
+        confirmedByMsg.set(msgId, confirmedReaction || null);
+      }
+    },
+    shouldRollbackOnFailure(msgId, seq) {
+      return latestSeqByMsg.get(msgId) === seq;
+    },
+    confirmedReactionFor(msgId) {
+      return confirmedByMsg.get(msgId) || null;
+    },
+    finish(msgId) {
+      const rem = (pendingCounts.get(msgId) || 1) - 1;
+      if (rem <= 0) {
+        pendingCounts.delete(msgId);
+        confirmedByMsg.delete(msgId);
+        confirmedSeqByMsg.delete(msgId);
+      } else {
+        pendingCounts.set(msgId, rem);
+      }
+    },
+    pendingMsgIds() {
+      return new Set(pendingCounts.keys());
+    }
+  };
+}
+
+export function rollbackOptimisticReaction(currentMap, msgId, uid, previousReaction) {
+  const nextMap = new Map(currentMap);
+  const others = (currentMap.get(msgId) || []).filter((r) => r.uid !== uid);
+  if (!previousReaction) {
+    if (others.length) nextMap.set(msgId, others);
+    else nextMap.delete(msgId);
+  } else {
+    const restored = [...others, previousReaction].sort((a, b) => Number(a.updatedAtMs || 0) - Number(b.updatedAtMs || 0));
+    nextMap.set(msgId, restored);
+  }
+  return nextMap;
+}
+
+export function mergeServerReactions(serverList, currentMap, pendingMsgIds, myUid) {
+  const merged = groupReactionsByMsgId(serverList);
+  if (!pendingMsgIds || !pendingMsgIds.size || !myUid) return merged;
+  for (const msgId of pendingMsgIds) {
+    const localMine = (currentMap.get(msgId) || []).find((r) => r.uid === myUid) || null;
+    const serverOthers = (merged.get(msgId) || []).filter((r) => r.uid !== myUid);
+    if (localMine) {
+      merged.set(msgId, [...serverOthers, localMine].sort((a, b) => Number(a.updatedAtMs || 0) - Number(b.updatedAtMs || 0)));
+    } else if (serverOthers.length) {
+      merged.set(msgId, serverOthers);
+    } else {
+      merged.delete(msgId);
+    }
+  }
+  return merged;
+}
+
+export async function fetchReactions(convId) {
+  if (!isSafeId(convId, 260)) throw new Error('Geçersiz sohbet');
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.idToken) throw new Error('Bağlantı yok');
+  const docs = await listSubcollection(auth.idToken, `dm_conversations/${convId}/reactions`, DM_REACTIONS_PAGE_SIZE);
+  return docs.map((d) => parseReactionDoc(d, convId)).filter(Boolean);
+}
+
+export async function upsertReaction(conv, msg, emoji, { isBlockedByMe = false, hasBlockedMe = false, nowMs = Date.now() } = {}) {
+  if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
+    throw new Error('Bu mesaja tepki eklenemez');
+  }
+  const cleanEmoji = String(emoji || '').trim();
+  if (!isValidReactionEmoji(cleanEmoji)) throw new Error('Geçersiz tepki');
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
+  const reaction = {
+    reactionId: reactionDocId(msg.msgId, auth.uid),
+    convId: conv.convId,
+    msgId: msg.msgId,
+    uid: auth.uid,
+    emoji: cleanEmoji,
+    updatedAtMs: Math.max(0, Math.round(Number(nowMs) || Date.now()))
+  };
+  if (!isSafeId(reaction.reactionId, 260)) throw new Error('Geçersiz tepki kimliği');
+  const res = await fsReq(
+    'PATCH',
+    `${FS_BASE}/${encPath(`dm_conversations/${conv.convId}/reactions/${reaction.reactionId}`)}`,
+    auth.idToken,
+    { fields: reactionToFields(reaction) }
+  );
+  if (!res.ok) {
+    const msgErr = res.status === 429
+      ? 'Çok fazla istek (429). Biraz sonra tekrar dene.'
+      : (res.status === 403 ? 'Bu mesaja tepki izni yok (403)' : `Tepki kaydedilemedi (${res.status})`);
+    const err = new Error(msgErr);
+    err.status = res.status;
+    throw err;
+  }
+  return reaction;
+}
+
+export async function deleteReaction(conv, msg, { isBlockedByMe = false, hasBlockedMe = false } = {}) {
+  if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
+    throw new Error('Bu mesajın tepkisi değiştirilemez');
+  }
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
+  const reactionId = reactionDocId(msg.msgId, auth.uid);
+  if (!isSafeId(reactionId, 260)) throw new Error('Geçersiz tepki kimliği');
+  const res = await fsReq(
+    'DELETE',
+    `${FS_BASE}/${encPath(`dm_conversations/${conv.convId}/reactions/${reactionId}`)}`,
+    auth.idToken
+  );
+  if (!res.ok && res.status !== 404) {
+    const msgErr = res.status === 429
+      ? 'Çok fazla istek (429). Biraz sonra tekrar dene.'
+      : (res.status === 403 ? 'Tepki kaldırma izni yok (403)' : `Tepki kaldırılamadı (${res.status})`);
+    const err = new Error(msgErr);
+    err.status = res.status;
+    throw err;
+  }
+}
+
+const DM_PINS_PAGE_SIZE = 30;
+
+export function canPinDmMessage(conv, msg, isBlockedByMe = false, hasBlockedMe = false) {
+  if (!conv || !msg) return false;
+  if (msg.isDeleted) return false;
+  if (conv.status === 'declined') return false;
+  if (isBlockedByMe || hasBlockedMe) return false;
+  if (!isSafeId(conv.convId, 260) || !isSafeId(msg.msgId, 128)) return false;
+  if (!VALID_DM_PIN_MSG_TYPES.has(String(msg.msgType || ''))) return false;
+  return true;
+}
+
+export function buildDmPinPreviewText(msg, lang = 'TR') {
+  const isTr = lang === 'TR';
+  const clean = String(msg?.text || '').replace(/\s+/g, ' ').trim();
+  if (clean) return clean.slice(0, 160);
+  switch (msg?.msgType) {
+    case 'photo': return isTr ? 'Fotoğraf' : 'Photo';
+    case 'video': return 'Video';
+    case 'audio': return isTr ? 'Sesli Mesaj' : 'Voice Message';
+    case 'gif': return 'GIF';
+    case 'shared_post': return isTr ? 'Paylaşılan Gönderi' : 'Shared Post';
+    case 'post_reply': return isTr ? 'Gönderi Yanıtı' : 'Post Reply';
+    default: return isTr ? 'Mesaj' : 'Message';
+  }
+}
+
+export function buildDmPinActorName(profile, fallbackUid = '') {
+  const display = String(profile?.displayName || '').replace(/\s+/g, ' ').trim();
+  const user = normalizeUsername(profile?.username || '');
+  const raw = display || (user ? `@${user}` : (fallbackUid || 'Kullanıcı'));
+  return raw.slice(0, 50);
+}
+
+export function buildValidatedDmPin({
+  pinId = '',
+  convId,
+  msgId,
+  pinnedByUid,
+  pinnedByName,
+  previewText,
+  msgType,
+  durationKey,
+  pinnedAtMs,
+  expiresAtMs
+}) {
+  const cleanConvId = String(convId || '').trim();
+  const cleanMsgId = String(msgId || '').trim();
+  const cleanPinId = String(pinId || cleanMsgId).trim() || cleanMsgId;
+  const cleanUid = String(pinnedByUid || '').trim();
+  const cleanName = String(pinnedByName || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+  const cleanPreview = String(previewText || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const cleanMsgType = String(msgType || '').trim();
+  const opt = getPinDurationOption(durationKey);
+  const pMs = Math.trunc(Number(pinnedAtMs) || 0);
+  const hasExp = expiresAtMs !== null && expiresAtMs !== undefined && expiresAtMs !== '';
+  const eMs = hasExp ? Math.trunc(Number(expiresAtMs)) : -1;
+  if (!isSafeId(cleanConvId, 260) || !isSafeId(cleanMsgId, 128) || !isSafeId(cleanUid, 128)) return null;
+  if (cleanPinId !== cleanMsgId || !isSafeId(cleanPinId, 128)) return null;
+  if (!VALID_DM_PIN_MSG_TYPES.has(cleanMsgType) || !opt) return null;
+  if (!cleanName || !cleanPreview) return null;
+  if (!Number.isFinite(pMs) || pMs <= 0) return null;
+  if (opt.key === 'permanent') {
+    if (eMs !== 0) return null;
+  } else {
+    if (!Number.isFinite(eMs) || eMs <= pMs) return null;
+  }
+  return {
+    pinId: cleanPinId,
+    convId: cleanConvId,
+    msgId: cleanMsgId,
+    pinnedByUid: cleanUid,
+    pinnedByName: cleanName,
+    previewText: cleanPreview,
+    msgType: cleanMsgType,
+    durationKey: opt.key,
+    pinnedAtMs: pMs,
+    expiresAtMs: eMs
+  };
+}
+
+export function parseDmPinDoc(doc, fallbackConvId = '') {
+  const f = doc?.fields;
+  if (!f) return null;
+  const idFromPath = String(doc?.name || '').split('/').pop() || '';
+  const expField = f.expiresAtMs;
+  const expiresAtMs = expField && 'integerValue' in expField ? Number(expField.integerValue) : -1;
+  return buildValidatedDmPin({
+    pinId: sVal(f, 'pinId') || idFromPath,
+    convId: sVal(f, 'convId') || fallbackConvId,
+    msgId: sVal(f, 'msgId') || idFromPath,
+    pinnedByUid: sVal(f, 'pinnedByUid'),
+    pinnedByName: sVal(f, 'pinnedByName') || 'Kullanıcı',
+    previewText: sVal(f, 'previewText'),
+    msgType: sVal(f, 'msgType'),
+    durationKey: sVal(f, 'durationKey'),
+    pinnedAtMs: nVal(f, 'pinnedAtMs'),
+    expiresAtMs
+  });
+}
+
+function dmPinToFields(pin) {
+  return {
+    pinId: fsStr(pin.pinId),
+    convId: fsStr(pin.convId),
+    msgId: fsStr(pin.msgId),
+    pinnedByUid: fsStr(pin.pinnedByUid),
+    pinnedByName: fsStr(pin.pinnedByName),
+    previewText: fsStr(pin.previewText),
+    msgType: fsStr(pin.msgType),
+    durationKey: fsStr(pin.durationKey),
+    pinnedAtMs: fsInt(pin.pinnedAtMs),
+    expiresAtMs: fsInt(pin.expiresAtMs)
+  };
+}
+
+export function filterActiveDmPins(pins = [], deletedMsgIds = new Set(), nowMs = Date.now()) {
+  if (!Array.isArray(pins) || !pins.length) return [];
+  const delSet = deletedMsgIds instanceof Set ? deletedMsgIds : new Set(deletedMsgIds || []);
+  const dedup = new Map();
+  for (const pin of pins) {
+    if (!pin || !pin.msgId || delSet.has(pin.msgId)) continue;
+    if (!isPinActive(pin, nowMs)) continue;
+    const prev = dedup.get(pin.msgId);
+    if (!prev || Number(pin.pinnedAtMs || 0) >= Number(prev.pinnedAtMs || 0)) {
+      dedup.set(pin.msgId, pin);
+    }
+  }
+  return [...dedup.values()].sort((a, b) => {
+    const diff = Number(b.pinnedAtMs || 0) - Number(a.pinnedAtMs || 0);
+    if (diff !== 0) return diff;
+    return String(b.pinId || '').localeCompare(String(a.pinId || ''));
+  });
+}
+
+export function resolveDmPinEvictions(activePins = [], targetMsgId, nowMs = Date.now()) {
+  const cleanTarget = String(targetMsgId || '').trim();
+  const active = filterActiveDmPins(activePins, new Set(), nowMs);
+  if (active.some((p) => p.msgId === cleanTarget)) return [];
+  if (active.length < MAX_DM_ACTIVE_PINS) return [];
+  const evictCount = active.length - (MAX_DM_ACTIVE_PINS - 1);
+  return [...active]
+    .sort((a, b) => {
+      const diff = Number(a.pinnedAtMs || 0) - Number(b.pinnedAtMs || 0);
+      if (diff !== 0) return diff;
+      return String(a.pinId || '').localeCompare(String(b.pinId || ''));
+    })
+    .slice(0, evictCount);
+}
+
+export async function fetchDmPins(convId) {
+  if (!isSafeId(convId, 260)) throw new Error('Geçersiz sohbet');
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.idToken) throw new Error('Bağlantı yok');
+  const docs = await listSubcollection(auth.idToken, `dm_conversations/${convId}/pins`, DM_PINS_PAGE_SIZE);
+  return docs.map((d) => parseDmPinDoc(d, convId)).filter(Boolean);
+}
+
+export async function pinDmMessage(conv, msg, {
+  myProfile = null,
+  durationKey = 'permanent',
+  existingActivePins = [],
+  isBlockedByMe = false,
+  hasBlockedMe = false,
+  lang = 'TR',
+  nowMs = Date.now()
+} = {}) {
+  if (!canPinDmMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
+    throw new Error('Bu mesaj sabitlenemez');
+  }
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
+  const prof = myProfile || loadLocalProfile();
+  const cleanNow = Math.max(1700000000001, Math.trunc(Number(nowMs) || Date.now()));
+  const expiresAtMs = computePinExpiresAtMs(durationKey, cleanNow);
+  const pin = buildValidatedDmPin({
+    pinId: msg.msgId,
+    convId: conv.convId,
+    msgId: msg.msgId,
+    pinnedByUid: auth.uid,
+    pinnedByName: buildDmPinActorName(prof, auth.uid),
+    previewText: buildDmPinPreviewText(msg, lang),
+    msgType: msg.msgType,
+    durationKey,
+    pinnedAtMs: cleanNow,
+    expiresAtMs
+  });
+  if (!pin) throw new Error('Geçersiz sabitleme bilgisi');
+
+  const evictions = resolveDmPinEvictions(existingActivePins, msg.msgId, cleanNow);
+  for (const oldPin of evictions) {
+    const dRes = await fsReq(
+      'DELETE',
+      `${FS_BASE}/${encPath(`dm_conversations/${conv.convId}/pins/${oldPin.pinId}`)}`,
+      auth.idToken
+    );
+    if (!dRes.ok && dRes.status !== 404) {
+      const err = new Error(
+        dRes.status === 429
+          ? 'Çok fazla istek (429). Biraz sonra tekrar dene.'
+          : (dRes.status === 403 ? 'Eski sabitleme kaldırılamadı (403)' : `Eski sabitleme kaldırılamadı (${dRes.status})`)
+      );
+      err.status = dRes.status;
+      throw err;
+    }
+  }
+
+  const res = await fsReq(
+    'PATCH',
+    `${FS_BASE}/${encPath(`dm_conversations/${conv.convId}/pins/${pin.pinId}`)}`,
+    auth.idToken,
+    { fields: dmPinToFields(pin) }
+  );
+  if (!res.ok) {
+    const err = new Error(
+      res.status === 429
+        ? 'Çok fazla istek (429). Biraz sonra tekrar dene.'
+        : (res.status === 403 ? 'Bu mesajı sabitleme izni yok (403)' : `Mesaj sabitlenemedi (${res.status})`)
+    );
+    err.status = res.status;
+    throw err;
+  }
+  trackFeature('dm_pin', pin.durationKey);
+  return { pin, evictedPinIds: evictions.map((p) => p.pinId) };
+}
+
+export async function unpinDmMessage(convId, msgId) {
+  if (!isSafeId(convId, 260) || !isSafeId(msgId, 128)) throw new Error('Geçersiz sabitleme kimliği');
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.idToken) throw new Error('Bağlantı yok');
+  const res = await fsReq(
+    'DELETE',
+    `${FS_BASE}/${encPath(`dm_conversations/${convId}/pins/${msgId}`)}`,
+    auth.idToken
+  );
+  if (!res.ok && res.status !== 404) {
+    const err = new Error(
+      res.status === 429
+        ? 'Çok fazla istek (429). Biraz sonra tekrar dene.'
+        : (res.status === 403 ? 'Sabitleme kaldırma izni yok (403)' : `Sabitleme kaldırılamadı (${res.status})`)
+    );
+    err.status = res.status;
+    throw err;
+  }
 }

@@ -1,9 +1,10 @@
 // Social Feed, Chunked Videos, 15-Min Caption Editing, Rich Comments (+GIFs), and Notifications (Web/PWA)
-// Matches DolabimAdmin/firestore.rules and Android SocialFeedService.kt 1:1.
+// Matches Firestore security rules and Android SocialFeedService.kt 1:1.
 
 import { localizedText } from './constants.js';
 import { ensureFirebaseAuth, getStoredUid, trackFeature } from './analytics.js';
 import { isSafeGifDataUrl, isSafeExternalGifUrl } from './gif-library.js';
+import { computePinExpiresAtMs, getPinDurationOption } from './pin-ui.js';
 import { cleanGarmentTitleForName } from './recommendation-engine.js';
 import {
   isSafeId,
@@ -935,6 +936,93 @@ export function buildCommentThreads(comments = []) {
   }));
 }
 
+export function buildSortedCommentThreads(
+  comments = [],
+  {
+    sortMode = 'newest',
+    likeCountsByCommentId = new Map(),
+    activePinnedCommentId = null,
+    freshTopCommentIds = []
+  } = {}
+) {
+  const baseThreads = buildCommentThreads(comments);
+  if (!baseThreads.length) return [];
+
+  const getLikes = (cid) => {
+    if (likeCountsByCommentId instanceof Map) {
+      return Number(likeCountsByCommentId.get(cid) || 0);
+    }
+    if (likeCountsByCommentId && typeof likeCountsByCommentId === 'object') {
+      return Number(likeCountsByCommentId[cid] || 0);
+    }
+    return 0;
+  };
+
+  const cleanPinnedId = String(activePinnedCommentId || '').trim();
+  let pinnedThread = null;
+  const remaining = [];
+
+  if (cleanPinnedId) {
+    for (const thread of baseThreads) {
+      if (thread.parent.commentId === cleanPinnedId) {
+        pinnedThread = thread;
+      } else {
+        const pinnedReply = thread.replies.find((r) => r.commentId === cleanPinnedId);
+        if (pinnedReply) {
+          pinnedThread = { parent: pinnedReply, replies: [] };
+          remaining.push({
+            parent: thread.parent,
+            replies: thread.replies.filter((r) => r.commentId !== cleanPinnedId)
+          });
+        } else {
+          remaining.push(thread);
+        }
+      }
+    }
+  } else {
+    remaining.push(...baseThreads);
+  }
+
+  const freshOrder = new Map();
+  if (sortMode === 'popular' && Array.isArray(freshTopCommentIds)) {
+    freshTopCommentIds.forEach((cid, idx) => {
+      const clean = String(cid || '').trim();
+      if (clean && clean !== cleanPinnedId && !freshOrder.has(clean)) {
+        freshOrder.set(clean, idx);
+      }
+    });
+  }
+
+  const freshThreads = [];
+  const sortableThreads = [];
+  for (const thread of remaining) {
+    if (freshOrder.has(thread.parent.commentId)) {
+      freshThreads.push(thread);
+    } else {
+      sortableThreads.push(thread);
+    }
+  }
+  freshThreads.sort((a, b) => (freshOrder.get(b.parent.commentId) ?? -1) - (freshOrder.get(a.parent.commentId) ?? -1));
+
+  const descId = (a, b) => String(b.parent.commentId || '').localeCompare(String(a.parent.commentId || ''));
+  const sortedRemaining = [...sortableThreads].sort((a, b) => {
+    if (sortMode === 'popular') {
+      const likeDiff = getLikes(b.parent.commentId) - getLikes(a.parent.commentId);
+      if (likeDiff !== 0) return likeDiff;
+      const replyDiff = (b.replies?.length || 0) - (a.replies?.length || 0);
+      if (replyDiff !== 0) return replyDiff;
+    }
+    const tsDiff = (Number(b.parent.createdAtMs) || 0) - (Number(a.parent.createdAtMs) || 0);
+    if (tsDiff !== 0) return tsDiff;
+    return descId(a, b);
+  });
+
+  const out = [];
+  if (pinnedThread) out.push(pinnedThread);
+  out.push(...freshThreads, ...sortedRemaining);
+  return out;
+}
+
 export function isCommentThreadExpanded(rootCommentId, replyCount, overrides) {
   if (!replyCount || replyCount <= 0) return false;
   if (overrides instanceof Map && overrides.has(rootCommentId)) {
@@ -1305,6 +1393,137 @@ export async function deletePostComment(post, commentId) {
   const res = await execFs('DELETE', `${FS_BASE}/${colPath}/${encodeURIComponent(post.postId)}/comments/${encodeURIComponent(commentId)}`, auth.idToken);
   if (!res.ok && res.status !== 404) throw new Error(`Yorum silinemedi (${res.status})`);
   removeCachedCommentLike(post.postId, commentId);
+}
+
+export function buildValidatedCommentPin({
+  pinId = 'current',
+  postId,
+  commentId,
+  pinnedByUid,
+  durationKey,
+  pinnedAtMs,
+  expiresAtMs
+}) {
+  const cleanPinId = String(pinId || 'current').trim() || 'current';
+  const cleanPostId = String(postId || '').trim();
+  const cleanCommentId = String(commentId || '').trim();
+  const cleanUid = String(pinnedByUid || '').trim();
+  const opt = getPinDurationOption(durationKey);
+  const pMs = Math.trunc(Number(pinnedAtMs) || 0);
+  const hasExp = expiresAtMs !== null && expiresAtMs !== undefined && expiresAtMs !== '';
+  const eMs = hasExp ? Math.trunc(Number(expiresAtMs)) : -1;
+  if (cleanPinId !== 'current' || !opt) return null;
+  if (!POST_ID_REGEX.test(cleanPostId) || !COMMENT_ID_REGEX.test(cleanCommentId) || !UID_REGEX.test(cleanUid)) {
+    return null;
+  }
+  if (!Number.isFinite(pMs) || pMs <= 0) return null;
+  if (opt.key === 'permanent') {
+    if (eMs !== 0) return null;
+  } else {
+    if (!Number.isFinite(eMs) || eMs <= pMs) return null;
+  }
+  return {
+    pinId: 'current',
+    postId: cleanPostId,
+    commentId: cleanCommentId,
+    pinnedByUid: cleanUid,
+    durationKey: opt.key,
+    pinnedAtMs: pMs,
+    expiresAtMs: eMs
+  };
+}
+
+export function parseCommentPinDoc(doc, fallbackPostId = '') {
+  const f = doc?.fields;
+  if (!f) return null;
+  const idFromPath = String(doc?.name || '').split('/').pop() || '';
+  const expField = f.expiresAtMs;
+  const expiresAtMs = expField && 'integerValue' in expField ? Number(expField.integerValue) : -1;
+  return buildValidatedCommentPin({
+    pinId: fsStr(f, 'pinId') || idFromPath,
+    postId: fsStr(f, 'postId') || fallbackPostId,
+    commentId: fsStr(f, 'commentId'),
+    pinnedByUid: fsStr(f, 'pinnedByUid'),
+    durationKey: fsStr(f, 'durationKey'),
+    pinnedAtMs: fsInt(f, 'pinnedAtMs'),
+    expiresAtMs
+  });
+}
+
+function commentPinToFields(pin) {
+  return {
+    pinId: strVal(pin.pinId),
+    postId: strVal(pin.postId),
+    commentId: strVal(pin.commentId),
+    pinnedByUid: strVal(pin.pinnedByUid),
+    durationKey: strVal(pin.durationKey),
+    pinnedAtMs: intVal(pin.pinnedAtMs),
+    expiresAtMs: intVal(pin.expiresAtMs)
+  };
+}
+
+export async function fetchCommentPin(post) {
+  if (!POST_ID_REGEX.test(post?.postId || '')) return null;
+  const auth = await ensureFirebaseAuth();
+  if (!auth) throw new Error('Bağlantı kurulamadı');
+  const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);
+  const res = await execFs('GET', `${FS_BASE}/${colPath}/${encodeURIComponent(post.postId)}/pins/current`, auth.idToken);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(formatFeedFsError(res.status, res.data, 'Sabitlenmiş yorum okunamadı'));
+  return parseCommentPinDoc(res.data, post.postId);
+}
+
+export async function pinPostComment(post, commentId, durationKey, nowMs = safeNowMs()) {
+  if (!POST_ID_REGEX.test(post?.postId || '') || !COMMENT_ID_REGEX.test(commentId || '')) {
+    throw new Error('Geçersiz yorum kimliği');
+  }
+  const auth = await ensureFirebaseAuth();
+  if (!auth) throw new Error('Bağlantı kurulamadı');
+  if (post.ownerUid !== auth.uid) {
+    throw new Error('Yalnızca gönderi sahibi yorum sabitleyebilir');
+  }
+  const cleanNow = Math.max(MIN_VALID_EPOCH_MS, Math.trunc(Number(nowMs) || safeNowMs()));
+  const expiresAtMs = computePinExpiresAtMs(durationKey, cleanNow);
+  const pin = buildValidatedCommentPin({
+    pinId: 'current',
+    postId: post.postId,
+    commentId,
+    pinnedByUid: auth.uid,
+    durationKey,
+    pinnedAtMs: cleanNow,
+    expiresAtMs
+  });
+  if (!pin) throw new Error('Geçersiz sabitleme süresi');
+  const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);
+  const res = await execFs(
+    'PATCH',
+    `${FS_BASE}/${colPath}/${encodeURIComponent(post.postId)}/pins/current`,
+    auth.idToken,
+    { fields: commentPinToFields(pin) }
+  );
+  if (!res.ok) throw new Error(formatFeedFsError(res.status, res.data, 'Yorum sabitlenemedi'));
+  trackFeature('comment_pin', pin.durationKey);
+  return pin;
+}
+
+export async function unpinPostComment(post) {
+  if (!POST_ID_REGEX.test(post?.postId || '')) {
+    throw new Error('Geçersiz gönderi kimliği');
+  }
+  const auth = await ensureFirebaseAuth();
+  if (!auth) throw new Error('Bağlantı kurulamadı');
+  if (post.ownerUid !== auth.uid) {
+    throw new Error('Yalnızca gönderi sahibi sabitlemeyi kaldırabilir');
+  }
+  const colPath = postCollectionPath(post.ownerUid, post.isPrivatePost);
+  const res = await execFs(
+    'DELETE',
+    `${FS_BASE}/${colPath}/${encodeURIComponent(post.postId)}/pins/current`,
+    auth.idToken
+  );
+  if (!res.ok && res.status !== 404) {
+    throw new Error(formatFeedFsError(res.status, res.data, 'Sabitleme kaldırılamadı'));
+  }
 }
 
 export async function sendNotificationBestEffort({

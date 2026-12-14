@@ -126,3 +126,53 @@ fun pairConvId(uidA: String, uidB: String): String {
     val b = uidB.trim()
     return if (a <= b) "${a}_${b}" else "${b}_${a}"
 }
+
+data class DmMessageReaction(
+    val reactionId: String = "",
+    val convId: String = "",
+    val msgId: String = "",
+    val uid: String = "",
+    val emoji: String = "",
+    val updatedAtMs: Long = 0L
+) {
+    companion object {
+        const val MAX_EMOJI_LENGTH = 16
+        const val DEFAULT_DOUBLE_TAP_EMOJI = "❤️"
+        val QUICK_EMOJIS = listOf("❤️", "😂", "😮", "😢", "🔥", "👍")
+        val EXTENDED_EMOJIS = listOf("😍", "👏", "🙏", "💯", "✨", "🫶", "😎", "🤯", "🥳", "👀")
+
+        fun docId(msgId: String, uid: String): String = "${msgId.trim()}_${uid.trim()}"
+
+        fun isValidEmoji(raw: String): Boolean {
+            if (raw.any { ch -> ch.code < 0x20 || ch.code == 0x7F || ch == '<' || ch == '>' }) return false
+            val trimmed = raw.trim()
+            return trimmed.isNotEmpty() && trimmed.length <= MAX_EMOJI_LENGTH
+        }
+    }
+}
+
+enum class DmReactionOperation {
+    UPSERT,
+    DELETE
+}
+
+data class DmReactionEmojiGroup(
+    val emoji: String,
+    val count: Int,
+    val includesMe: Boolean
+)
+
+data class DmMessageReactionSummary(
+    val groups: List<DmReactionEmojiGroup>,
+    val totalCount: Int,
+    val hasMine: Boolean,
+    val myEmoji: String?,
+    val displayText: String
+)
+
+data class DmOptimisticReactionTransition(
+    val nextMap: Map<String, List<DmMessageReaction>>,
+    val previousReaction: DmMessageReaction?,
+    val targetReaction: DmMessageReaction?,
+    val operation: DmReactionOperation
+)

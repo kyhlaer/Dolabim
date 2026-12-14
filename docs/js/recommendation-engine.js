@@ -760,6 +760,520 @@ function weatherScore(item, weatherId) {
   return score;
 }
 
+export const OUTFIT_VETO_REASONS = {
+  FORMALITY_CLASH: 'FORMALITY_CLASH',
+  WEATHER_MISMATCH: 'WEATHER_MISMATCH',
+  SEASON_CLASH: 'SEASON_CLASH',
+  CATEGORY_CONFLICT: 'CATEGORY_CONFLICT',
+  UNLAYERED_OPEN_LAYER: 'UNLAYERED_OPEN_LAYER',
+  INCOMPLETE_OUTFIT: 'INCOMPLETE_OUTFIT',
+  COLOR_CHAOS: 'COLOR_CHAOS',
+  PATTERN_CLASH: 'PATTERN_CLASH'
+};
+
+export const OUTFIT_STYLE_TEMPLATES = {
+  MINIMAL_CLEAN: { id: 'MINIMAL_CLEAN', tr: 'Minimal & Temiz', en: 'Minimal & Clean', de: 'Minimal & Clean', fr: 'Minimaliste', es: 'Minimalista', zh: '极简干净' },
+  LAYERED: { id: 'LAYERED', tr: 'Katmanlı Stil', en: 'Layered Look', de: 'Layering-Look', fr: 'Superposé', es: 'En Capas', zh: '层次叠穿' },
+  SMART_CASUAL: { id: 'SMART_CASUAL', tr: 'Smart Casual', en: 'Smart Casual', de: 'Smart Casual', fr: 'Chic Décontracté', es: 'Smart Casual', zh: '轻熟商务' },
+  STREETWEAR: { id: 'STREETWEAR', tr: 'Streetwear / Rahat', en: 'Streetwear / Relaxed', de: 'Streetwear', fr: 'Streetwear', es: 'Streetwear', zh: '街头休闲' },
+  EVENING_CHIC: { id: 'EVENING_CHIC', tr: 'Akşam / Şık', en: 'Evening & Chic', de: 'Abend & Chic', fr: 'Soirée & Chic', es: 'Noche & Chic', zh: '晚间精致' },
+  MONOCHROME: { id: 'MONOCHROME', tr: 'Monokrom / Ton Sür Ton', en: 'Monochrome / Tone-on-Tone', de: 'Monochrom', fr: 'Monochrome', es: 'Monocromático', zh: '同色系穿搭' },
+  EARTH_TONES: { id: 'EARTH_TONES', tr: 'Toprak Tonları', en: 'Earth Tones', de: 'Erdtöne', fr: 'Tons Terre', es: 'Tonos Tierra', zh: '大地色系' },
+  WEATHER_SPECIAL: { id: 'WEATHER_SPECIAL', tr: 'Hava Durumuna Özel', en: 'Weather-Tailored', de: 'Wetter-Spezial', fr: 'Spécial Météo', es: 'Especial Clima', zh: '天气专属' }
+};
+
+function styleTemplateLabel(templateId, lang = 'TR') {
+  const t = OUTFIT_STYLE_TEMPLATES[templateId] || OUTFIT_STYLE_TEMPLATES.MINIMAL_CLEAN;
+  return localizedText(lang, t.tr, t.en, t.de, t.fr, t.es, t.zh);
+}
+
+const SAFE_NEUTRAL_GROUND_COLORS = new Set([
+  'BLACK', 'WHITE', 'ECRU', 'CHAMPAGNE', 'LIGHT_GRAY', 'GRAY', 'CHARCOAL',
+  'BEIGE', 'STONE', 'SAND', 'NAVY', 'BROWN', 'CHOCOLATE', 'DENIM', 'CAMEL'
+]);
+
+const EARTH_TONE_COLORS = new Set([
+  'BEIGE', 'STONE', 'SAND', 'CAMEL', 'BROWN', 'CHOCOLATE',
+  'OLIVE', 'SAGE', 'FOREST', 'TERRACOTTA', 'RUST', 'ECRU', 'OCHRE'
+]);
+
+const PATTERN_KEYWORD_RE = /\b(?:desenli|cicekli|ekose|kareli|cizgili|leopar|zebra|kamuflaj|camo|puantiyeli|grafik|baskili|logolu|batik|tie[- ]dye|paisley|sal desen|plaid|striped|floral|printed|graphic|checkered|polka|animal print|houndstooth|kazayagi|argyle|jacquard|jakarli)\b/;
+const ATHLETIC_BOTTOM_RE = /\b(?:esofman|jogger|tayt|legging|tracksuit|sweatpants|pijama)\b/;
+const SPORT_SHORTS_RE = /\b(?:spor|esofman|jogger|basket|kosu|gym|fitness|training|athletic|sweat|deniz|mayo)\b/;
+const CLASSIC_SHIRT_RE = /\b(?:klasik|takim|smoking|oxford|poplin|resmi|ofis|formal|dress shirt)\b/;
+const FORMAL_JACKET_RE = /\b(?:klasik ceket|takim ceket|blazer|smoking)\b/;
+const TAILORED_TROUSER_RE = /\b(?:kumas|klasik|takim|pilili|pileli|ofis|formal|tailored|dress pants|trouser)\b/;
+const RUNNING_SHOE_RE = /\b(?:kosu|running|spor ayakkab|trainer|trail|basket|krampon|hali saha|gym|athletic)\b/;
+const SPORT_TOP_RE = /\b(?:esofman ust|kapusonlu spor|forma|jersey|gym|training)\b/;
+const WINTER_HEAVY_RE = /\b(?:kaban|sisme mont|sisme|puffer|kislik|kar botu|kurklu|pelus|polar|yun kazak|kalin kazak)\b/;
+const SUMMER_LIGHT_RE = /\b(?:sandalet|parmak arasi|terlik|askili|straplez|kolsuz|yazlik|keten sort|mayo)\b/;
+const JUMPSUIT_RE = /\b(?:tulum|jumpsuit|romper)\b/;
+
+function foldedItemText(item) {
+  return `${item?.name || ''} ${item?.notes || ''}`
+    .replace(/[ıİI]/g, 'i')
+    .replace(/[şŞ]/g, 's')
+    .replace(/[öÖ]/g, 'o')
+    .replace(/[üÜ]/g, 'u')
+    .replace(/[çÇ]/g, 'c')
+    .replace(/[ğĞ]/g, 'g')
+    .replace(/\u0307/g, '')
+    .toLowerCase();
+}
+
+export function isSafeNeutralGround(colorId) {
+  return SAFE_NEUTRAL_GROUND_COLORS.has(colorId);
+}
+
+export function isPatternedItem(item) {
+  return PATTERN_KEYWORD_RE.test(foldedItemText(item));
+}
+
+function isAthleticBottom(item) {
+  const sub = item.subCategory;
+  if (sub === 'SWEATPANTS' || sub === 'TRACKSUIT') return true;
+  const txt = foldedItemText(item);
+  if (sub === 'SHORTS' && (item.styleTag === 'SPORT' || SPORT_SHORTS_RE.test(txt))) return true;
+  return item.category === 'BOTTOM' && ATHLETIC_BOTTOM_RE.test(txt);
+}
+
+function isFormalUpperOrShoe(item) {
+  const sub = item.subCategory;
+  if (['BLAZER', 'SUIT_SET', 'LOAFER', 'HEELS'].includes(sub)) return true;
+  const txt = foldedItemText(item);
+  if (sub === 'SHIRT' && (item.styleTag === 'FORMAL' || item.styleTag === 'SMART' || CLASSIC_SHIRT_RE.test(txt))) return true;
+  if (item.category === 'OUTERWEAR' && (item.styleTag === 'FORMAL' || FORMAL_JACKET_RE.test(txt))) return true;
+  return false;
+}
+
+function isTailoredTrouserOrSuit(item) {
+  const sub = item.subCategory;
+  if (sub === 'SUIT_SET') return true;
+  const txt = foldedItemText(item);
+  if (sub === 'PANTS' && (item.styleTag === 'FORMAL' || TAILORED_TROUSER_RE.test(txt))) return true;
+  if (sub === 'CHINO' && (item.styleTag === 'FORMAL' || TAILORED_TROUSER_RE.test(txt))) return true;
+  return false;
+}
+
+function isRunningOrSlipperShoe(item) {
+  if (item.subCategory === 'SLIPPER') return true;
+  if (item.subCategory === 'SNEAKER') {
+    if (item.styleTag === 'SPORT') return true;
+    return RUNNING_SHOE_RE.test(foldedItemText(item));
+  }
+  return false;
+}
+
+function isSportHoodieOrTrackTop(item) {
+  const sub = item.subCategory;
+  if (sub === 'TRACKSUIT' || sub === 'HOODIE') return true;
+  const txt = foldedItemText(item);
+  if (sub === 'SWEATSHIRT' && (item.styleTag === 'SPORT' || SPORT_TOP_RE.test(txt))) return true;
+  return item.category === 'TOP' && SPORT_TOP_RE.test(txt);
+}
+
+function isInnerBaseTop(item) {
+  return item.category === 'TOP' && item.subCategory !== 'CARDIGAN';
+}
+
+function isValidTopLayerPair(inner, over) {
+  if (!inner || !over || inner.id === over.id) return false;
+  if (inner.category !== 'TOP' || over.category !== 'TOP') return false;
+  if (inner.subCategory === over.subCategory) return false;
+  if (['TSHIRT', 'TANK', 'POLO', 'CROP_TOP'].includes(inner.subCategory) && ['CARDIGAN', 'SHIRT'].includes(over.subCategory)) {
+    return true;
+  }
+  if (inner.subCategory === 'SHIRT' && ['CARDIGAN', 'SWEATER'].includes(over.subCategory)) {
+    return true;
+  }
+  return false;
+}
+
+function isWinterOnlyItem(item) {
+  const seasons = Array.isArray(item.seasons) ? item.seasons : [];
+  if (seasons.length > 0 && seasons.every((s) => s === 'WINTER')) return true;
+  const sub = item.subCategory;
+  if (sub === 'COAT' || sub === 'SCARF') return true;
+  if (sub === 'BOOT' && !seasons.includes('SUMMER')) return true;
+  const txt = foldedItemText(item);
+  if (sub === 'SWEATER' && WINTER_HEAVY_RE.test(txt)) return true;
+  return WINTER_HEAVY_RE.test(txt);
+}
+
+function isSummerOnlyItem(item) {
+  const seasons = Array.isArray(item.seasons) ? item.seasons : [];
+  if (seasons.length > 0 && seasons.every((s) => s === 'SUMMER')) return true;
+  if (['SHORTS', 'SLIPPER', 'TANK'].includes(item.subCategory)) return true;
+  return SUMMER_LIGHT_RE.test(foldedItemText(item));
+}
+
+function isDisallowedInHot(item) {
+  if (item.category === 'OUTERWEAR') return true;
+  if (['SWEATER', 'HOODIE', 'SWEATSHIRT', 'CARDIGAN', 'BOOT', 'SCARF'].includes(item.subCategory)) return true;
+  return isWinterOnlyItem(item);
+}
+
+function isDisallowedInWarm(item) {
+  if (['COAT', 'BOOT', 'SCARF', 'VEST'].includes(item.subCategory)) return true;
+  const seasons = Array.isArray(item.seasons) ? item.seasons : [];
+  if (seasons.length > 0 && seasons.every((s) => s === 'WINTER')) return true;
+  return WINTER_HEAVY_RE.test(foldedItemText(item));
+}
+
+function isDisallowedInCoolOrRainy(item) {
+  if (['SHORTS', 'SLIPPER', 'TANK'].includes(item.subCategory)) return true;
+  const seasons = Array.isArray(item.seasons) ? item.seasons : [];
+  if (seasons.length > 0 && seasons.every((s) => s === 'SUMMER')) return true;
+  return SUMMER_LIGHT_RE.test(foldedItemText(item));
+}
+
+function isDisallowedInCold(item, hasWarmOrOuterLayer) {
+  if (isDisallowedInCoolOrRainy(item)) return true;
+  if (!hasWarmOrOuterLayer && ['TSHIRT', 'CROP_TOP', 'POLO'].includes(item.subCategory)) return true;
+  return false;
+}
+
+export function findOutfitVetoReason(items, weather = null) {
+  const seen = new Set();
+  const unique = [];
+  for (const it of (items || [])) {
+    if (it && !seen.has(it.id)) {
+      seen.add(it.id);
+      unique.push(it);
+    }
+  }
+  if (unique.length < 2) return OUTFIT_VETO_REASONS.INCOMPLETE_OUTFIT;
+
+  const tops = unique.filter((i) => i.category === 'TOP');
+  const bottoms = unique.filter((i) => i.category === 'BOTTOM');
+  const outerwear = unique.filter((i) => i.category === 'OUTERWEAR');
+  const shoes = unique.filter((i) => i.category === 'SHOES');
+  const suits = unique.filter((i) => i.category === 'SUIT');
+
+  if (outerwear.length > 1 || shoes.length > 1 || bottoms.length > 1 || suits.length > 1) {
+    return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+  }
+
+  if (suits.length > 0) {
+    const suit = suits[0];
+    if (bottoms.length > 0) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+    const isDressOrJumpsuit = suit.subCategory === 'DRESS' || JUMPSUIT_RE.test(foldedItemText(suit));
+    if (isDressOrJumpsuit && tops.length > 0) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+    if (suit.subCategory === 'TRACKSUIT' && tops.length > 0) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+    if (suit.subCategory === 'SUIT_SET') {
+      if (tops.length > 1) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+      if (tops.some((t) => !['SHIRT', 'TSHIRT', 'SWEATER'].includes(t.subCategory))) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+      if (outerwear.some((o) => o.subCategory === 'BLAZER')) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+    }
+  } else {
+    if (tops.length === 0 && outerwear.length > 0) return OUTFIT_VETO_REASONS.UNLAYERED_OPEN_LAYER;
+    if (bottoms.length !== 1 || tops.length === 0) return OUTFIT_VETO_REASONS.INCOMPLETE_OUTFIT;
+    if (tops.length === 1 && tops[0].subCategory === 'CARDIGAN') return OUTFIT_VETO_REASONS.UNLAYERED_OPEN_LAYER;
+    if (tops.length === 2) {
+      const ok = isValidTopLayerPair(tops[0], tops[1]) || isValidTopLayerPair(tops[1], tops[0]);
+      if (!ok) return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+    } else if (tops.length > 2) {
+      return OUTFIT_VETO_REASONS.CATEGORY_CONFLICT;
+    }
+    if (outerwear.length > 0 && !tops.some(isInnerBaseTop)) {
+      return OUTFIT_VETO_REASONS.UNLAYERED_OPEN_LAYER;
+    }
+  }
+
+  const hasAthleticBot = unique.some(isAthleticBottom);
+  const hasFormalUpper = unique.some(isFormalUpperOrShoe);
+  if (hasAthleticBot && (hasFormalUpper || unique.some((i) => i.styleTag === 'FORMAL'))) {
+    return OUTFIT_VETO_REASONS.FORMALITY_CLASH;
+  }
+
+  const hasTailoredTrouser = unique.some(isTailoredTrouserOrSuit);
+  if (hasTailoredTrouser && (unique.some(isRunningOrSlipperShoe) || unique.some(isSportHoodieOrTrackTop))) {
+    return OUTFIT_VETO_REASONS.FORMALITY_CLASH;
+  }
+
+  if (
+    unique.some((i) => i.subCategory === 'SLIPPER') &&
+    unique.some((i) => ['BLAZER', 'SUIT_SET', 'COAT', 'TRENCH'].includes(i.subCategory) || i.styleTag === 'FORMAL' || i.styleTag === 'SMART')
+  ) {
+    return OUTFIT_VETO_REASONS.FORMALITY_CLASH;
+  }
+
+  if (
+    unique.some((i) => i.subCategory === 'TRACKSUIT') &&
+    unique.some((i) => ['BLAZER', 'LOAFER', 'HEELS', 'TRENCH'].includes(i.subCategory) || i.styleTag === 'FORMAL')
+  ) {
+    return OUTFIT_VETO_REASONS.FORMALITY_CLASH;
+  }
+
+  if (unique.some((i) => i.styleTag === 'FORMAL') && unique.some((i) => i.styleTag === 'SPORT')) {
+    return OUTFIT_VETO_REASONS.FORMALITY_CLASH;
+  }
+
+  if (unique.some(isWinterOnlyItem) && unique.some(isSummerOnlyItem)) {
+    return OUTFIT_VETO_REASONS.SEASON_CLASH;
+  }
+
+  if (weather) {
+    if (weather === 'HOT' && unique.some(isDisallowedInHot)) return OUTFIT_VETO_REASONS.WEATHER_MISMATCH;
+    if (weather === 'WARM' && unique.some(isDisallowedInWarm)) return OUTFIT_VETO_REASONS.WEATHER_MISMATCH;
+    if ((weather === 'COOL' || weather === 'RAINY') && unique.some(isDisallowedInCoolOrRainy)) {
+      return OUTFIT_VETO_REASONS.WEATHER_MISMATCH;
+    }
+    if (weather === 'COLD') {
+      const hasWarmOrOuter = outerwear.length > 0 || tops.some((t) => ['SWEATER', 'HOODIE', 'SWEATSHIRT', 'CARDIGAN'].includes(t.subCategory));
+      if (unique.some((it) => isDisallowedInCold(it, hasWarmOrOuter))) return OUTFIT_VETO_REASONS.WEATHER_MISMATCH;
+    }
+  }
+
+  const primaryColors = unique.map((i) => i.colors?.[0]).filter(Boolean);
+  const vividColors = [...new Set(primaryColors)].filter((c) => !isSafeNeutralGround(c));
+  if (vividColors.length >= 3) {
+    const hueGroups = new Set(vividColors.map((c) => COLOR_MAP.get(c)?.hueGroup).filter(Boolean));
+    const allSameToneFamily = isTonalFamilyMatch(vividColors) || hueGroups.size === 1;
+    if (!allSameToneFamily) return OUTFIT_VETO_REASONS.COLOR_CHAOS;
+  }
+  if (vividColors.length >= 2) {
+    for (let i = 0; i < vividColors.length; i += 1) {
+      for (let j = i + 1; j < vividColors.length; j += 1) {
+        if (pairHarmonyScore(vividColors[i], vividColors[j]) < 50) {
+          return OUTFIT_VETO_REASONS.COLOR_CHAOS;
+        }
+      }
+    }
+  }
+
+  if (unique.filter(isPatternedItem).length >= 2) {
+    return OUTFIT_VETO_REASONS.PATTERN_CLASH;
+  }
+
+  return null;
+}
+
+export function diagnoseMissingPieces({
+  items,
+  weather = 'COOL',
+  mood = null,
+  lang = 'TR',
+  genderPref = 'UNISEX'
+}) {
+  const eligible = (items || []).filter((i) => !i.isWishlist && !i.excludeFromOutfits);
+  if (eligible.length < 2) {
+    return {
+      title: localizedText(lang, 'Kombin için en az 2 parça gerekli', 'Add at least 2 pieces for outfits', 'Mindestens 2 Teile für Outfits nötig', 'Ajoutez au moins 2 pièces', 'Añade al menos 2 prendas', '至少需要 2 件单品才能搭配'),
+      message: localizedText(lang, 'Dolabına bir üst giyim ve bir alt giyim (veya tek parça elbise + ayakkabı) eklediğinde uyumlu kombinler otomatik oluşur.', 'Add a top and bottom (or a dress + shoes) to your closet to unlock clean outfit recommendations.', 'Füge ein Oberteil und eine Hose hinzu, um passende Outfits zu erhalten.', 'Ajoutez un haut et un bas pour recevoir des tenues cohérentes.', 'Añade una prenda superior e inferior para ver combinaciones limpias.', '添加上装和下装后即可自动生成协调穿搭。'),
+      missingCategories: ['TOP', 'BOTTOM']
+    };
+  }
+
+  const femSubs = new Set(['SKIRT', 'DRESS', 'HEELS', 'CROP_TOP']);
+  const pool = genderPref === 'MALE'
+    ? eligible.filter((i) => !femSubs.has(i.subCategory))
+    : eligible;
+
+  const baseTops = pool.filter(isInnerBaseTop);
+  const cardigansOrOuter = pool.filter((i) => i.category === 'OUTERWEAR' || i.subCategory === 'CARDIGAN');
+  const bottoms = pool.filter((i) => i.category === 'BOTTOM');
+  const suits = pool.filter((i) => i.category === 'SUIT');
+  const shoes = pool.filter((i) => i.category === 'SHOES');
+  const accessories = pool.filter((i) => i.category === 'ACCESSORY');
+
+  if (suits.length > 0 && (baseTops.length === 0 || bottoms.length === 0) &&
+    shoes.length === 0 && cardigansOrOuter.length === 0 && accessories.length === 0) {
+    return {
+      title: localizedText(lang, 'Ayakkabı veya tamamlayıcı parça eksik', 'Missing shoes or finishing layer', 'Schuhe oder Ergänzungsteil fehlen', 'Chaussures ou pièce complémentaire manquantes', 'Falta calzado o prenda complementaria', '缺少鞋履或搭配单品'),
+      message: localizedText(lang, 'Elbise veya takımlarını tamamlayacak bir ayakkabı, dış giyim ya da aksesuar eklediğinde kombinlerin otomatik oluşur.', 'Add shoes, outerwear, or an accessory to pair cleanly with your dresses or suits.'),
+      missingCategories: ['SHOES']
+    };
+  }
+
+  if (baseTops.length === 0 && suits.length === 0) {
+    const hasOpenLayer = cardigansOrOuter.length > 0;
+    return {
+      title: localizedText(
+        lang,
+        hasOpenLayer ? 'İç katman üst giyim eksik' : 'Üst giyim eksik',
+        hasOpenLayer ? 'Missing inner base top' : 'Missing tops',
+        hasOpenLayer ? 'Basis-Oberteil fehlt' : 'Oberteil fehlt',
+        hasOpenLayer ? 'Haut de base manquant' : 'Haut manquant',
+        hasOpenLayer ? 'Falta prenda superior base' : 'Falta parte superior',
+        hasOpenLayer ? '缺少内搭上装' : '缺少上装'
+      ),
+      message: localizedText(
+        lang,
+        hasOpenLayer
+          ? 'Ceket, blazer veya hırkanın içine giyebileceğin bir tişört, gömlek ya da triko eklediğinde kombinlerin hazır olur.'
+          : 'Dolabına tişört, gömlek veya kazak eklediğinde alt parçalarınla uyumlu kombinler üretilir.',
+        hasOpenLayer
+          ? 'Add a T-shirt, shirt, or knit to wear under your jacket, blazer, or cardigan.'
+          : 'Add a T-shirt, shirt, or knit top to pair cleanly with your bottoms.'
+      ),
+      missingCategories: ['TOP']
+    };
+  }
+
+  if (bottoms.length === 0 && suits.length === 0) {
+    return {
+      title: localizedText(lang, 'Alt giyim eksik', 'Missing bottoms', 'Hose oder Rock fehlt', 'Bas manquant', 'Falta parte inferior', '缺少下装'),
+      message: localizedText(lang, 'Pantolon, jean, chino veya etek eklediğinde üst parçalarınla uyumlu kombinler otomatik hazırlanır.', 'Add jeans, trousers, chinos, or a skirt to generate clean combinations with your tops.'),
+      missingCategories: ['BOTTOM']
+    };
+  }
+
+  const weatherFitTops = baseTops.filter((it) => {
+    if (weather === 'HOT') return !isDisallowedInHot(it);
+    if (weather === 'WARM') return !isDisallowedInWarm(it);
+    return !isDisallowedInCoolOrRainy(it);
+  });
+  const weatherFitBottoms = bottoms.filter((it) => {
+    if (weather === 'HOT') return !isDisallowedInHot(it);
+    if (weather === 'WARM') return !isDisallowedInWarm(it);
+    return !isDisallowedInCoolOrRainy(it);
+  });
+
+  if (weatherFitTops.length === 0 || weatherFitBottoms.length === 0) {
+    const wMeta = WEATHER_CONDITIONS[weather] || WEATHER_CONDITIONS.COOL;
+    const wLbl = lang === 'TR' ? wMeta.tr : lang === 'ZH' ? wMeta.zh : wMeta.en;
+    const missingCategories = [];
+    if (weatherFitTops.length === 0) missingCategories.push('TOP');
+    if (weatherFitBottoms.length === 0) missingCategories.push('BOTTOM');
+    if (weather === 'COLD' && !pool.some((i) => i.category === 'OUTERWEAR')) missingCategories.push('OUTERWEAR');
+    const hintTr = weather === 'HOT'
+      ? 'Sıcak hava (25°C+) için ince bir tişört/gömlek ve şort, etek ya da hafif pantolon ekle.'
+      : weather === 'COLD'
+        ? 'Soğuk hava (10°C altı) için kazak/hoodie, uzun pantolon veya dış giyim katmanı ekle.'
+        : weather === 'RAINY'
+          ? 'Yağmurlu hava için uzun pantolon ve kapalı üst/dış giyim ekle.'
+          : `${wLbl} havasına uygun üst ve alt parçalar eklediğinde temiz kombinler oluşur.`;
+    const hintEn = weather === 'HOT'
+      ? 'Add breathable tops and shorts, skirts, or light trousers for hot weather (25°C+).'
+      : weather === 'COLD'
+        ? 'Add a warm sweater/hoodie, long trousers, or outerwear for cold weather (<10°C).'
+        : weather === 'RAINY'
+          ? 'Add long trousers and a protective top or jacket for rainy weather.'
+          : `Add weather-appropriate tops and bottoms for ${wLbl}.`;
+    return {
+      title: localizedText(lang, `${wLbl} için uygun parça eksik`, `Missing pieces for ${wLbl}`),
+      message: localizedText(lang, hintTr, hintEn),
+      missingCategories
+    };
+  }
+
+  const moodSuffix = mood ? ` (${moodLabel(mood, lang)})` : '';
+  return {
+    title: localizedText(
+      lang,
+      `Uyumlu eşleşme için tamamlayıcı parça eksik${moodSuffix}`,
+      `Add a matching piece for clean combos${moodSuffix}`
+    ),
+    message: localizedText(
+      lang,
+      'Mevcut parçalar stil, mevsim veya renk uyumu açısından çakışıyor. Nötr tonlu (siyah, beyaz, ekru, bej, lacivert) temel bir üst, jean veya sneaker ekle.',
+      'Current pieces clash in formality, season, or color. Adding a neutral staple (black, white, ecru, beige, or navy) top, jeans, or clean sneakers unlocks harmonious looks.'
+    ),
+    missingCategories: ['TOP', 'BOTTOM']
+  };
+}
+
+function isTonalFamilyMatch(colors) {
+  if (colors.length < 2) return false;
+  const distinct = [...new Set(colors)];
+  if (distinct.length === 1) return true;
+  const families = [
+    new Set(['BLACK', 'CHARCOAL', 'GRAY']),
+    new Set(['WHITE', 'ECRU', 'LIGHT_GRAY', 'CHAMPAGNE']),
+    new Set(['BEIGE', 'SAND', 'STONE', 'CAMEL', 'BROWN', 'CHOCOLATE']),
+    new Set(['NAVY', 'SLATE_BLUE', 'DENIM', 'ICE_BLUE', 'SKY']),
+    new Set(['OLIVE', 'SAGE', 'FOREST', 'GREEN'])
+  ];
+  return families.some((fam) => distinct.every((c) => fam.has(c)));
+}
+
+function matchingStyleTemplates(items, weather) {
+  const tops = items.filter((i) => i.category === 'TOP');
+  const outerwear = items.filter((i) => i.category === 'OUTERWEAR');
+  const primaryColors = items.map((i) => i.colors?.[0]).filter(Boolean);
+  const out = [];
+
+  if (tops.length >= 2 || (outerwear.length > 0 && tops.length > 0)) out.push('LAYERED');
+  if (isTonalFamilyMatch(primaryColors)) out.push('MONOCHROME');
+
+  const earthCount = primaryColors.filter((c) => EARTH_TONE_COLORS.has(c)).length;
+  if (earthCount >= 2 && primaryColors.every((c) => EARTH_TONE_COLORS.has(c) || isSafeNeutralGround(c))) {
+    out.push('EARTH_TONES');
+  }
+
+  const hasEvening = items.some((i) => ['DRESS', 'SUIT_SET', 'HEELS'].includes(i.subCategory)) || (
+    items.some((i) => ['BLAZER', 'SHIRT'].includes(i.subCategory)) &&
+    items.some((i) => ['LOAFER', 'BOOT', 'PANTS', 'SKIRT'].includes(i.subCategory)) &&
+    items.some((i) => ['BLACK', 'NAVY', 'BURGUNDY', 'WINE', 'CHAMPAGNE', 'CHOCOLATE'].includes(i.colors?.[0]))
+  );
+  if (hasEvening) out.push('EVENING_CHIC');
+
+  const hasSmart = items.some((i) =>
+    ['SHIRT', 'POLO', 'BLAZER', 'CHINO', 'LOAFER', 'TRENCH'].includes(i.subCategory) ||
+    i.styleTag === 'SMART' || i.styleTag === 'FORMAL'
+  ) && !items.some((i) => isAthleticBottom(i) || i.subCategory === 'HOODIE');
+  if (hasSmart) out.push('SMART_CASUAL');
+
+  const hasStreet = items.some((i) => ['HOODIE', 'SWEATSHIRT', 'CARGO', 'SWEATPANTS', 'TRACKSUIT'].includes(i.subCategory)) ||
+    (items.some((i) => i.subCategory === 'SNEAKER') && items.some((i) => ['JEANS', 'CAP'].includes(i.subCategory)));
+  if (hasStreet) out.push('STREETWEAR');
+
+  const isWeatherSpec = weather === 'RAINY'
+    ? items.some((i) => ['TRENCH', 'JACKET', 'BOOT'].includes(i.subCategory))
+    : weather === 'COLD'
+      ? items.some((i) => ['COAT', 'SCARF', 'BOOT', 'SWEATER'].includes(i.subCategory))
+      : weather === 'HOT'
+        ? items.some((i) => ['SHORTS', 'DRESS', 'SKIRT', 'TANK', 'SLIPPER'].includes(i.subCategory))
+        : items.filter((i) => (i.seasons || []).includes(WEATHER_CONDITIONS[weather]?.preferredSeason)).length >= 2;
+  if (isWeatherSpec) out.push('WEATHER_SPECIAL');
+
+  if (primaryColors.every(isSafeNeutralGround) || out.length === 0) {
+    out.push('MINIMAL_CLEAN');
+  }
+  return [...new Set(out)];
+}
+
+function buildPieceSpecificStyleNote(items, templateId, harmonyNote, lang) {
+  const sorted = sortTopToBottom(items);
+  const outer = sorted.find((i) => i.category === 'OUTERWEAR');
+  const tops = sorted.filter((i) => i.category === 'TOP');
+  const bottom = sorted.find((i) => i.category === 'BOTTOM');
+  const suit = sorted.find((i) => i.category === 'SUIT');
+  const shoe = sorted.find((i) => i.category === 'SHOES');
+
+  const pieceLabel = (it) => {
+    const col = it.colors?.[0] ? displayColor(it.colors[0], lang).split(' /')[0].trim() : '';
+    const sub = displaySubCategory(it.subCategory, lang);
+    return col ? `${col} ${sub}` : sub;
+  };
+
+  let trSummary = styleTemplateLabel(templateId, 'TR');
+  let enSummary = styleTemplateLabel(templateId, 'EN');
+
+  if (suit) {
+    const sLbl = pieceLabel(suit);
+    const fin = outer ? pieceLabel(outer) : shoe ? pieceLabel(shoe) : '';
+    trSummary = fin ? `${sLbl} ve ${fin} ile dengeli ${trSummary.toLocaleLowerCase('tr-TR')}` : `${sLbl} merkezli temiz ${trSummary.toLocaleLowerCase('tr-TR')}`;
+    enSummary = fin ? `${sLbl} finished with ${fin} for a clean ${enSummary.toLowerCase()}` : `${sLbl} anchored ${enSummary.toLowerCase()}`;
+  } else if (tops.length >= 2) {
+    const inner = tops.find((t) => ['TSHIRT', 'TANK', 'POLO', 'CROP_TOP'].includes(t.subCategory)) || tops[0];
+    const over = tops.find((t) => t.id !== inner.id) || tops[1];
+    const bLbl = bottom ? pieceLabel(bottom) : '';
+    trSummary = `${pieceLabel(inner)} üstüne ${pieceLabel(over)} katmanı ve ${bLbl} dengesi`;
+    enSummary = `${pieceLabel(inner)} layered under ${pieceLabel(over)} with ${bLbl}`;
+  } else if (outer && tops.length > 0 && bottom) {
+    trSummary = `${pieceLabel(tops[0])} + ${pieceLabel(outer)} katmanı ve ${pieceLabel(bottom)} uyumu`;
+    enSummary = `${pieceLabel(tops[0])} under ${pieceLabel(outer)} paired with ${pieceLabel(bottom)}`;
+  } else if (tops.length > 0 && bottom) {
+    const sh = shoe ? ` · ${pieceLabel(shoe)}` : '';
+    trSummary = `${pieceLabel(tops[0])} ve ${pieceLabel(bottom)}${sh}`;
+    enSummary = `${pieceLabel(tops[0])} paired with ${pieceLabel(bottom)}${sh}`;
+  }
+
+  return `${localizedText(lang, trSummary, enSummary)} · ${harmonyNote}`;
+}
+
 export function suggestOutfits({
   items,
   weather = 'COOL',
@@ -775,117 +1289,269 @@ export function suggestOutfits({
   if (eligible.length < 2) return [];
   const femSubs = new Set(['SKIRT', 'DRESS', 'HEELS', 'CROP_TOP']);
   const pool = genderPref === 'MALE'
-    ? (eligible.filter((i) => !femSubs.has(i.subCategory)).length >= 2 ? eligible.filter((i) => !femSubs.has(i.subCategory)) : eligible)
+    ? eligible.filter((i) => !femSubs.has(i.subCategory))
     : eligible;
+  if (pool.length < 2) return [];
 
-  const tops = pool.filter((i) => i.category === 'TOP');
-  const bottoms = pool.filter((i) => i.category === 'BOTTOM');
-  const outer = pool.filter((i) => i.category === 'OUTERWEAR');
-  const shoes = pool.filter((i) => i.category === 'SHOES');
-  const accs = pool.filter((i) => i.category === 'ACCESSORY');
-  const suits = pool.filter((i) => i.category === 'SUIT');
+  const generateValidForWeather = (targetWeather) => {
+    const tops = pool.filter((i) => i.category === 'TOP');
+    const baseTops = tops.filter(isInnerBaseTop);
+    const overTops = tops.filter((i) => ['CARDIGAN', 'SHIRT', 'SWEATER'].includes(i.subCategory));
+    const bottoms = pool.filter((i) => i.category === 'BOTTOM');
+    const outer = pool.filter((i) => i.category === 'OUTERWEAR');
+    const shoes = pool.filter((i) => i.category === 'SHOES');
+    const accs = pool.filter((i) => i.category === 'ACCESSORY');
+    const suits = pool.filter((i) => i.category === 'SUIT');
 
-  const candidates = [];
-  const scoreCandidate = (candItems) => {
-    const signature = candItems.map((i) => i.id).sort().join('-');
-    const { score: harmonyScore, note: harmonyNote } = calculateColorHarmony(candItems, lang);
-    const avgWeatherFit = Math.round(candItems.reduce((s, it) => s + weatherScore(it, weather), 0) / Math.max(1, candItems.length));
-    let bonus = 0;
-    if (flatteringColors.size > 0) {
-      bonus += candItems.filter((i) => i.colors?.[0] && flatteringColors.has(i.colors[0])).length * 3;
+    const bySig = new Map();
+    const consider = (rawList) => {
+      const unique = [];
+      const sIds = new Set();
+      for (const x of rawList) {
+        if (x && !sIds.has(x.id)) { sIds.add(x.id); unique.push(x); }
+      }
+      const sortedItems = sortTopToBottom(unique);
+      if (findOutfitVetoReason(sortedItems, targetWeather) !== null) return;
+      const signature = sortedItems.map((i) => i.id).join('-');
+      if (bySig.has(signature)) return;
+      const { score: harmonyScore, note: harmonyNote } = calculateColorHarmony(sortedItems, lang);
+      const avgWeatherFit = Math.round(sortedItems.reduce((s, it) => s + weatherScore(it, targetWeather), 0) / Math.max(1, sortedItems.length));
+      let bonus = 0;
+      if (genderPref === 'MALE') {
+        const hasMenTop = sortedItems.some((i) => ['HOODIE', 'SWEATSHIRT', 'TSHIRT', 'SHIRT', 'POLO'].includes(i.subCategory));
+        const hasMenBot = sortedItems.some((i) => ['JEANS', 'CARGO', 'CHINO', 'PANTS'].includes(i.subCategory));
+        if (hasMenTop && hasMenBot) bonus += 4;
+      } else if (genderPref === 'FEMALE') {
+        if (sortedItems.some((i) => ['CROP_TOP', 'BLAZER', 'TRENCH', 'CARDIGAN', 'SKIRT', 'DRESS', 'JEANS'].includes(i.subCategory))) {
+          bonus += 4;
+        }
+      }
+      if (flatteringColors.size > 0) {
+        bonus += sortedItems.filter((i) => i.colors?.[0] && flatteringColors.has(i.colors[0])).length * 3;
+      }
+      let penalty = recentSignatures.includes(signature) ? 38 : 0;
+      penalty += sortedItems.filter((i) => lastUsedPrimaryIds.has(i.id)).length * 11;
+      const totalScore = harmonyScore + avgWeatherFit + bonus + Math.floor(Math.random() * 5) - penalty;
+      const templates = matchingStyleTemplates(sortedItems, targetWeather);
+      bySig.set(signature, {
+        items: sortedItems,
+        signature,
+        harmonyScore,
+        harmonyNote,
+        totalScore,
+        primaryTemplate: templates[0] || 'MINIMAL_CLEAN',
+        matchingTemplates: templates
+      });
+    };
+
+    const pickShoe = (base, altIdx = 0) => {
+      const valid = shoes
+        .filter((s) => findOutfitVetoReason([...base, s], targetWeather) === null)
+        .sort((x, y) =>
+          (calculateColorHarmony([...base, y], lang).score + weatherScore(y, targetWeather)) -
+          (calculateColorHarmony([...base, x], lang).score + weatherScore(x, targetWeather))
+        );
+      return valid.length > 0 ? valid[altIdx % valid.length] : null;
+    };
+
+    const pickOuter = (base, altIdx = 0) => {
+      if (targetWeather === 'HOT') return null;
+      const valid = outer
+        .filter((o) => findOutfitVetoReason([...base, o], targetWeather) === null)
+        .sort((x, y) =>
+          (calculateColorHarmony([...base, y], lang).score + weatherScore(y, targetWeather)) -
+          (calculateColorHarmony([...base, x], lang).score + weatherScore(x, targetWeather))
+        );
+      return valid.length > 0 ? valid[altIdx % valid.length] : null;
+    };
+
+    const pickAcc = (base) => {
+      const valid = accs
+        .filter((a) => weatherScore(a, targetWeather) >= 0 && findOutfitVetoReason([...base, a], targetWeather) === null)
+        .sort((x, y) =>
+          (calculateColorHarmony([...base, y], lang).score + weatherScore(y, targetWeather)) -
+          (calculateColorHarmony([...base, x], lang).score + weatherScore(x, targetWeather))
+        );
+      return valid[0] || null;
+    };
+
+    const stratifiedPool = (source, maxTotal) => {
+      if (source.length <= maxTotal) return [...source].sort((a, b) => weatherScore(b, targetWeather) - weatherScore(a, targetWeather));
+      const groupsMap = new Map();
+      for (const it of source) {
+        const k = `${it.styleTag || 'CASUAL'}|${it.subCategory}`;
+        if (!groupsMap.has(k)) groupsMap.set(k, []);
+        groupsMap.get(k).push(it);
+      }
+      const groups = [...groupsMap.values()]
+        .map((grp) => grp.sort((a, b) => weatherScore(b, targetWeather) - weatherScore(a, targetWeather)))
+        .sort((a, b) => weatherScore(b[0], targetWeather) - weatherScore(a[0], targetWeather));
+      const picked = [];
+      let depth = 0;
+      while (picked.length < maxTotal) {
+        let added = false;
+        for (const grp of groups) {
+          if (depth < grp.length) {
+            picked.push(grp[depth]);
+            added = true;
+            if (picked.length >= maxTotal) break;
+          }
+        }
+        if (!added) break;
+        depth += 1;
+      }
+      return picked;
+    };
+
+    if (baseTops.length > 0 && bottoms.length > 0) {
+      const topPool = stratifiedPool(baseTops, 36);
+      const botPool = stratifiedPool(bottoms, 28);
+
+      topPool.forEach((t, tIdx) => {
+        botPool.forEach((b, bIdx) => {
+          const pairBase = [t, b];
+          if (findOutfitVetoReason(pairBase, null) !== null) return;
+
+          // Variant A: Clean base
+          const cleanList = [t, b];
+          const shA = pickShoe(cleanList, tIdx + bIdx);
+          if (shA) cleanList.push(shA);
+          consider(cleanList);
+
+          // Variant B: Outer-layered
+          const outB = pickOuter(pairBase, tIdx + bIdx);
+          if (outB) {
+            const layered = [t, b, outB];
+            const shB = pickShoe(layered, bIdx);
+            if (shB) layered.push(shB);
+            if ((tIdx + bIdx) % 2 === 0) {
+              const acc = pickAcc(layered);
+              if (acc) layered.push(acc);
+            }
+            consider(layered);
+          }
+
+          // Variant C: 2-top layered (inner + shirt/cardigan/knit)
+          if (targetWeather !== 'HOT' && overTops.length > 0) {
+            const validOver = overTops.find((ov) => isValidTopLayerPair(t, ov) && findOutfitVetoReason([t, ov, b], targetWeather) === null);
+            if (validOver) {
+              const topLayered = [t, validOver, b];
+              const shC = pickShoe(topLayered, tIdx);
+              if (shC) topLayered.push(shC);
+              consider(topLayered);
+            }
+          }
+        });
+      });
     }
-    let penalty = recentSignatures.includes(signature) ? 38 : 0;
-    penalty += candItems.filter((i) => lastUsedPrimaryIds.has(i.id)).length * 11;
-    const totalScore = harmonyScore + avgWeatherFit + bonus + Math.floor(Math.random() * 6) - penalty;
-    return { items: candItems, signature, harmonyScore, harmonyNote, totalScore };
+
+    for (const s of suits) {
+      const base = [s];
+      const bestOut = targetWeather !== 'HOT'
+        ? outer.filter((o) => findOutfitVetoReason([...base, o], targetWeather) === null)
+            .sort((x, y) => (calculateColorHarmony([...base, y], lang).score + weatherScore(y, targetWeather)) - (calculateColorHarmony([...base, x], lang).score + weatherScore(x, targetWeather)))[0]
+        : null;
+      const bestShoe = shoes
+        .filter((sh) => findOutfitVetoReason([...base, sh], targetWeather) === null)
+        .sort((x, y) => (calculateColorHarmony([...base, y], lang).score + weatherScore(y, targetWeather)) - (calculateColorHarmony([...base, x], lang).score + weatherScore(x, targetWeather)))[0];
+      if (bestShoe) {
+        const simple = [s, bestShoe];
+        if (genderPref === 'FEMALE') {
+          const bag = accs.find((a) => a.subCategory === 'BAG' && findOutfitVetoReason([...simple, a], targetWeather) === null);
+          if (bag) simple.push(bag);
+        }
+        consider(simple);
+        if (bestOut) consider([s, bestOut, bestShoe]);
+      } else if (bestOut) {
+        consider([s, bestOut]);
+      } else {
+        const acc = pickAcc([s]);
+        if (acc) consider([s, acc]);
+      }
+    }
+
+    return [...bySig.values()];
   };
 
-  if (tops.length > 0 && bottoms.length > 0) {
-    const topPool = [...tops].sort((a, b) => weatherScore(b, weather) - weatherScore(a, weather)).slice(0, 10);
-    const botPool = [...bottoms].sort((a, b) => weatherScore(b, weather) - weatherScore(a, weather)).slice(0, 8);
-    const outPool = [...outer].sort((a, b) => weatherScore(b, weather) - weatherScore(a, weather)).slice(0, 6);
-    const shoePool = [...shoes].sort((a, b) => weatherScore(b, weather) - weatherScore(a, weather)).slice(0, 5);
+  const effectiveWeather = weather;
+  const candidates = generateValidForWeather(weather);
+  if (candidates.length === 0) return [];
 
-    for (const t of topPool) {
-      for (const b of botPool) {
-        const list = [t, b];
-        if (outPool.length > 0 && ['COOL', 'RAINY', 'COLD'].includes(weather)) {
-          const bestO = [...outPool].sort((x, y) =>
-            (calculateColorHarmony([...list, y], lang).score + weatherScore(y, weather)) -
-            (calculateColorHarmony([...list, x], lang).score + weatherScore(x, weather))
-          )[0];
-          if (bestO) list.push(bestO);
-        }
-        if (shoePool.length > 0) {
-          const bestS = [...shoePool].sort((x, y) =>
-            (calculateColorHarmony([...list, y], lang).score + weatherScore(y, weather)) -
-            (calculateColorHarmony([...list, x], lang).score + weatherScore(x, weather))
-          )[0];
-          if (bestS) list.push(bestS);
-        }
-        if (accs.length > 0 && Math.random() < 0.45) {
-          const goodAcc = accs.filter((a) => weatherScore(a, weather) >= 0);
-          if (goodAcc.length > 0) list.push(goodAcc[Math.floor(Math.random() * goodAcc.length)]);
-        }
-        candidates.push(scoreCandidate(list));
-      }
-    }
-  }
-
-  for (const s of suits) {
-    const list = [s];
-    if (shoes.length > 0) {
-      const sh = [...shoes].sort((a, b) => weatherScore(b, weather) - weatherScore(a, weather))[0];
-      if (sh) list.push(sh);
-    }
-    if (list.length >= 2) candidates.push(scoreCandidate(list));
-  }
-
-  if (candidates.length === 0) {
-    for (let i = 0; i < 6; i++) {
-      const sample = [...pool].sort(() => Math.random() - 0.5).slice(0, Math.min(3, pool.length));
-      candidates.push(scoreCandidate(sample));
-    }
-  }
-
-  candidates.sort((a, b) => b.totalScore - a.totalScore);
+  const remaining = [...candidates];
   const chosen = [];
-  const leadIds = new Set();
-  for (const cand of candidates) {
-    const leadId = cand.items[0]?.id;
-    if (chosen.some((c) => c.signature === cand.signature)) continue;
-    if (!leadIds.has(leadId) || candidates.length <= count) {
-      chosen.push(cand);
-      if (leadId) leadIds.add(leadId);
-    }
-    if (chosen.length >= count) break;
-  }
-  if (chosen.length < count) {
-    for (const cand of candidates) {
-      if (!chosen.some((c) => c.signature === cand.signature)) {
-        chosen.push(cand);
-        if (chosen.length >= count) break;
+  const chosenSigs = new Set();
+  const chosenPairs = new Set();
+  const chosenTemplates = new Set();
+  const usedCounts = new Map();
+
+  const pairKeyOf = (list) => {
+    const suit = list.find((i) => i.category === 'SUIT');
+    if (suit) return `suit:${suit.id}`;
+    const topIds = list.filter((i) => i.category === 'TOP').map((i) => i.id).sort().join(',');
+    const botId = list.find((i) => i.category === 'BOTTOM')?.id || '';
+    return `${topIds}|${botId}`;
+  };
+
+  while (chosen.length < count && remaining.length > 0) {
+    const ranked = remaining
+      .filter((c) => !chosenSigs.has(c.signature))
+      .map((cand) => {
+        const tbKey = pairKeyOf(cand.items);
+        const samePairPen = chosenPairs.has(tbKey) ? 120 : 0;
+        const sharedPen = cand.items.reduce((acc, it) => acc + (usedCounts.get(it.id) || 0) * 16, 0);
+        const bestTpl = cand.matchingTemplates.find((t) => !chosenTemplates.has(t)) || cand.primaryTemplate;
+        const tplBonus = chosenTemplates.has(bestTpl) ? 0 : 14;
+        return { cand, bestTpl, score: cand.totalScore + tplBonus - samePairPen - sharedPen, tbKey };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const pick = ranked[0];
+    if (!pick) break;
+    const idxInRem = remaining.indexOf(pick.cand);
+    if (chosen.length > 0 && chosenPairs.has(pick.tbKey)) {
+      const hasFresh = ranked.some((r) => !chosenPairs.has(r.tbKey));
+      if (hasFresh || ranked.length === 1) {
+        if (idxInRem >= 0) remaining.splice(idxInRem, 1);
+        continue;
       }
     }
+
+    chosen.push({ cand: pick.cand, template: pick.bestTpl });
+    chosenSigs.add(pick.cand.signature);
+    chosenPairs.add(pick.tbKey);
+    chosenTemplates.add(pick.bestTpl);
+    for (const it of pick.cand.items) {
+      usedCounts.set(it.id, (usedCounts.get(it.id) || 0) + 1);
+    }
+    if (idxInRem >= 0) remaining.splice(idxInRem, 1);
   }
 
-  const wMeta = WEATHER_CONDITIONS[weather] || WEATHER_CONDITIONS.COOL;
+  if (lastUsedPrimaryIds && typeof lastUsedPrimaryIds.clear === 'function') {
+    lastUsedPrimaryIds.clear();
+  }
+  chosen.forEach(({ cand }) => {
+    if (Array.isArray(recentSignatures)) {
+      recentSignatures.push(cand.signature);
+      while (recentSignatures.length > 18) recentSignatures.shift();
+    }
+    if (lastUsedPrimaryIds && typeof lastUsedPrimaryIds.add === 'function') {
+      cand.items.slice(0, 2).forEach((it) => lastUsedPrimaryIds.add(it.id));
+    }
+  });
+
+  const wMeta = WEATHER_CONDITIONS[effectiveWeather] || WEATHER_CONDITIONS.COOL;
   const wHint = lang === 'TR' ? wMeta.trHint : lang === 'ZH' ? wMeta.zhHint : wMeta.enHint;
-  return chosen.map((c, idx) => ({
-    title: localizedText(
-      lang,
-      `${wMeta.emoji} ${targetDayLabel} İçin Kombin #${idx + 1}`,
-      `${wMeta.emoji} Outfit for ${targetDayLabel} #${idx + 1}`,
-      `${wMeta.emoji} Outfit für ${targetDayLabel} #${idx + 1}`,
-      `${wMeta.emoji} Tenue pour ${targetDayLabel} #${idx + 1}`,
-      `${wMeta.emoji} Outfit para ${targetDayLabel} #${idx + 1}`,
-      `${wMeta.emoji} ${targetDayLabel}穿搭 #${idx + 1}`
-    ),
-    items: sortTopToBottom(c.items),
-    harmonyScore: c.harmonyScore,
-    harmonyNote: c.harmonyNote,
-    weatherReason: wHint
-  }));
+  return chosen.map(({ cand, template }) => {
+    const sortedItems = sortTopToBottom(cand.items);
+    return {
+      title: `${wMeta.emoji} ${targetDayLabel} · ${styleTemplateLabel(template, lang)}`,
+      items: sortedItems,
+      harmonyScore: cand.harmonyScore,
+      harmonyNote: buildPieceSpecificStyleNote(sortedItems, template, cand.harmonyNote, lang),
+      weatherReason: wHint,
+      styleTemplate: template
+    };
+  });
 }
 
 export function generateTravelPlan({
@@ -1394,75 +2060,96 @@ export function suggestMoodOutfit({
 
   const femSubs = new Set(['SKIRT', 'DRESS', 'HEELS', 'CROP_TOP']);
   const pool = genderPref === 'MALE'
-    ? (closet.filter((i) => !femSubs.has(i.subCategory)).length >= 2 ? closet.filter((i) => !femSubs.has(i.subCategory)) : closet)
+    ? closet.filter((i) => !femSubs.has(i.subCategory))
     : closet;
+  if (pool.length < 2) return null;
 
   const tops = pool.filter((i) => i.category === 'TOP');
+  const baseTops = tops.filter(isInnerBaseTop);
+  const overTops = tops.filter((i) => ['CARDIGAN', 'SHIRT', 'SWEATER'].includes(i.subCategory));
   const bottoms = pool.filter((i) => i.category === 'BOTTOM');
   const outer = pool.filter((i) => i.category === 'OUTERWEAR');
   const shoes = pool.filter((i) => i.category === 'SHOES');
   const accs = pool.filter((i) => i.category === 'ACCESSORY');
   const suits = pool.filter((i) => i.category === 'SUIT');
 
-  const candidateLists = [];
-  if (tops.length > 0 && bottoms.length > 0) {
-    const topPool = [...tops].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, weather)) - (moodItemScore(a, mood) + weatherScore(a, weather))).slice(0, 8);
-    const botPool = [...bottoms].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, weather)) - (moodItemScore(a, mood) + weatherScore(a, weather))).slice(0, 7);
-    const outPool = [...outer].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, weather)) - (moodItemScore(a, mood) + weatherScore(a, weather))).slice(0, 5);
-    const shoePool = [...shoes].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, weather)) - (moodItemScore(a, mood) + weatherScore(a, weather))).slice(0, 5);
-    const accPool = [...accs].sort((a, b) => moodItemScore(b, mood) - moodItemScore(a, mood)).slice(0, 3);
+  const buildMoodCandidates = (targetWeather) => {
+    const out = [];
+    if (baseTops.length > 0 && bottoms.length > 0) {
+      const topPool = [...baseTops].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, targetWeather)) - (moodItemScore(a, mood) + weatherScore(a, targetWeather))).slice(0, 24);
+      const botPool = [...bottoms].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, targetWeather)) - (moodItemScore(a, mood) + weatherScore(a, targetWeather))).slice(0, 20);
+      const outPool = [...outer].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, targetWeather)) - (moodItemScore(a, mood) + weatherScore(a, targetWeather))).slice(0, 10);
+      const shoePool = [...shoes].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, targetWeather)) - (moodItemScore(a, mood) + weatherScore(a, targetWeather))).slice(0, 10);
+      const accPool = [...accs].sort((a, b) => moodItemScore(b, mood) - moodItemScore(a, mood)).slice(0, 5);
 
-    for (const t of topPool) {
-      for (const b of botPool) {
-        const list = [t, b];
-        if (outPool.length > 0 && (['COOL', 'RAINY', 'COLD'].includes(weather) || ['confident', 'date', 'dark_minimal'].includes(mood))) {
-          const bestO = [...outPool].sort((x, y) =>
-            (calculateColorHarmony([...list, y], lang).score + moodItemScore(y, mood)) -
-            (calculateColorHarmony([...list, x], lang).score + moodItemScore(x, mood))
-          )[0];
-          const allowOuter = bestO && (
-            moodItemScore(bestO, mood) >= 0 || ['confident', 'date', 'dark_minimal'].includes(mood)
-          );
-          if (allowOuter) list.push(bestO);
+      for (const t of topPool) {
+        for (const b of botPool) {
+          if (findOutfitVetoReason([t, b], null) !== null) continue;
+          const list = [t, b];
+          if (outPool.length > 0 && targetWeather !== 'HOT' && (['COOL', 'RAINY', 'COLD'].includes(targetWeather) || ['confident', 'date', 'dark_minimal'].includes(mood))) {
+            const bestO = outPool
+              .filter((cand) => findOutfitVetoReason([...list, cand], targetWeather) === null)
+              .sort((x, y) =>
+                (calculateColorHarmony([...list, y], lang).score + moodItemScore(y, mood)) -
+                (calculateColorHarmony([...list, x], lang).score + moodItemScore(x, mood))
+              )[0];
+            if (bestO && (moodItemScore(bestO, mood) >= 0 || ['confident', 'date', 'dark_minimal'].includes(mood) || targetWeather === 'COLD')) {
+              list.push(bestO);
+            }
+          }
+          if (shoePool.length > 0) {
+            const bestS = shoePool
+              .filter((cand) => findOutfitVetoReason([...list, cand], targetWeather) === null)
+              .sort((x, y) =>
+                (calculateColorHarmony([...list, y], lang).score + moodItemScore(y, mood)) -
+                (calculateColorHarmony([...list, x], lang).score + moodItemScore(x, mood))
+              )[0];
+            if (bestS) list.push(bestS);
+          }
+          if (accPool.length > 0 && ['confident', 'date', 'energetic', 'campus'].includes(mood)) {
+            const bestA = accPool.find((a) => moodItemScore(a, mood) >= 6 && findOutfitVetoReason([...list, a], targetWeather) === null);
+            if (bestA) list.push(bestA);
+          }
+          if (findOutfitVetoReason(list, targetWeather) === null) out.push(list);
+
+          const cleanPair = [t, b];
+          const cleanShoe = shoePool.find((s) => findOutfitVetoReason([...cleanPair, s], targetWeather) === null);
+          if (cleanShoe) cleanPair.push(cleanShoe);
+          if (findOutfitVetoReason(cleanPair, targetWeather) === null) out.push(cleanPair);
+
+          if (targetWeather !== 'HOT' && overTops.length > 0) {
+            const ov = overTops.find((candOv) => isValidTopLayerPair(t, candOv) && findOutfitVetoReason([t, candOv, b], targetWeather) === null);
+            if (ov) {
+              const layered = [t, ov, b];
+              const lShoe = shoePool.find((s) => findOutfitVetoReason([...layered, s], targetWeather) === null);
+              if (lShoe) layered.push(lShoe);
+              if (findOutfitVetoReason(layered, targetWeather) === null) out.push(layered);
+            }
+          }
         }
-        if (shoePool.length > 0) {
-          const bestS = [...shoePool].sort((x, y) =>
-            (calculateColorHarmony([...list, y], lang).score + moodItemScore(y, mood)) -
-            (calculateColorHarmony([...list, x], lang).score + moodItemScore(x, mood))
-          )[0];
-          if (bestS) list.push(bestS);
-        }
-        if (accPool.length > 0 && ['confident', 'date', 'energetic', 'campus'].includes(mood)) {
-          const bestA = accPool[0];
-          if (bestA && moodItemScore(bestA, mood) >= 6) list.push(bestA);
-        }
-        candidateLists.push(list);
       }
     }
-  }
 
-  for (const s of suits) {
-    const list = [s];
-    const bestOut = [...outer].sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, weather)) - (moodItemScore(a, mood) + weatherScore(a, weather)))[0];
-    if (bestOut && (['confident', 'date'].includes(mood) || weather !== 'HOT')) list.push(bestOut);
-    const bestShoe = [...shoes].sort((a, b) => (calculateColorHarmony([...list, b], lang).score + moodItemScore(b, mood)) - (calculateColorHarmony([...list, a], lang).score + moodItemScore(a, mood)))[0];
-    if (bestShoe) list.push(bestShoe);
-    if (list.length >= 2) candidateLists.push(list);
-  }
-
-  if (candidateLists.length === 0) {
-    const ranked = [...pool].sort((a, b) => moodItemScore(b, mood) - moodItemScore(a, mood));
-    for (let i = 0; i < Math.min(ranked.length - 1, 5); i++) {
-      for (let j = i + 1; j < Math.min(ranked.length, 6); j++) {
-        if (ranked[i].category !== ranked[j].category || ranked.length <= 3) {
-          candidateLists.push([ranked[i], ranked[j]]);
-        }
+    for (const s of suits) {
+      const list = [s];
+      if (targetWeather !== 'HOT') {
+        const bestOut = outer
+          .filter((o) => findOutfitVetoReason([...list, o], targetWeather) === null)
+          .sort((a, b) => (moodItemScore(b, mood) + weatherScore(b, targetWeather)) - (moodItemScore(a, mood) + weatherScore(a, targetWeather)))[0];
+        if (bestOut && (['confident', 'date'].includes(mood) || targetWeather === 'COLD')) list.push(bestOut);
       }
+      const bestShoe = shoes
+        .filter((sh) => findOutfitVetoReason([...list, sh], targetWeather) === null)
+        .sort((a, b) => (calculateColorHarmony([...list, b], lang).score + moodItemScore(b, mood)) - (calculateColorHarmony([...list, a], lang).score + moodItemScore(a, mood)))[0];
+      if (bestShoe) list.push(bestShoe);
+      if (list.length >= 2 && findOutfitVetoReason(list, targetWeather) === null) out.push(list);
     }
-    if (candidateLists.length === 0 && ranked.length >= 2) {
-      candidateLists.push(ranked.slice(0, Math.min(3, ranked.length)));
-    }
-  }
+    return out;
+  };
+
+  const effectiveWeather = weather;
+  const candidateLists = buildMoodCandidates(weather);
+  if (candidateLists.length === 0) return null;
 
   const deduped = new Map();
   for (const raw of candidateLists) {
@@ -1484,7 +2171,7 @@ export function suggestMoodOutfit({
     const comboBonus = moodComboCoherenceBonus(sortedItems, mood);
     const moodFitPct = Math.min(99, Math.max(32, Math.round(((avgItemMood + 12) / 50) * 100 + comboBonus)));
     const matchScore = Math.min(99, Math.max(48, Math.round(harmonyScore * 0.48 + moodFitPct * 0.52)));
-    const avgWeatherFit = Math.round(sortedItems.reduce((s, it) => s + weatherScore(it, weather), 0) / sortedItems.length);
+    const avgWeatherFit = Math.round(sortedItems.reduce((s, it) => s + weatherScore(it, effectiveWeather), 0) / sortedItems.length);
     const skinBonus = flatteringColors.size > 0
       ? sortedItems.filter((i) => i.colors?.[0] && flatteringColors.has(i.colors[0])).length * 2
       : 0;

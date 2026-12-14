@@ -9,6 +9,15 @@ internal fun requireSocialRead(code: Int) {
     }
 }
 
+internal fun parseBlockDocGetStatus(code: Int): Boolean = when (code) {
+    in 200..299 -> true
+    404 -> false
+    else -> {
+        requireSocialRead(code)
+        false
+    }
+}
+
 internal fun socialQueryRows(code: Int, body: String, strict: Boolean): JSONArray {
     val parsed = runCatching {
         requireSocialRead(code)

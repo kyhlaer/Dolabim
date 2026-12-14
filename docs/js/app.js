@@ -25,6 +25,16 @@ import {
   filterLookbookItems
 } from './lookbook-data.js';
 import {
+  applyLookSwipeToSets,
+  filterLooksMatchingIds,
+  getBuiltinFallbackLooks,
+  getLooksForGender,
+  isLookInIdSet,
+  loadCuratedLookbook,
+  lookIdentityKeys,
+  readCachedCuratedCatalog
+} from './curated-lookbook.js';
+import {
   createId,
   deletePhotoDataUrl,
   getGeminiApiKey,
@@ -93,6 +103,7 @@ import {
   calculateColorHarmony,
   cleanGarmentTitleForName,
   detectBrowserLocationAndForecast,
+  diagnoseMissingPieces,
   localPlaceName,
   displayCategory,
   displayColor,
@@ -223,8 +234,57 @@ let forecastSeq = 0;
 let currentTab = 0;
 let isDraggingWardrobeCard = false;
 let justDraggedWardrobeCard = false;
-let shuffledMenLooks = shuffleArray(VERIFIED_MEN_LOOKS);
-let shuffledWomenLooks = shuffleArray(VERIFIED_WOMEN_LOOKS);
+let activeLookbookCatalog = {
+  items: getBuiltinFallbackLooks(),
+  origin: 'BUILTIN_FALLBACK',
+  fetchedAtMs: 0,
+  catalogVersion: 0
+};
+let isRefreshingLookbook = false;
+let shuffledMenLooks = shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'MEN'));
+let shuffledWomenLooks = shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'WOMEN'));
+
+function rebuildLookbookGenderPools() {
+  const men = getLooksForGender(activeLookbookCatalog.items, 'MEN');
+  const women = getLooksForGender(activeLookbookCatalog.items, 'WOMEN');
+  shuffledMenLooks = shuffleArray(men);
+  shuffledWomenLooks = shuffleArray(women);
+}
+
+async function syncCuratedLookbookAsync() {
+  if (isRefreshingLookbook) return;
+  isRefreshingLookbook = true;
+  try {
+    const cached = await readCachedCuratedCatalog();
+    if (cached?.hasLiveSync && activeLookbookCatalog.origin === 'BUILTIN_FALLBACK') {
+      activeLookbookCatalog = {
+        items: cached.items,
+        origin: 'CACHE',
+        fetchedAtMs: cached.fetchedAtMs,
+        catalogVersion: cached.catalogVersion ?? 0
+      };
+      rebuildLookbookGenderPools();
+      if (currentTab === 3) renderInspirationTab();
+    }
+    const prevOrigin = activeLookbookCatalog.origin;
+    const prevItems = activeLookbookCatalog.items;
+    const prevVersion = activeLookbookCatalog.catalogVersion ?? 0;
+    const resolved = await loadCuratedLookbook();
+    if (prevOrigin === 'LIVE' && resolved.origin === 'CACHE' && (resolved.catalogVersion ?? 0) === prevVersion) {
+      return;
+    }
+    const itemsChanged = resolved.items.length !== prevItems.length
+      || (resolved.catalogVersion ?? 0) !== prevVersion
+      || (prevOrigin === 'BUILTIN_FALLBACK' && resolved.origin !== 'BUILTIN_FALLBACK');
+    activeLookbookCatalog = resolved;
+    if (itemsChanged) {
+      rebuildLookbookGenderPools();
+      if (currentTab === 3) renderInspirationTab();
+    }
+  } finally {
+    isRefreshingLookbook = false;
+  }
+}
 let moodCardExpanded = false;
 let selectedOutfitMood = 'chill';
 let moodShuffleNonce = 0;
@@ -365,6 +425,8 @@ let selectedDayIdx = 0;
 let manualWeatherOverride = null;
 let outfitRefreshNonce = 0;
 let currentOutfitSuggestions = [];
+const outfitRecentSignatures = [];
+const outfitLastPrimaryIds = new Set();
 
 function resolveInitialLookGender() {
   if (appState?.lookGender === 'MEN' || appState?.lookGender === 'WOMEN') {
@@ -806,8 +868,8 @@ function switchTab(tabIdx, { fromHistory = false, swipeDir = null, fromDock = fa
     triggerDockSnowShake();
   }
   if (currentTab === 3 && next !== prevTab) {
-    shuffledMenLooks = shuffleArray(VERIFIED_MEN_LOOKS);
-    shuffledWomenLooks = shuffleArray(VERIFIED_WOMEN_LOOKS);
+    rebuildLookbookGenderPools();
+    syncCuratedLookbookAsync();
   }
   tabReturnScrollY[next] = 0;
   const dockEl = document.getElementById('bottomDock');
@@ -3422,12 +3484,23 @@ function renderOutfitsTab() {
         items: suggestionPool,
         weather: activeCond,
         targetDayLabel: day.label,
+        recentSignatures: outfitRecentSignatures,
+        lastUsedPrimaryIds: outfitLastPrimaryIds,
         count: 3,
         lang,
         genderPref: activeGenderPref(),
         flatteringColors: flatSet
       })
     : [];
+  const outfitMissingDiag = currentOutfitSuggestions.length === 0
+    ? diagnoseMissingPieces({
+        items: suggestionPool,
+        weather: activeCond,
+        mood: null,
+        lang,
+        genderPref: activeGenderPref()
+      })
+    : null;
 
   const prevMoodSig = moodShuffleNonce > 0 && currentMoodSuggestion?.mood === selectedOutfitMood
     ? currentMoodSuggestion.signature
@@ -3501,9 +3574,21 @@ function renderOutfitsTab() {
               </button>
             `).join('')}
           </div>
-          ${!currentMoodSuggestion ? `
-            <div class="muted-note">${localizedText(lang, 'Moduna göre akıllı öneri için dolabına en az 2 parça ekle.', 'Add at least 2 items to your closet to get mood-based picks.', 'Füge mindestens 2 Teile hinzu, um Mood-Outfits zu erhalten.', 'Ajoutez au moins 2 pièces pour des tenues selon votre humeur.', 'Añade al menos 2 prendas para recomendaciones por estado de ánimo.', '添加至少 2 件衣物即可获取心情穿搭推荐。')}</div>
-          ` : `
+          ${!currentMoodSuggestion ? (() => {
+            const mDiag = diagnoseMissingPieces({
+              items: suggestionPool,
+              weather: activeCond,
+              mood: selectedOutfitMood,
+              lang,
+              genderPref: activeGenderPref()
+            });
+            return `
+              <div class="mood-outfit-panel" style="gap:4px;">
+                <strong style="font-size:13.5px; color:var(--ink);">${esc(mDiag.title)}</strong>
+                <div class="muted-note" style="font-size:12px;">${esc(mDiag.message)}</div>
+              </div>
+            `;
+          })() : `
             <div class="mood-outfit-panel" id="oMoodOutfitPanel">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                 <div style="min-width:0; flex:1;">
@@ -3589,10 +3674,10 @@ function renderOutfitsTab() {
         </div>
       </div>
 
-      ${closet.length < 2 ? `
+      ${closet.length < 2 || currentOutfitSuggestions.length === 0 ? `
         <div class="card" style="padding:22px;">
-          <h3 style="margin:0 0 6px; font-size:16px;">${esc(st.needTwoItemsTitle)}</h3>
-          <p class="muted-note" style="margin:0;">${esc(st.needTwoItemsBody)}</p>
+          <h3 style="margin:0 0 6px; font-size:16px;">${esc(outfitMissingDiag?.title || st.needTwoItemsTitle)}</h3>
+          <p class="muted-note" style="margin:0;">${esc(outfitMissingDiag?.message || st.needTwoItemsBody)}</p>
         </div>
       ` : currentOutfitSuggestions.map((sug, sIdx) => `
         <div class="card" data-open-sug="${sIdx}" style="cursor:pointer;">
@@ -3694,6 +3779,7 @@ function renderOutfitsTab() {
     trackFeature('surprise_outfit');
     const pick = suggestOutfits({ items: suggestionPool, weather: activeCond, targetDayLabel: localizedText(lang, 'Sürpriz', 'Surprise'), count: 1, lang, genderPref: activeGenderPref(), flatteringColors: flatSet })[0];
     if (pick) openOutfitBuilderModal({ title: pick.title, initialItems: pick.items, existingOutfitId: null });
+    else showToast(diagnoseMissingPieces({ items: suggestionPool, weather: activeCond, lang, genderPref: activeGenderPref() }).title);
   });
   document.getElementById('oCreateBtn')?.addEventListener('click', () => {
     triggerCreateOutfitFlow();
@@ -4565,27 +4651,40 @@ function renderInspirationTab() {
   }
   const st = S();
   const lang = getLang();
+  const menPool = getLooksForGender(activeLookbookCatalog.items, 'MEN');
+  const womenPool = getLooksForGender(activeLookbookCatalog.items, 'WOMEN');
   const looksPool = lookGender === 'WOMEN' ? shuffledWomenLooks : shuffledMenLooks;
   const filtered = filterLookbookItems(looksPool, lookCategory, lookSeason);
   const closet = (appState.items || []).filter((i) => !i.isWishlist);
   const faceUrl = safeImgSrc(photoMap.get('user_face_photo'));
+
+  const totalCatalogCount = activeLookbookCatalog.items.length;
+  const totalCountLabel = localizedText(
+    lang,
+    `${totalCatalogCount}+ Kombin`,
+    `${totalCatalogCount}+ Outfits`,
+    `${totalCatalogCount}+ Outfits`,
+    `${totalCatalogCount}+ Tenues`,
+    `${totalCatalogCount}+ Outfits`,
+    `${totalCatalogCount}+ 穿搭`
+  );
 
   mainContent.innerHTML = `
     <div class="screen-pad">
       <div class="page-header">
         <div style="min-width:0; flex:1;">
           <h2 class="page-title"><span class="winter-title-wrap">${localizedText(lang, 'Kombin İlhamı', 'Outfit Inspiration', 'Outfit-Inspiration', 'Inspiration Tenues', 'Inspiración Outfits', '穿搭灵感')}${santaHatBadgeHtml()}</span></h2>
-          <p class="page-subtitle" id="lSubCount">${esc(st.inspirationSubtitle)} · ${filtered.length}</p>
+          <p class="page-subtitle" id="lSubCount">${esc(st.inspirationSubtitle)} · ${esc(totalCountLabel)}</p>
         </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
           <button type="button" class="icon-btn" id="lSettingsBtn" title="${esc(st.settingsTitle)}">${svgIcon('settings', 22)}</button>
         </div>
       </div>
 
       <div class="inspiration-controls-stack">
         <div class="seg-toggle" id="lGenderToggle">
-          <button type="button" class="seg-btn ${lookGender === 'MEN' ? 'active' : ''}" id="lMenBtn">${svgIcon('male', 16)} ${localizedText(lang, 'Erkek', 'Men')} (${VERIFIED_MEN_LOOKS.length})</button>
-          <button type="button" class="seg-btn ${lookGender === 'WOMEN' ? 'active' : ''}" id="lWomenBtn">${svgIcon('female', 16)} ${localizedText(lang, 'Kadın', 'Women')} (${VERIFIED_WOMEN_LOOKS.length})</button>
+          <button type="button" class="seg-btn ${lookGender === 'MEN' ? 'active' : ''}" id="lMenBtn">${svgIcon('male', 16)} ${localizedText(lang, 'Erkek', 'Men')} (${menPool.length})</button>
+          <button type="button" class="seg-btn ${lookGender === 'WOMEN' ? 'active' : ''}" id="lWomenBtn">${svgIcon('female', 16)} ${localizedText(lang, 'Kadın', 'Women')} (${womenPool.length})</button>
         </div>
 
         <div class="card face-card" id="lFaceCard">
@@ -4637,8 +4736,8 @@ function renderInspirationTab() {
         <button type="button" class="discovery-bar" id="lSwipeDiscoveryBtn">
           <span class="discovery-bar-left">${svgIcon('autoAwesome', 18)} ${localizedText(lang, 'Stil Keşfi · Kaydır & Beğen', 'Style Discovery · Swipe Looks', 'Style Discovery · Wischen', 'Découverte Style · Swiper', 'Descubre Estilo · Desliza', '风格发现 · 滑动挑选')}</span>
           <span class="discovery-bar-right">
-            <span style="color:var(--ink);">❤️ ${(appState.likedLookIds || []).length}</span>
-            <span style="color:var(--ink-muted);">✕ ${(appState.dislikedLookIds || []).length}</span>
+            <span class="discovery-bar-stat is-like">${svgIcon('favoriteRounded', 13)}<span>${filterLooksMatchingIds(activeLookbookCatalog.items, appState.likedLookIds).length}</span></span>
+            <span class="discovery-bar-stat is-pass">${svgIcon('closeRounded', 13)}<span>${filterLooksMatchingIds(activeLookbookCatalog.items, appState.dislikedLookIds).length}</span></span>
           </span>
         </button>
 
@@ -4671,7 +4770,7 @@ function renderInspirationTab() {
   const renderLookCardsOnly = () => {
     const activeFiltered = filterLookbookItems(looksPool, lookCategory, lookSeason);
     const subEl = document.getElementById('lSubCount');
-    if (subEl) subEl.textContent = `${st.inspirationSubtitle} · ${activeFiltered.length}`;
+    if (subEl) subEl.textContent = `${st.inspirationSubtitle} · ${totalCountLabel}`;
     const host = document.getElementById('lCardsHost');
     if (!host) return;
     host.innerHTML = activeFiltered.map((look) => {
@@ -4700,7 +4799,7 @@ function renderInspirationTab() {
                 ${look.colorDots.map((hex) => `<span class="color-dot" style="width:12px; height:12px; background:${sanitizeHexColor(hex)};"></span>`).join('')}
               </div>
             </div>
-            <div class="accent-note" style="font-weight:500;">${esc(lPal)}</div>
+            <div class="accent-note" style="font-weight:500;">${esc(lPal)}${look.minTempC != null && look.maxTempC != null ? ` · ${look.minTempC}°–${look.maxTempC}°C` : ''}</div>
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${pieces.map((p) => `<div class="muted-note" style="display:flex; align-items:center; gap:6px;">${svgIcon('autoAwesome', 12)} <span>${esc(p)}</span></div>`).join('')}
             </div>
@@ -4739,14 +4838,20 @@ function renderInspirationTab() {
   document.getElementById('lMenBtn')?.addEventListener('click', () => {
     if (catRowEl) lookCatScrollLeft = catRowEl.scrollLeft;
     if (seaRowEl) lookSeasonScrollLeft = seaRowEl.scrollLeft;
-    setLookGender('MEN');
-    renderInspirationTab();
+    if (lookGender !== 'MEN') {
+      shuffledMenLooks = shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'MEN'));
+      setLookGender('MEN');
+      renderInspirationTab();
+    }
   });
   document.getElementById('lWomenBtn')?.addEventListener('click', () => {
     if (catRowEl) lookCatScrollLeft = catRowEl.scrollLeft;
     if (seaRowEl) lookSeasonScrollLeft = seaRowEl.scrollLeft;
-    setLookGender('WOMEN');
-    renderInspirationTab();
+    if (lookGender !== 'WOMEN') {
+      shuffledWomenLooks = shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'WOMEN'));
+      setLookGender('WOMEN');
+      renderInspirationTab();
+    }
   });
   document.getElementById('lSwipeDiscoveryBtn')?.addEventListener('click', openSwipeDiscoveryModal);
   document.querySelectorAll('#lCatChips [data-lc]').forEach((b) => b.addEventListener('click', () => {
@@ -4864,12 +4969,17 @@ function openLookDetailModal(look) {
     title: lTitle,
     fullscreen: true,
     bodyHtml: `
-      <div style="position:relative; border-radius:var(--card-radius); overflow:hidden; height:290px; background:var(--secondary);">
-        <img src="${safeLookbookImgSrc(look.imageUrl)}" alt="${esc(lTitle)}" style="width:100%; height:100%; object-fit:cover;" />
-        <span class="look-badge-tr" style="top:12px; left:12px; right:auto;">${harmonyBadgeHtml(look.harmonyPercent, lang)}</span>
-        ${detailSkinMatch !== null ? `<span class="look-skin-badge">${localizedText(lang, 'Ten Uyumu', 'Skin Match', 'Hautton', 'Teint', 'Tono', '肤色匹配')} %${detailSkinMatch}</span>` : ''}
+      <div class="look-detail-media">
+        <div class="look-detail-badges">
+          <span class="look-badge-tr">${harmonyBadgeHtml(look.harmonyPercent, lang)}</span>
+          ${detailSkinMatch !== null ? `<span class="look-skin-badge">${localizedText(lang, 'Ten Uyumu', 'Skin Match', 'Hautton', 'Teint', 'Tono', '肤色匹配')} %${detailSkinMatch}</span>` : ''}
+        </div>
+        <div class="look-detail-img-wrap">
+          <img class="look-detail-img" src="${safeLookbookImgSrc(look.imageUrl)}" alt="${esc(lTitle)}" />
+        </div>
       </div>
       <div class="accent-note">${esc(lPal)}</div>
+      ${look.minTempC != null && look.maxTempC != null ? `<div class="muted-note" style="font-size:12px;">${esc(displaySeason(look.season, lang))} · ${look.minTempC}°C – ${look.maxTempC}°C${look.isUnisex ? ' · Unisex' : ''}</div>` : ''}
       ${lTip ? `<div class="muted-note" style="font-size:12.5px; line-height:1.45;">${esc(lTip)}</div>` : ''}
       <div class="section-title" style="margin:4px 0 0;">${localizedText(lang, 'Kombin Parçaları & Benzer Ürün Ara', 'Pieces & Find Similar Products')}</div>
       <div id="ldPieces" style="display:flex; flex-direction:column; gap:8px;"></div>
@@ -4933,78 +5043,116 @@ function openSwipeDiscoveryModal() {
         panel.innerHTML = `
           <div class="discovery-modal-shell">
             <div class="discovery-modal-header">
-              <div style="min-width:0; flex:1;">
-                <h3 class="discovery-modal-title">${localizedText(lang, '✨ Stil Keşfi', '✨ Style Discovery', '✨ Style Discovery', '✨ Découverte Style', '✨ Descubre Estilo', '✨ 风格发现')}</h3>
-                <div class="discovery-modal-sub">${localizedText(lang, 'Sağa kaydır beğen ❤️ · Sola kaydır geç ✕', 'Swipe right to like ❤️ · Left to pass ✕', 'Rechts wischen: Like ❤️ · Links: Nein ✕', "Droite : J'aime ❤️ · Gauche : Passer ✕", 'Derecha: Me gusta ❤️ · Izquierda: Pasar ✕', '右滑喜欢 ❤️ · 左滑跳过 ✕')}</div>
+              <div class="discovery-modal-heading">
+                <div class="discovery-title-row">
+                  <span class="discovery-title-badge" aria-hidden="true">${svgIcon('autoAwesome', 16)}</span>
+                  <h3 class="discovery-modal-title">${localizedText(lang, 'Stil Keşfi', 'Style Discovery', 'Style Discovery', 'Découverte Style', 'Descubre Estilo', '风格发现')}</h3>
+                </div>
+                <div class="discovery-modal-sub">
+                  <span class="discovery-sub-item is-like">${svgIcon('favoriteRounded', 12)}<span>${localizedText(lang, 'Sağa beğen', 'Swipe right: like', 'Rechts: Like', "Droite : J'aime", 'Derecha: Gustar', '右滑喜欢')}</span></span>
+                  <span class="discovery-sub-dot" aria-hidden="true">·</span>
+                  <span class="discovery-sub-item is-pass">${svgIcon('closeRounded', 12)}<span>${localizedText(lang, 'Sola geç', 'Left: pass', 'Links: Nein', 'Gauche : Passer', 'Izquierda: Pasar', '左滑跳过')}</span></span>
+                </div>
               </div>
-              <button type="button" class="btn-icon-ghost" id="swClose" aria-label="Kapat">${svgIcon('close', 22)}</button>
+              <button type="button" class="discovery-close-btn" id="swClose" aria-label="${localizedText(lang, 'Kapat', 'Close')}">${svgIcon('closeRounded', 18)}</button>
             </div>
             <div class="chip-row flush" id="swGenderRow">
               <button type="button" class="chip-pill ${lookGender === 'MEN' ? 'selected' : ''}" data-g="MEN">${localizedText(lang, 'Erkek', 'Men')}</button>
               <button type="button" class="chip-pill ${lookGender === 'WOMEN' ? 'selected' : ''}" data-g="WOMEN">${localizedText(lang, 'Kadın', 'Women')}</button>
             </div>
-            <div class="chip-row flush" id="swTabs">
-              <button type="button" class="chip-pill selected" data-st="DECK" id="swDeckTabBtn">${localizedText(lang, 'Keşfet', 'Discover')} (0)</button>
-              <button type="button" class="chip-pill" data-st="LIKED">❤️ ${localizedText(lang, 'Beğendiklerim', 'Liked', 'Favoriten', 'Aimés', 'Me gusta', '喜欢')} (<span id="swLikeCnt">0</span>)</button>
-              <button type="button" class="chip-pill" data-st="DISLIKED">✕ ${localizedText(lang, 'Geçtiklerim', 'Passed', 'Übersprungen', 'Passés', 'Pasados', '跳过')} (<span id="swDisCnt">0</span>)</button>
+            <div class="discovery-seg-tabs" id="swTabs" role="tablist">
+              <button type="button" class="discovery-seg-btn is-deck selected" data-st="DECK" role="tab" aria-selected="true" id="swDeckTabBtn">
+                <span class="discovery-seg-ico">${svgIcon('explore', 14)}</span>
+                <span class="discovery-seg-label">${localizedText(lang, 'Keşfet', 'Discover', 'Entdecken', 'Découvrir', 'Explorar', '发现')}</span>
+                <span class="discovery-seg-count" id="swDeckCnt">0</span>
+              </button>
+              <button type="button" class="discovery-seg-btn is-liked" data-st="LIKED" role="tab" aria-selected="false">
+                <span class="discovery-seg-ico" id="swLikeTabIco">${svgIcon('favoriteBorderRounded', 14)}</span>
+                <span class="discovery-seg-label">${localizedText(lang, 'Beğendiklerim', 'Liked', 'Favoriten', 'Aimés', 'Me gusta', '喜欢')}</span>
+                <span class="discovery-seg-count" id="swLikeCnt">0</span>
+              </button>
+              <button type="button" class="discovery-seg-btn is-passed" data-st="DISLIKED" role="tab" aria-selected="false">
+                <span class="discovery-seg-ico">${svgIcon('closeRounded', 14)}</span>
+                <span class="discovery-seg-label">${localizedText(lang, 'Geçtiklerim', 'Passed', 'Übersprungen', 'Passés', 'Pasados', '跳过')}</span>
+                <span class="discovery-seg-count" id="swDisCnt">0</span>
+              </button>
             </div>
             <div class="discovery-modal-body" id="swBody"></div>
           </div>
         `;
       }
 
-      const activePool = () => (lookGender === 'WOMEN' ? shuffledWomenLooks : shuffledMenLooks);
+      let discoveryDecks = {
+        MEN: shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'MEN')),
+        WOMEN: shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'WOMEN'))
+      };
+      const activePool = () => (lookGender === 'WOMEN' ? discoveryDecks.WOMEN : discoveryDecks.MEN);
 
       const recordSwipe = (lookId, liked, pushUndo = true) => {
+        const allLooks = activeLookbookCatalog.items;
         const likes = new Set(appState.likedLookIds || []);
         const dislikes = new Set(appState.dislikedLookIds || []);
+        const matched = allLooks.find((it) => it.id === lookId || lookIdentityKeys(it).has(lookId));
         if (pushUndo && liked !== null) {
-          undoStack.push({ id: lookId, prevLiked: likes.has(lookId) ? true : (dislikes.has(lookId) ? false : null) });
+          const wasLiked = matched ? isLookInIdSet(matched, likes) : likes.has(lookId);
+          const wasDisliked = matched ? isLookInIdSet(matched, dislikes) : dislikes.has(lookId);
+          undoStack.push({ id: matched?.id || lookId, prevLiked: wasLiked ? true : (wasDisliked ? false : null) });
         }
-        likes.delete(lookId);
-        dislikes.delete(lookId);
-        if (liked === true) likes.add(lookId);
-        else if (liked === false) dislikes.add(lookId);
-        appState.likedLookIds = [...likes];
-        appState.dislikedLookIds = [...dislikes];
+        const nextSets = applyLookSwipeToSets(lookId, liked, allLooks, likes, dislikes);
+        appState.likedLookIds = nextSets.likedLookIds;
+        appState.dislikedLookIds = nextSets.dislikedLookIds;
         commitState();
         renderBody();
       };
 
       const renderBody = () => {
+        const allLooks = activeLookbookCatalog.items;
         const pool = activePool();
         const likes = new Set(appState.likedLookIds || []);
         const dislikes = new Set(appState.dislikedLookIds || []);
-        const remaining = pool.filter((l) => !likes.has(l.id) && !dislikes.has(l.id));
+        const likedLooks = filterLooksMatchingIds(allLooks, likes);
+        const dislikedLooks = filterLooksMatchingIds(allLooks, dislikes);
+        const remaining = pool.filter((l) => !isLookInIdSet(l, likes) && !isLookInIdSet(l, dislikes));
 
-        const deckBtn = modalEl.querySelector('#swDeckTabBtn');
-        if (deckBtn) deckBtn.textContent = `${localizedText(lang, 'Keşfet', 'Discover', 'Entdecken', 'Découvrir', 'Explorar', '发现')} (${remaining.length})`;
-        modalEl.querySelector('#swLikeCnt').textContent = String(likes.size);
-        modalEl.querySelector('#swDisCnt').textContent = String(dislikes.size);
+        const deckCnt = modalEl.querySelector('#swDeckCnt');
+        if (deckCnt) deckCnt.textContent = String(remaining.length);
+        const likeCnt = modalEl.querySelector('#swLikeCnt');
+        if (likeCnt) likeCnt.textContent = String(likedLooks.length);
+        const disCnt = modalEl.querySelector('#swDisCnt');
+        if (disCnt) disCnt.textContent = String(dislikedLooks.length);
+        const likeTabIco = modalEl.querySelector('#swLikeTabIco');
+        if (likeTabIco) likeTabIco.innerHTML = svgIcon(subTab === 'LIKED' ? 'favoriteRounded' : 'favoriteBorderRounded', 14);
         modalEl.querySelectorAll('#swGenderRow [data-g]').forEach((b) => b.classList.toggle('selected', b.dataset.g === lookGender));
-        modalEl.querySelectorAll('#swTabs [data-st]').forEach((b) => b.classList.toggle('selected', b.dataset.st === subTab));
+        modalEl.querySelectorAll('#swTabs [data-st]').forEach((b) => {
+          const isActive = b.dataset.st === subTab;
+          b.classList.toggle('selected', isActive);
+          b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
 
         const body = modalEl.querySelector('#swBody');
         if (subTab === 'DECK') {
           if (remaining.length === 0) {
             body.innerHTML = `
-              <div class="card" style="flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:26px; gap:12px;">
-                <span style="color:var(--accent);">${svgIcon('autoAwesome', 36)}</span>
-                <strong style="font-size:17px;">${localizedText(lang, 'Bu kategorideki tüm kombinleri keşfettin!', "You've swiped through every look here!")}</strong>
-                <span class="muted-note">${localizedText(lang, 'Beğendiklerini görebilir ya da listeyi sıfırlayıp yeniden keşfedebilirsin.', 'View your liked outfits or reset to discover again.')}</span>
-                <div class="btn-row" style="width:auto;">
-                  <button type="button" class="btn-secondary btn-sm" id="swGoLikedBtn">❤️ ${likes.size}</button>
-                  <button type="button" class="btn-primary btn-sm" id="swResetDeck">${svgIcon('refresh', 15)} ${localizedText(lang, 'Yeniden Karıştır', 'Shuffle Again')}</button>
+              <div class="discovery-empty-card">
+                <span class="discovery-empty-icon is-accent">${svgIcon('autoAwesome', 28)}</span>
+                <strong class="discovery-empty-title">${localizedText(lang, 'Bu kategorideki tüm kombinleri keşfettin!', "You've swiped through every look here!")}</strong>
+                <span class="muted-note discovery-empty-text">${localizedText(lang, 'Beğendiklerini görebilir ya da listeyi sıfırlayıp yeniden keşfedebilirsin.', 'View your liked outfits or reset to discover again.')}</span>
+                <div class="discovery-empty-actions">
+                  <button type="button" class="discovery-mini-chip is-like" id="swGoLikedBtn">${svgIcon('favoriteRounded', 14, 'mini-chip-ico')}<span>${likedLooks.length}</span></button>
+                  <button type="button" class="btn-primary btn-sm discovery-reset-pill" id="swResetDeck">${svgIcon('replay', 15)}<span>${localizedText(lang, 'Yeniden Karıştır', 'Shuffle Again')}</span></button>
                 </div>
               </div>
             `;
             body.querySelector('#swGoLikedBtn')?.addEventListener('click', () => { subTab = 'LIKED'; renderBody(); });
             body.querySelector('#swResetDeck')?.addEventListener('click', () => {
-              const ids = new Set(pool.map((x) => x.id));
-              appState.likedLookIds = (appState.likedLookIds || []).filter((id) => !ids.has(id));
-              appState.dislikedLookIds = (appState.dislikedLookIds || []).filter((id) => !ids.has(id));
-              if (lookGender === 'WOMEN') shuffledWomenLooks = shuffleArray(VERIFIED_WOMEN_LOOKS);
-              else shuffledMenLooks = shuffleArray(VERIFIED_MEN_LOOKS);
+              const idsToClear = new Set();
+              for (const item of pool) {
+                for (const key of lookIdentityKeys(item)) idsToClear.add(key);
+              }
+              appState.likedLookIds = (appState.likedLookIds || []).filter((id) => !idsToClear.has(id));
+              appState.dislikedLookIds = (appState.dislikedLookIds || []).filter((id) => !idsToClear.has(id));
+              if (lookGender === 'WOMEN') discoveryDecks.WOMEN = shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'WOMEN'));
+              else discoveryDecks.MEN = shuffleArray(getLooksForGender(activeLookbookCatalog.items, 'MEN'));
               undoStack.length = 0;
               commitState();
               renderBody();
@@ -5022,8 +5170,8 @@ function openSwipeDiscoveryModal() {
             <div class="swipe-stage">
               <div class="swipe-card" id="swCard">
                 <img src="${safeLookbookImgSrc(topLook.imageUrl)}" alt="${esc(lTitle)}" />
-                <span class="swipe-stamp like" id="swStampLike">${localizedText(lang, 'BEĞENDİM ❤️', 'LIKED ❤️')}</span>
-                <span class="swipe-stamp nope" id="swStampNope">${localizedText(lang, 'GEÇ ✕', 'PASS ✕')}</span>
+                <span class="swipe-stamp like" id="swStampLike">${svgIcon('favoriteRounded', 15)}<span>${localizedText(lang, 'BEĞENDİM', 'LIKED', 'GEFÄLLT', "J'AIME", 'ME GUSTA', '喜欢')}</span></span>
+                <span class="swipe-stamp nope" id="swStampNope">${svgIcon('closeRounded', 15)}<span>${localizedText(lang, 'GEÇ', 'PASS', 'NEIN', 'PASSER', 'PASAR', '跳过')}</span></span>
                 <div class="swipe-overlay-card">
                   <div class="swipe-overlay-top">
                     <span class="swipe-overlay-cat">${esc(catLabel)}</span>
@@ -5035,9 +5183,9 @@ function openSwipeDiscoveryModal() {
               </div>
             </div>
             <div class="discovery-actions-bar">
-              <button type="button" class="btn-swipe-pass" id="swDislikeBtn">✕ ${localizedText(lang, 'Geç', 'Pass', 'Nein', 'Passer', 'Pasar', '跳过')}</button>
-              <button type="button" class="btn-swipe-undo" id="swUndoBtn" ${undoStack.length === 0 ? 'disabled' : ''} aria-label="${localizedText(lang, 'Geri Al', 'Undo')}">${svgIcon('refresh', 20)}</button>
-              <button type="button" class="btn-swipe-like" id="swLikeBtn">❤️ ${localizedText(lang, 'Beğen', 'Like', 'Like', "J'aime", 'Gustar', '喜欢')}</button>
+              <button type="button" class="btn-swipe-pass" id="swDislikeBtn">${svgIcon('closeRounded', 18, 'btn-swipe-ico')}<span>${localizedText(lang, 'Geç', 'Pass', 'Nein', 'Passer', 'Pasar', '跳过')}</span></button>
+              <button type="button" class="btn-swipe-undo" id="swUndoBtn" ${undoStack.length === 0 ? 'disabled' : ''} aria-label="${localizedText(lang, 'Geri Al', 'Undo', 'Zurück', 'Annuler', 'Deshacer', '撤销')}">${svgIcon('replay', 19)}</button>
+              <button type="button" class="btn-swipe-like" id="swLikeBtn">${svgIcon('favoriteRounded', 18, 'btn-swipe-ico')}<span>${localizedText(lang, 'Beğen', 'Like', 'Like', "J'aime", 'Gustar', '喜欢')}</span></button>
             </div>
           `;
 
@@ -5102,40 +5250,82 @@ function openSwipeDiscoveryModal() {
             if (last) recordSwipe(last.id, last.prevLiked, false);
           });
         } else {
-          const allLooks = [...VERIFIED_MEN_LOOKS, ...VERIFIED_WOMEN_LOOKS];
-          const targetIds = subTab === 'LIKED' ? likes : dislikes;
-          const list = allLooks.filter((l) => targetIds.has(l.id));
+          const isLikedList = subTab === 'LIKED';
+          const list = isLikedList ? likedLooks : dislikedLooks;
           if (list.length === 0) {
-            body.innerHTML = `<div class="card"><p class="muted-note" style="margin:0; text-align:center;">${localizedText(lang, 'Henüz kombin yok.', 'No items here yet.')}</p></div>`;
+            const emptyText = isLikedList
+              ? localizedText(lang, "Henüz beğendiğin kombin yok. Keşfet'ten sağa kaydır!", 'No liked looks yet. Swipe right in Discover!', 'Noch keine Favoriten. Wische nach rechts!', 'Aucun look aimé. Glissez à droite !', 'Aún sin favoritos. ¡Desliza a la derecha!', '暂无喜欢的穿搭，去“发现”右滑收藏吧！')
+              : localizedText(lang, 'Geçtiğin kombin bulunmuyor.', 'No passed looks.', 'Keine übersprungenen Looks.', 'Aucun look passé.', 'Sin looks pasados.', '暂无跳过的穿搭。');
+            body.innerHTML = `
+              <div class="discovery-empty-card">
+                <span class="discovery-empty-icon ${isLikedList ? 'is-like' : 'is-neutral'}">${svgIcon(isLikedList ? 'favoriteBorderRounded' : 'explore', 20)}</span>
+                <p class="muted-note discovery-empty-text">${emptyText}</p>
+              </div>
+            `;
             return;
           }
           body.innerHTML = `
             <div class="discovery-scroll-list">
               ${list.map((l) => `
-                <div class="card" style="padding:10px; display:flex; align-items:center; gap:10px;">
-                  <img src="${safeLookbookImgSrc(l.imageUrl)}" data-ins="${esc(l.id)}" style="width:60px; height:76px; border-radius:10px; object-fit:cover; cursor:pointer;" />
-                  <div style="flex:1; min-width:0; cursor:pointer;" data-ins="${esc(l.id)}">
-                    <strong style="font-size:13px; display:block;">${esc(lang === 'TR' ? l.trTitle : l.enTitle)}</strong>
-                    <span class="muted-note">${esc(lang === 'TR' ? l.trPalette : l.enPalette)}</span>
+                <div class="discovery-history-card" data-ins="${esc(l.id)}">
+                  <img class="discovery-history-thumb" src="${safeLookbookImgSrc(l.imageUrl)}" alt="${esc(lang === 'TR' ? l.trTitle : l.enTitle)}" />
+                  <div class="discovery-history-content">
+                    <div class="discovery-history-meta">
+                      <strong class="discovery-history-title">${esc(lang === 'TR' ? l.trTitle : l.enTitle)}</strong>
+                      <span class="discovery-history-pal">${esc(lang === 'TR' ? l.trPalette : l.enPalette)}</span>
+                    </div>
+                    <div class="discovery-history-actions">
+                      ${isLikedList ? `
+                        <button type="button" class="discovery-mini-chip is-pass" data-pass="${esc(l.id)}">
+                          ${svgIcon('closeRounded', 14, 'mini-chip-ico')}
+                          <span>${localizedText(lang, 'Çıkar', 'Remove', 'Entfernen', 'Retirer', 'Quitar', '移除')}</span>
+                        </button>
+                        <button type="button" class="discovery-mini-chip is-neutral" data-reset="${esc(l.id)}">
+                          ${svgIcon('replay', 14, 'mini-chip-ico')}
+                          <span>${localizedText(lang, 'Sıfırla', 'Reset', 'Reset', 'Reset', 'Reset', '重置')}</span>
+                        </button>
+                      ` : `
+                        <button type="button" class="discovery-mini-chip is-like" data-like="${esc(l.id)}">
+                          ${svgIcon('favoriteRounded', 14, 'mini-chip-ico')}
+                          <span>${localizedText(lang, 'Beğen', 'Like', 'Gefällt', 'Aimer', 'Gustar', '喜欢')}</span>
+                        </button>
+                        <button type="button" class="discovery-mini-chip is-neutral" data-reset="${esc(l.id)}">
+                          ${svgIcon('replay', 14, 'mini-chip-ico')}
+                          <span>${localizedText(lang, 'Sıfırla', 'Reset', 'Reset', 'Reset', 'Reset', '重置')}</span>
+                        </button>
+                      `}
+                    </div>
                   </div>
-                  <button type="button" class="chip-pill compact accent" data-mv="${esc(l.id)}">${subTab === 'LIKED' ? '✕' : '❤️'}</button>
                 </div>
               `).join('')}
             </div>
           `;
-          body.querySelectorAll('[data-ins]').forEach((el) => el.addEventListener('click', () => {
+          body.querySelectorAll('[data-ins]').forEach((el) => el.addEventListener('click', (e) => {
+            if (e.target.closest('button')) return;
             const found = allLooks.find((x) => x.id === el.dataset.ins);
             if (found) openLookDetailModal(found);
           }));
-          body.querySelectorAll('[data-mv]').forEach((b) => b.addEventListener('click', () => {
-            recordSwipe(b.dataset.mv, subTab !== 'LIKED', false);
+          body.querySelectorAll('[data-like]').forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            recordSwipe(b.dataset.like, true, false);
+          }));
+          body.querySelectorAll('[data-pass]').forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            recordSwipe(b.dataset.pass, false, false);
+          }));
+          body.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            recordSwipe(b.dataset.reset, null, false);
           }));
         }
       };
 
       modalEl.querySelectorAll('#swGenderRow [data-g]').forEach((b) => b.addEventListener('click', () => {
-        setLookGender(b.dataset.g);
-        renderBody();
+        if (b.dataset.g !== lookGender) {
+          setLookGender(b.dataset.g);
+          undoStack.length = 0;
+          renderBody();
+        }
       }));
       modalEl.querySelectorAll('#swTabs [data-st]').forEach((b) => b.addEventListener('click', () => {
         subTab = b.dataset.st;
@@ -6227,6 +6417,7 @@ async function bootstrap() {
   });
   window.__DOLABIM_BOOTED__ = true;
   loadForecastAsync();
+  syncCuratedLookbookAsync();
   startActivityPolling();
   initInboxNotifications();
   maybeRunBackgroundWishlistPriceCheck();

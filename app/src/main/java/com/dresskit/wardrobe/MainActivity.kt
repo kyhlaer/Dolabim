@@ -133,6 +133,8 @@ import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AppFeatureKey
 import com.dresskit.wardrobe.data.AppUpdateInfo
 import com.dresskit.wardrobe.data.AppUpdateManager
+import com.dresskit.wardrobe.data.CuratedLookbookService
+import com.dresskit.wardrobe.data.LookbookCatalog
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.OutfitRecommendationEngine
 import com.dresskit.wardrobe.data.PersonalColorAnalyzer
@@ -686,22 +688,14 @@ private fun DressKitApp(
     }
 
     fun recordLookSwipe(lookId: String, liked: Boolean?) {
-        val newLiked = likedLookIds.toMutableSet()
-        val newDisliked = dislikedLookIds.toMutableSet()
-        when (liked) {
-            true -> {
-                newLiked.add(lookId)
-                newDisliked.remove(lookId)
-            }
-            false -> {
-                newDisliked.add(lookId)
-                newLiked.remove(lookId)
-            }
-            null -> {
-                newLiked.remove(lookId)
-                newDisliked.remove(lookId)
-            }
-        }
+        val knownLooks = (CuratedLookbookService.peekMemoryCache()?.items ?: emptyList()) + LookbookCatalog.ALL_LOOKS
+        val (newLiked, newDisliked) = CuratedLookbookService.applyLookSwipeToSets(
+            lookId = lookId,
+            liked = liked,
+            allLooks = knownLooks,
+            currentLiked = likedLookIds,
+            currentDisliked = dislikedLookIds
+        )
         likedLookIds = newLiked
         dislikedLookIds = newDisliked
         appPrefs.edit()
@@ -1993,6 +1987,7 @@ private fun DressKitApp(
                             )
 
                             3 -> InspirationScreen(
+                                isActiveTab = pagerState.currentPage == 3,
                                 onOpenSettings = { showSettingsDialog = true },
                                 onOpenProfile = { social.showProfileHub = true },
                                 profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
@@ -3648,11 +3643,24 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.298",
+        version = "v1.43.299",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.298",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Sosyal akıştaki yorumları ve yanıtları beğenme, beğeni sayacı ve yorum beğenisi bildirimleri eklendi.",
+            "Kullanıcı adıyla giriş ve parola sıfırlama doğrulaması sunucu tarafına taşınarak hesap güvenliği artırıldı."
+        ),
+        bulletsEn = listOf(
+            "Added liking for comments and replies in the social feed, along with like counters and comment-like notifications.",
+            "Moved username sign-in and password reset verification to the server side for stronger account security."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.297",

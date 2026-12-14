@@ -3,6 +3,7 @@ package com.dresskit.wardrobe.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -57,13 +58,12 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Gif
 import androidx.compose.material.icons.outlined.Lock
@@ -98,6 +98,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,9 +110,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -132,21 +137,32 @@ import com.dresskit.wardrobe.data.AnimatedGifGenerator
 import com.dresskit.wardrobe.data.DirectMessageService
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.SocialProfileService
+import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.DmChatActivityState
 import com.dresskit.wardrobe.model.DmConversation
 import com.dresskit.wardrobe.model.DmGlobalPresence
 import com.dresskit.wardrobe.model.DmMessage
+import com.dresskit.wardrobe.model.DmMessageReaction
+import com.dresskit.wardrobe.model.DmPinnedMessage
+import com.dresskit.wardrobe.model.DmReactionOperation
 import com.dresskit.wardrobe.model.DmThreadSummary
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.Outfit
+import com.dresskit.wardrobe.model.PinDurationOption
+import com.dresskit.wardrobe.model.PinTimeUtils
 import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.DmPinnedMessagesBanner
+import com.dresskit.wardrobe.ui.components.DmPinnedMessagesListSheet
+import com.dresskit.wardrobe.ui.components.PinDurationPickerDialog
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -739,7 +755,22 @@ fun DirectMessageChatDialog(
     var showGifDrawer by remember { mutableStateOf(false) }
     var externalGifUrl by remember { mutableStateOf("") }
     var expandedTimeMsgId by remember { mutableStateOf<String?>(null) }
-    var actionMenuMsg by remember { mutableStateOf<DmMessage?>(null) }
+    var reactionsByMsgId by remember { mutableStateOf<Map<String, List<DmMessageReaction>>>(emptyMap()) }
+    val reactionTracker = remember(partnerUid) { DirectMessageService.DmReactionMutationTracker() }
+    var syncPollCycle by remember(partnerUid) { mutableIntStateOf(0) }
+    var heartAnimTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var reactionMenuTarget by remember { mutableStateOf<DmReactionAnchor?>(null) }
+    var reactionDetailsMsgId by remember { mutableStateOf<String?>(null) }
+    var dmPins by remember(partnerUid) { mutableStateOf<List<DmPinnedMessage>>(emptyList()) }
+    var pinClockMs by remember(partnerUid) { mutableStateOf(System.currentTimeMillis()) }
+    var bannerPinIndex by remember(partnerUid) { mutableIntStateOf(0) }
+    var showPinnedListSheet by remember(partnerUid) { mutableStateOf(false) }
+    var pinPickerTarget by remember(partnerUid) { mutableStateOf<DmMessage?>(null) }
+    var pinMutationBusy by remember(partnerUid) { mutableStateOf(false) }
+    var unpinningMsgId by remember(partnerUid) { mutableStateOf<String?>(null) }
+    var highlightedPinMsgId by remember(partnerUid) { mutableStateOf<String?>(null) }
+    var rootBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    val bubbleBoundsMap = remember { mutableMapOf<String, Rect>() }
     var editingMsg by remember { mutableStateOf<DmMessage?>(null) }
     var editMsgDraft by remember { mutableStateOf("") }
     var fullscreenPhotoId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -790,6 +821,184 @@ fun DirectMessageChatDialog(
         val active = voice.activeId
         if (active != null && messages.any { it.msgId == active && it.isDeleted }) voice.close()
     }
+    LaunchedEffect(messages, isBlockedByMe, hasBlockedMe) {
+        val deletedIds = messages.filter { it.isDeleted }.map { it.msgId }.toSet()
+        if (reactionMenuTarget?.message?.msgId in deletedIds || isBlockedByMe || hasBlockedMe) {
+            reactionMenuTarget = null
+        }
+        if (pinPickerTarget?.msgId in deletedIds || isBlockedByMe || hasBlockedMe) {
+            pinPickerTarget = null
+        }
+        if (reactionDetailsMsgId in deletedIds) reactionDetailsMsgId = null
+    }
+    LaunchedEffect(partnerUid) {
+        while (true) {
+            delay(30_000L)
+            pinClockMs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(highlightedPinMsgId) {
+        if (highlightedPinMsgId != null) {
+            delay(1400L)
+            highlightedPinMsgId = null
+        }
+    }
+    LaunchedEffect(heartAnimTarget) {
+        val target = heartAnimTarget ?: return@LaunchedEffect
+        delay(620L)
+        if (heartAnimTarget == target) heartAnimTarget = null
+    }
+
+    val deletedMsgIds = remember(messages) {
+        messages.filter { it.isDeleted }.map { it.msgId }.toSet()
+    }
+    val activeDmPins = remember(dmPins, deletedMsgIds, pinClockMs) {
+        DirectMessageService.filterActiveDmPins(dmPins, deletedMsgIds, pinClockMs)
+    }
+    val activePinMsgIds = remember(activeDmPins) {
+        activeDmPins.map { it.msgId }.toSet()
+    }
+    LaunchedEffect(activeDmPins.size) {
+        if (activeDmPins.isEmpty()) {
+            bannerPinIndex = 0
+            showPinnedListSheet = false
+        } else if (bannerPinIndex >= activeDmPins.size) {
+            bannerPinIndex = 0
+        }
+    }
+
+    fun jumpToPinnedMessage(pin: DmPinnedMessage, advanceBanner: Boolean = false) {
+        val idx = messages.indexOfFirst { it.msgId == pin.msgId && !it.isDeleted }
+        if (idx < 0) {
+            Toast.makeText(
+                context,
+                localizedText(lang, "Bu mesaj daha eski sohbet geçmişinde", "This message is in older chat history"),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (advanceBanner && activeDmPins.size > 1) {
+            bannerPinIndex = (bannerPinIndex + 1) % activeDmPins.size
+        }
+        highlightedPinMsgId = pin.msgId
+        scope.launch {
+            runCatching { listState.animateScrollToItem(idx) }
+        }
+    }
+
+    fun unpinDmPinItem(msgId: String) {
+        val cNow = conv ?: return
+        if (unpinningMsgId != null || pinMutationBusy) return
+        unpinningMsgId = msgId
+        scope.launch {
+            DirectMessageService.unpinDmMessage(context, cNow.convId, msgId)
+                .onSuccess {
+                    dmPins = dmPins.filterNot { it.msgId == msgId }
+                    Toast.makeText(
+                        context,
+                        localizedText(lang, "Sabitleme kaldırıldı", "Message unpinned"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.message ?: localizedText(lang, "Sabitleme kaldırılamadı", "Could not unpin"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            unpinningMsgId = null
+        }
+    }
+
+    fun openMessageMenu(msg: DmMessage, isMine: Boolean) {
+        if (msg.isDeleted) return
+        val canReact = DirectMessageService.canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)
+        val canPin = DirectMessageService.canPinDmMessage(conv, msg, isBlockedByMe, hasBlockedMe)
+        val hasActions = isMine || msg.text.isNotBlank() || canPin
+        if (!canReact && !hasActions) return
+        reactionMenuTarget = DmReactionAnchor(
+            message = msg,
+            isMine = isMine,
+            bubbleBoundsInRoot = bubbleBoundsMap[msg.msgId]
+        )
+    }
+
+    fun handleToggleReaction(msg: DmMessage, emoji: String, playHeartAnim: Boolean = false) {
+        val cNow = conv ?: return
+        if (myUid.isBlank()) return
+        val transition = DirectMessageService.applyOptimisticReaction(
+            currentMap = reactionsByMsgId,
+            conv = cNow,
+            msg = msg,
+            myUid = myUid,
+            emoji = emoji,
+            isBlockedByMe = isBlockedByMe,
+            hasBlockedMe = hasBlockedMe
+        ) ?: return
+
+        val seq = reactionTracker.begin(msg.msgId, reactionsByMsgId[msg.msgId].orEmpty(), myUid)
+        reactionsByMsgId = transition.nextMap
+        if (playHeartAnim &&
+            transition.operation == DmReactionOperation.UPSERT &&
+            emoji.trim() == DmMessageReaction.DEFAULT_DOUBLE_TAP_EMOJI
+        ) {
+            heartAnimTarget = msg.msgId to SystemClock.elapsedRealtime()
+        }
+
+        scope.launch {
+            try {
+                val res: Result<Unit> = when (transition.operation) {
+                    DmReactionOperation.UPSERT -> DirectMessageService.upsertReaction(
+                        context = context,
+                        conv = cNow,
+                        msg = msg,
+                        emoji = emoji,
+                        isBlockedByMe = isBlockedByMe,
+                        hasBlockedMe = hasBlockedMe,
+                        nowMs = transition.targetReaction?.updatedAtMs ?: System.currentTimeMillis()
+                    ).map { Unit }
+                    DmReactionOperation.DELETE -> DirectMessageService.deleteReaction(
+                        context = context,
+                        conv = cNow,
+                        msg = msg,
+                        isBlockedByMe = isBlockedByMe,
+                        hasBlockedMe = hasBlockedMe
+                    )
+                }
+                res.onSuccess {
+                    reactionTracker.markSuccess(msg.msgId, seq, transition.targetReaction)
+                }.onFailure { err ->
+                    if (reactionTracker.shouldRollbackOnFailure(msg.msgId, seq)) {
+                        reactionsByMsgId = DirectMessageService.rollbackOptimisticReaction(
+                            currentMap = reactionsByMsgId,
+                            msgId = msg.msgId,
+                            uid = myUid,
+                            previousReaction = reactionTracker.confirmedReactionFor(msg.msgId)
+                        )
+                    }
+                    if (err.message?.contains("403") == true) {
+                        scope.launch {
+                            DirectMessageService.fetchPairBlockStatus(context, partnerUid)
+                                .onSuccess { (byMe, againstMe) ->
+                                    isBlockedByMe = byMe
+                                    hasBlockedMe = againstMe
+                                    if (byMe || againstMe) reactionMenuTarget = null
+                                }
+                        }
+                    }
+                    val warn = if (err.message?.contains("429") == true) {
+                        localizedText(lang, "Çok fazla istek, lütfen biraz bekle", "Too many requests, please wait")
+                    } else {
+                        localizedText(lang, "Tepki güncellenemedi", "Could not update reaction")
+                    }
+                    Toast.makeText(context, warn, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                reactionTracker.finish(msg.msgId)
+            }
+        }
+    }
 
     var reloadNonce by remember { mutableIntStateOf(0) }
 
@@ -812,9 +1021,20 @@ fun DirectMessageChatDialog(
     suspend fun syncThread(scrollToEnd: Boolean = false) {
         val c = conv ?: return
         val snapshot = messages
+        syncPollCycle++
+        val shouldCheckBlock = syncPollCycle % 4 == 0
         runCatching {
-            val latestConv = DirectMessageService.refreshConversation(context, c.convId) ?: c
-            val msgs = DirectMessageService.fetchMessages(context, c.convId).getOrNull()
+            val (convMsgsPair, reactsPinsPair) = coroutineScope {
+                val convDef = async { DirectMessageService.refreshConversation(context, c.convId) ?: c }
+                val msgsDef = async { DirectMessageService.fetchMessages(context, c.convId).getOrNull() }
+                val reactsDef = async { DirectMessageService.fetchReactions(context, c.convId).getOrNull() }
+                val pinsDef = async { DirectMessageService.fetchDmPins(context, c.convId).getOrNull() }
+                (convDef.await() to msgsDef.await()) to (reactsDef.await() to pinsDef.await())
+            }
+            val latestConv = convMsgsPair.first
+            val msgs = convMsgsPair.second
+            val fetchedReactions = reactsPinsPair.first
+            val fetchedPins = reactsPinsPair.second
             if (conv === c) conv = latestConv
             if (msgs != null && messages === snapshot) {
                 val grew = msgs.size > messages.size
@@ -824,6 +1044,26 @@ fun DirectMessageChatDialog(
                         runCatching { listState.animateScrollToItem(msgs.lastIndex) }
                     }
                 }
+            }
+            if (fetchedReactions != null) {
+                reactionsByMsgId = DirectMessageService.mergeServerReactions(
+                    serverList = fetchedReactions,
+                    currentMap = reactionsByMsgId,
+                    pendingMsgIds = reactionTracker.pendingMsgIds(),
+                    myUid = myUid
+                )
+            }
+            if (fetchedPins != null && !pinMutationBusy && unpinningMsgId == null) {
+                dmPins = fetchedPins
+                pinClockMs = System.currentTimeMillis()
+            }
+            if (shouldCheckBlock) {
+                DirectMessageService.fetchPairBlockStatus(context, partnerUid)
+                    .onSuccess { (byMe, againstMe) ->
+                        isBlockedByMe = byMe
+                        hasBlockedMe = againstMe
+                        if (byMe || againstMe) reactionMenuTarget = null
+                    }
             }
             val pPres = DirectMessageService.fetchUserPresence(context, partnerUid)
             val pAct = DirectMessageService.fetchPartnerActivityState(context, c.convId, partnerUid)
@@ -847,10 +1087,28 @@ fun DirectMessageChatDialog(
                 isBlockedByMe = summary.isBlockedByMe
                 hasBlockedMe = summary.hasBlockedMe
                 isMuted = summary.isMuted
-                val initialMsgs = DirectMessageService.fetchMessages(context, summary.conversation.convId)
+                val (initialMsgsRes, initialReactsRes, initialPinsRes) = coroutineScope {
+                    val mDef = async { DirectMessageService.fetchMessages(context, summary.conversation.convId) }
+                    val rDef = async { DirectMessageService.fetchReactions(context, summary.conversation.convId) }
+                    val pDef = async { DirectMessageService.fetchDmPins(context, summary.conversation.convId) }
+                    Triple(mDef.await(), rDef.await(), pDef.await())
+                }
+                val initialMsgs = initialMsgsRes
                     .onFailure { errorMsg = it.message ?: "Mesajlar yüklenemedi" }.getOrNull()
                 if (initialMsgs != null) {
                     messages = initialMsgs
+                }
+                initialReactsRes.onSuccess { fetched ->
+                    reactionsByMsgId = DirectMessageService.mergeServerReactions(
+                        serverList = fetched,
+                        currentMap = reactionsByMsgId,
+                        pendingMsgIds = reactionTracker.pendingMsgIds(),
+                        myUid = myUid
+                    )
+                }
+                initialPinsRes.onSuccess { fetchedPins ->
+                    dmPins = fetchedPins
+                    pinClockMs = System.currentTimeMillis()
                 }
                 loading = false
                 if (messages.isNotEmpty()) {
@@ -1209,57 +1467,6 @@ fun DirectMessageChatDialog(
         })
     }
 
-    actionMenuMsg?.let { targetMsg ->
-        AlertDialog(
-            onDismissRequest = { actionMenuMsg = null },
-            containerColor = DressKitStyle.cardSurface(),
-            title = { Text(localizedText(lang, "Mesaj İşlemleri", "Message Actions"), color = primaryInk, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (targetMsg.canEdit()) {
-                        OutlinedButton(
-                            onClick = {
-                                editMsgDraft = targetMsg.text
-                                editingMsg = targetMsg
-                                actionMenuMsg = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = primaryInk)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(localizedText(lang, "Düzenle (${targetMsg.editRemainingMinutes()} dk)", "Edit (${targetMsg.editRemainingMinutes()}m)"), color = primaryInk)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val cNow = conv
-                            actionMenuMsg = null
-                            if (cNow != null) {
-                                scope.launch {
-                                    DirectMessageService.softDeleteMessage(context, cNow, targetMsg)
-                                        .onSuccess { deleted ->
-                                            messages = messages.map { if (it.msgId == deleted.msgId) deleted else it }
-                                            syncThread(scrollToEnd = false)
-                                        }
-                                        .onFailure { Toast.makeText(context, it.message ?: "Silinemedi", Toast.LENGTH_SHORT).show() }
-                                }
-                            }
-                        },
-                        border = BorderStroke(1.dp, dangerInk.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = dangerInk)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(localizedText(lang, "Mesajı Sil", "Delete Message"), color = dangerInk)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { actionMenuMsg = null }) { Text(localizedText(lang, "Kapat", "Close"), color = primaryInk) }
-            }
-        )
-    }
-
     editingMsg?.let { mToEdit ->
         AlertDialog(
             onDismissRequest = { editingMsg = null },
@@ -1311,7 +1518,13 @@ fun DirectMessageChatDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            when {
+                reactionMenuTarget != null -> reactionMenuTarget = null
+                reactionDetailsMsgId != null -> reactionDetailsMsgId = null
+                else -> onDismiss()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Surface(
@@ -1322,6 +1535,11 @@ fun DirectMessageChatDialog(
                 .imePadding(),
             color = DressKitStyle.canvasBg()
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords -> rootBoundsInRoot = coords.boundsInRoot() }
+            ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Header
                 Row(
@@ -1507,6 +1725,17 @@ fun DirectMessageChatDialog(
                     }
                 } else {
                     val activeConv = conv
+                    if (activeConv != null && activeConv.status != "declined" && !isBlockedByMe && !hasBlockedMe) {
+                        DmPinnedMessagesBanner(
+                            activePins = activeDmPins,
+                            activeIndex = bannerPinIndex,
+                            lang = lang,
+                            nowMs = pinClockMs,
+                            onJumpToPin = { pin -> jumpToPinnedMessage(pin, advanceBanner = true) },
+                            onOpenList = { showPinnedListSheet = true },
+                            onQuickUnpin = { pin -> unpinDmPinItem(pin.msgId) }
+                        )
+                    }
                     // Recipient message request accept/decline/block banner
                     if (activeConv != null && activeConv.status == "request" && activeConv.recipientUid == myUid && !isBlockedByMe && !hasBlockedMe) {
                         Surface(
@@ -1566,10 +1795,30 @@ fun DirectMessageChatDialog(
                         items(messages, key = { it.msgId }) { m ->
                             val isMine = m.senderUid == myUid
                             val showTime = expandedTimeMsgId == m.msgId
+                            val isMsgPinned = !m.isDeleted && m.msgId in activePinMsgIds
+                            val isPinHighlighted = highlightedPinMsgId == m.msgId
                             val hasPhoto = !m.isDeleted && (m.msgType == "photo" || m.msgType == "post_reply") &&
                                 m.mediaBase64.startsWith("data:image/")
+                            val canReact = DirectMessageService.canReactToMessage(activeConv, m, isBlockedByMe, hasBlockedMe)
+                            val msgReactions = if (m.isDeleted) emptyList() else reactionsByMsgId[m.msgId].orEmpty()
+                            val reactionSummary = remember(msgReactions, myUid) {
+                                DirectMessageService.summarizeMessageReactions(msgReactions, myUid)
+                            }
                             val clockStr = remember(m.createdAtMs) {
                                 SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.createdAtMs))
+                            }
+                            val bubbleBgColor = when {
+                                m.isDeleted -> DressKitStyle.secondarySurface()
+                                isPinHighlighted -> DressKitStyle.accentSoft()
+                                    .copy(alpha = 0.72f)
+                                    .compositeOver(DressKitStyle.cardSurface())
+                                isMine -> DressKitStyle.accentSoft()
+                                else -> DressKitStyle.cardSurface()
+                            }
+                            val bubbleBorderStroke = when {
+                                isPinHighlighted -> BorderStroke(2.dp, DressKitStyle.accentColor())
+                                !m.isDeleted && isMine -> BorderStroke(1.dp, DressKitStyle.accentColor().copy(alpha = 0.45f))
+                                else -> BorderStroke(1.dp, DressKitStyle.borderColor())
                             }
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1580,31 +1829,52 @@ fun DirectMessageChatDialog(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (isMine && showTime) {
-                                        Text(clockStr, color = secondaryInk, fontSize = 10.5.sp, modifier = Modifier.padding(bottom = 4.dp))
+                                        Text(
+                                            clockStr,
+                                            color = secondaryInk,
+                                            fontSize = 10.5.sp,
+                                            modifier = Modifier.padding(bottom = if (reactionSummary != null) 24.dp else 4.dp)
+                                        )
                                     }
 
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = when {
-                                            m.isDeleted -> DressKitStyle.secondarySurface()
-                                            isMine -> DressKitStyle.accentSoft()
-                                            else -> DressKitStyle.cardSurface()
-                                        },
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (!m.isDeleted && isMine) DressKitStyle.accentColor().copy(alpha = 0.45f)
-                                            else DressKitStyle.borderColor()
-                                        ),
+                                    Column(
+                                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
                                         modifier = Modifier
                                             .widthIn(max = 290.dp)
                                             .then(if (hasPhoto) Modifier.weight(1f, fill = false).width(290.dp) else Modifier)
+                                    ) {
+                                    Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = bubbleBgColor,
+                                        border = bubbleBorderStroke,
+                                        modifier = Modifier
+                                            .then(if (hasPhoto) Modifier.fillMaxWidth() else Modifier)
+                                            .onGloballyPositioned { coords ->
+                                                val b = coords.boundsInRoot()
+                                                bubbleBoundsMap[m.msgId] = Rect(
+                                                    left = b.left - rootBoundsInRoot.left,
+                                                    top = b.top - rootBoundsInRoot.top,
+                                                    right = b.right - rootBoundsInRoot.left,
+                                                    bottom = b.bottom - rootBoundsInRoot.top
+                                                )
+                                            }
                                             .clip(RoundedCornerShape(16.dp))
                                             .combinedClickable(
                                                 onClick = {
                                                     expandedTimeMsgId = if (expandedTimeMsgId == m.msgId) null else m.msgId
                                                 },
+                                                onDoubleClick = {
+                                                    if (canReact) {
+                                                        handleToggleReaction(
+                                                            msg = m,
+                                                            emoji = DmMessageReaction.DEFAULT_DOUBLE_TAP_EMOJI,
+                                                            playHeartAnim = true
+                                                        )
+                                                    }
+                                                },
                                                 onLongClick = {
-                                                    if (isMine && !m.isDeleted) actionMenuMsg = m
+                                                    if (!m.isDeleted) openMessageMenu(m, isMine)
                                                 }
                                             )
                                     ) {
@@ -1631,10 +1901,23 @@ fun DirectMessageChatDialog(
                                                         border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .clickable {
-                                                                onDismiss()
-                                                                onOpenSinglePost(m.sharedPostId, m.sharedPostOwnerUid)
-                                                            }
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .combinedClickable(
+                                                                onClick = {
+                                                                    onDismiss()
+                                                                    onOpenSinglePost(m.sharedPostId, m.sharedPostOwnerUid)
+                                                                },
+                                                                onDoubleClick = {
+                                                                    if (canReact) {
+                                                                        handleToggleReaction(
+                                                                            msg = m,
+                                                                            emoji = DmMessageReaction.DEFAULT_DOUBLE_TAP_EMOJI,
+                                                                            playHeartAnim = true
+                                                                        )
+                                                                    }
+                                                                },
+                                                                onLongClick = { openMessageMenu(m, isMine) }
+                                                            )
                                                     ) {
                                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                                             Text(
@@ -1675,7 +1958,16 @@ fun DirectMessageChatDialog(
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .combinedClickable(
                                                                     onClick = { fullscreenPhotoId = m.msgId },
-                                                                    onLongClick = if (isMine) ({ actionMenuMsg = m }) else null
+                                                                    onDoubleClick = {
+                                                                        if (canReact) {
+                                                                            handleToggleReaction(
+                                                                                msg = m,
+                                                                                emoji = DmMessageReaction.DEFAULT_DOUBLE_TAP_EMOJI,
+                                                                                playHeartAnim = true
+                                                                            )
+                                                                        }
+                                                                    },
+                                                                    onLongClick = { openMessageMenu(m, isMine) }
                                                                 )
                                                         )
                                                     }
@@ -1712,7 +2004,33 @@ fun DirectMessageChatDialog(
                                                 if (m.text.isNotBlank()) {
                                                     Text(m.text, color = primaryInk, fontSize = 14.sp)
                                                 }
-                                                if (m.editedAtMs > 0L) {
+                                                if (isMsgPinned) {
+                                                    Row(
+                                                        modifier = Modifier.align(Alignment.End),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        if (m.editedAtMs > 0L) {
+                                                            Text(
+                                                                text = localizedText(lang, "değiştirildi ·", "edited ·"),
+                                                                color = secondaryInk,
+                                                                fontSize = 10.sp,
+                                                                fontStyle = FontStyle.Italic
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Filled.PushPin,
+                                                            contentDescription = localizedText(lang, "Sabitlenmiş mesaj", "Pinned message"),
+                                                            tint = DressKitStyle.accentColor(),
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                        Text(
+                                                            text = clockStr,
+                                                            color = secondaryInk,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    }
+                                                } else if (m.editedAtMs > 0L) {
                                                     Text(
                                                         text = localizedText(lang, "değiştirildi", "edited"),
                                                         color = secondaryInk,
@@ -1724,8 +2042,32 @@ fun DirectMessageChatDialog(
                                         }
                                     }
 
+                                    val activeHeart = heartAnimTarget
+                                    if (activeHeart != null && activeHeart.first == m.msgId) {
+                                        DmDoubleTapHeartOverlay(
+                                            triggerKey = activeHeart.second,
+                                            modifier = Modifier.align(Alignment.Center)
+                                        )
+                                    }
+                                    }
+
+                                    if (reactionSummary != null) {
+                                        DmReactionRow(
+                                            summary = reactionSummary,
+                                            isMine = isMine,
+                                            chatBgColor = DressKitStyle.canvasBg(),
+                                            onClick = { reactionDetailsMsgId = m.msgId }
+                                        )
+                                    }
+                                    }
+
                                     if (!isMine && showTime) {
-                                        Text(clockStr, color = secondaryInk, fontSize = 10.5.sp, modifier = Modifier.padding(bottom = 4.dp))
+                                        Text(
+                                            clockStr,
+                                            color = secondaryInk,
+                                            fontSize = 10.5.sp,
+                                            modifier = Modifier.padding(bottom = if (reactionSummary != null) 24.dp else 4.dp)
+                                        )
                                     }
                                 }
 
@@ -2035,6 +2377,166 @@ fun DirectMessageChatDialog(
                         }
                     }
                 }
+            }
+
+            reactionMenuTarget?.let { anchor ->
+                val targetMsg = messages.firstOrNull { it.msgId == anchor.message.msgId } ?: anchor.message
+                val canReactHere = DirectMessageService.canReactToMessage(conv, targetMsg, isBlockedByMe, hasBlockedMe)
+                val canPinHere = DirectMessageService.canPinDmMessage(conv, targetMsg, isBlockedByMe, hasBlockedMe)
+                val isTargetPinned = targetMsg.msgId in activePinMsgIds
+                val myEmoji = reactionsByMsgId[targetMsg.msgId].orEmpty().firstOrNull { it.uid == myUid }?.emoji
+                DmReactionActionOverlay(
+                    anchor = anchor.copy(message = targetMsg),
+                    myEmoji = myEmoji,
+                    canReact = canReactHere,
+                    isPinned = isTargetPinned,
+                    onSelectEmoji = { emoji -> handleToggleReaction(targetMsg, emoji, playHeartAnim = false) },
+                    onCopyText = if (targetMsg.text.isNotBlank()) {
+                        {
+                            runCatching {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("dm_message", targetMsg.text))
+                            }
+                            Toast.makeText(
+                                context,
+                                localizedText(lang, "Kopyalandı", "Copied"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else null,
+                    onEditMessage = if (anchor.isMine && targetMsg.canEdit()) {
+                        {
+                            editMsgDraft = targetMsg.text
+                            editingMsg = targetMsg
+                        }
+                    } else null,
+                    onPinMessage = if (canPinHere) {
+                        { pinPickerTarget = targetMsg }
+                    } else null,
+                    onUnpinMessage = if (canPinHere && isTargetPinned) {
+                        { unpinDmPinItem(targetMsg.msgId) }
+                    } else null,
+                    onDeleteMessage = if (anchor.isMine && !targetMsg.isDeleted) {
+                        {
+                            val cNow = conv
+                            if (cNow != null) {
+                                scope.launch {
+                                    DirectMessageService.softDeleteMessage(context, cNow, targetMsg)
+                                        .onSuccess { deleted ->
+                                            messages = messages.map { if (it.msgId == deleted.msgId) deleted else it }
+                                            dmPins = dmPins.filterNot { it.msgId == deleted.msgId }
+                                            syncThread(scrollToEnd = false)
+                                        }
+                                        .onFailure { Toast.makeText(context, it.message ?: "Silinemedi", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                        }
+                    } else null,
+                    onDismiss = { reactionMenuTarget = null }
+                )
+            }
+
+            if (showPinnedListSheet && activeDmPins.isNotEmpty()) {
+                DmPinnedMessagesListSheet(
+                    activePins = activeDmPins,
+                    lang = lang,
+                    nowMs = pinClockMs,
+                    unpinningMsgId = unpinningMsgId,
+                    onJumpToPin = { pin ->
+                        showPinnedListSheet = false
+                        jumpToPinnedMessage(pin, advanceBanner = false)
+                    },
+                    onUnpin = { pin -> unpinDmPinItem(pin.msgId) },
+                    onDismiss = { showPinnedListSheet = false }
+                )
+            }
+
+            pinPickerTarget?.let { targetMsg ->
+                val activeConv = conv
+                val existingPin = activeDmPins.firstOrNull { it.msgId == targetMsg.msgId }
+                val senderAuthor = if (targetMsg.senderUid == myUid) {
+                    localizedText(lang, "Sen", "You")
+                } else {
+                    partner?.displayName?.ifBlank {
+                        partner?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                            ?: localizedText(lang, "Kullanıcı", "User")
+                    } ?: localizedText(lang, "Kullanıcı", "User")
+                }
+                val previewTxt = DirectMessageService.buildDmPinPreviewText(targetMsg, lang == AppLanguage.TR)
+                val willEvictOldest = existingPin == null && activeDmPins.size >= PinTimeUtils.MAX_DM_ACTIVE_PINS
+                PinDurationPickerDialog(
+                    title = localizedText(lang, "Mesajı Sabitle", "Pin Message"),
+                    previewAuthor = senderAuthor,
+                    previewText = previewTxt,
+                    infoNote = if (willEvictOldest) {
+                        localizedText(
+                            lang,
+                            "En fazla 3 mesaj sabitlenebilir; en eski sabitleme otomatik kaldırılacak.",
+                            "Up to 3 messages can be pinned; the oldest pin will be replaced."
+                        )
+                    } else null,
+                    initialDurationKey = existingPin?.durationKey ?: PinDurationOption.PERMANENT.key,
+                    busy = pinMutationBusy,
+                    lang = lang,
+                    onConfirm = { durKey ->
+                        if (pinMutationBusy || activeConv == null) return@PinDurationPickerDialog
+                        pinMutationBusy = true
+                        scope.launch {
+                            DirectMessageService.pinDmMessage(
+                                context = context,
+                                conv = activeConv,
+                                msg = targetMsg,
+                                myProfile = currentProfile,
+                                durationKey = durKey,
+                                existingActivePins = activeDmPins,
+                                isBlockedByMe = isBlockedByMe,
+                                hasBlockedMe = hasBlockedMe,
+                                isTurkish = lang == AppLanguage.TR
+                            ).onSuccess { (savedPin, evictedIds) ->
+                                val evictedSet = evictedIds.toSet()
+                                dmPins = (dmPins.filterNot { it.pinId in evictedSet || it.msgId == savedPin.msgId } + savedPin)
+                                pinClockMs = System.currentTimeMillis()
+                                bannerPinIndex = 0
+                                pinPickerTarget = null
+                                Toast.makeText(
+                                    context,
+                                    localizedText(lang, "Mesaj sabitlendi", "Message pinned"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: localizedText(lang, "Mesaj sabitlenemedi", "Could not pin message"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            pinMutationBusy = false
+                        }
+                    },
+                    onDismiss = { if (!pinMutationBusy) pinPickerTarget = null }
+                )
+            }
+
+            reactionDetailsMsgId?.let { detailMsgId ->
+                val detailMsg = messages.firstOrNull { it.msgId == detailMsgId && !it.isDeleted }
+                val detailReactions = reactionsByMsgId[detailMsgId].orEmpty()
+                if (detailMsg == null || detailReactions.isEmpty()) {
+                    reactionDetailsMsgId = null
+                } else {
+                    val canRemoveMine = DirectMessageService.canReactToMessage(conv, detailMsg, isBlockedByMe, hasBlockedMe)
+                    DmReactionDetailsSheet(
+                        reactions = detailReactions,
+                        myUid = myUid,
+                        myProfile = currentProfile,
+                        partner = partner,
+                        canRemoveMine = canRemoveMine,
+                        onRemoveMyReaction = { myReact ->
+                            handleToggleReaction(detailMsg, myReact.emoji, playHeartAnim = false)
+                        },
+                        onDismiss = { reactionDetailsMsgId = null }
+                    )
+                }
+            }
             }
         }
     }

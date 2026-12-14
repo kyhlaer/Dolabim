@@ -1,9 +1,6 @@
 const SNOW_CANVAS_ID = 'winterSnowCanvas';
 const DOCK_SNOW_CANVAS_ID = 'winterDockSnowCanvas';
 const DOCK_ORNAMENTS_CANVAS_ID = 'winterDockOrnamentsCanvas';
-const DESKTOP_BOTTOM_HOST_ID = 'winterDesktopBottomHost';
-const DESKTOP_SNOW_CANVAS_ID = 'winterDesktopSnowCanvas';
-const DESKTOP_ORNAMENTS_CANVAS_ID = 'winterDesktopOrnamentsCanvas';
 const DESKTOP_CTA_SNOW_CANVAS_ID = 'winterDesktopCtaSnowCanvas';
 const DESKTOP_CTA_ORNAMENTS_CANVAS_ID = 'winterDesktopCtaOrnamentsCanvas';
 const TOP_GARLAND_ID = 'winterTopGarland';
@@ -35,11 +32,9 @@ let elapsedSec = 0;
 let listenersBound = false;
 let shakeTimeoutId = null;
 let ctaShakeTimeoutId = null;
-let lastActiveSpan = null; // { left, right, top, width, mode: 'dock' | 'desktop' }
+let lastActiveSpan = null; // { left, right, top, width, mode: 'dock' }
 let lastGarlandLeftPx = -1;
 let lastGarlandWidthPx = -1;
-let lastDesktopLeftPx = -1;
-let lastDesktopWidthPx = -1;
 
 function prefersReducedMotion() {
   return typeof window !== 'undefined'
@@ -206,26 +201,7 @@ function isDesktopCtaVisible() {
   return r.width >= 32 && r.height >= 28;
 }
 
-function syncDesktopBottomHostBounds() {
-  const host = document.getElementById(DESKTOP_BOTTOM_HOST_ID);
-  if (!host) return null;
-  const dockShown = isDockVisible();
-  if (dockShown || (window.innerWidth || 0) < 1024) {
-    if (host.style.display !== 'none') host.style.display = 'none';
-    return null;
-  }
-  if (host.style.display !== 'block') host.style.display = 'block';
-  const bounds = getMainContentBounds();
-  if (lastDesktopLeftPx !== bounds.left || lastDesktopWidthPx !== bounds.width) {
-    lastDesktopLeftPx = bounds.left;
-    lastDesktopWidthPx = bounds.width;
-    host.style.left = `${bounds.left}px`;
-    host.style.width = `${bounds.width}px`;
-  }
-  return bounds;
-}
-
-function getActiveSnowSpan(canvasRect = null, canvasHeight = 844) {
+function getActiveSnowSpan(canvasRect = null) {
   const offX = canvasRect ? canvasRect.left : 0;
   const offY = canvasRect ? canvasRect.top : 0;
 
@@ -241,16 +217,7 @@ function getActiveSnowSpan(canvasRect = null, canvasHeight = 844) {
     }
   }
 
-  // Desktop (>= 1024px, #bottomDock hidden): align cleanly to #mainContent bottom edge
-  const bounds = syncDesktopBottomHostBounds();
-  if (bounds && bounds.width > DOCK_CORNER_INSET * 2 + 20) {
-    const left = (bounds.left - offX) + DOCK_CORNER_INSET;
-    const right = (bounds.left + bounds.width - offX) - DOCK_CORNER_INSET;
-    const top = Math.max(40, canvasHeight - 2.0);
-    lastActiveSpan = { left, right, top, width: right - left, mode: 'desktop' };
-    return lastActiveSpan;
-  }
-
+  lastActiveSpan = null;
   return null;
 }
 
@@ -783,16 +750,9 @@ function drawDesktopCtaSnowAndOrnaments(dark) {
 
 function drawActiveBottomSnowAndOrnaments(dark) {
   if (isDockVisible()) {
-    const host = document.getElementById(DESKTOP_BOTTOM_HOST_ID);
-    if (host && host.style.display !== 'none') host.style.display = 'none';
     drawMiniOrnamentsCanvas(document.getElementById(DOCK_ORNAMENTS_CANVAS_ID), dark);
     renderSnowCanvasElement(document.getElementById(DOCK_SNOW_CANVAS_ID), dark, 3);
   } else {
-    const bounds = syncDesktopBottomHostBounds();
-    if (bounds) {
-      drawMiniOrnamentsCanvas(document.getElementById(DESKTOP_ORNAMENTS_CANVAS_ID), dark);
-      renderSnowCanvasElement(document.getElementById(DESKTOP_SNOW_CANVAS_ID), dark, 2.5);
-    }
     drawDesktopCtaSnowAndOrnaments(dark);
   }
 }
@@ -840,7 +800,7 @@ function drawSnowFrame(dt, animate) {
   if (!ctaSnowInitialized) {
     initCtaHeights(animate ? 0 : 0.65);
   }
-  const span = getActiveSnowSpan(rect, h);
+  const span = getActiveSnowSpan(rect);
   const ctaBtn = (!isDockVisible() && isDesktopCtaVisible())
     ? document.getElementById('desktopPrimaryCta')
     : null;
@@ -1063,29 +1023,6 @@ function ensureOverlayNodes() {
     dockSnow.setAttribute('aria-hidden', 'true');
     dock.appendChild(dockSnow);
   }
-  if (!document.getElementById(DESKTOP_BOTTOM_HOST_ID)) {
-    const host = document.createElement('div');
-    host.id = DESKTOP_BOTTOM_HOST_ID;
-    host.className = 'winter-desktop-bottom-host';
-    host.setAttribute('aria-hidden', 'true');
-
-    const desktopOrn = document.createElement('canvas');
-    desktopOrn.id = DESKTOP_ORNAMENTS_CANVAS_ID;
-    desktopOrn.className = 'winter-desktop-ornaments';
-    desktopOrn.setAttribute('aria-hidden', 'true');
-
-    const desktopSnow = document.createElement('canvas');
-    desktopSnow.id = DESKTOP_SNOW_CANVAS_ID;
-    desktopSnow.className = 'winter-desktop-snow-canvas';
-    desktopSnow.setAttribute('aria-hidden', 'true');
-
-    host.appendChild(desktopOrn);
-    host.appendChild(desktopSnow);
-    document.body.appendChild(host);
-    lastDesktopLeftPx = -1;
-    lastDesktopWidthPx = -1;
-    syncDesktopBottomHostBounds();
-  }
   const ctaBtn = document.getElementById('desktopPrimaryCta');
   if (ctaBtn) {
     if (!document.getElementById(DESKTOP_CTA_ORNAMENTS_CANVAS_ID)) {
@@ -1109,7 +1046,6 @@ function removeOverlayNodes() {
   document.getElementById(SNOW_CANVAS_ID)?.remove();
   document.getElementById(DOCK_SNOW_CANVAS_ID)?.remove();
   document.getElementById(DOCK_ORNAMENTS_CANVAS_ID)?.remove();
-  document.getElementById(DESKTOP_BOTTOM_HOST_ID)?.remove();
   document.getElementById(DESKTOP_CTA_SNOW_CANVAS_ID)?.remove();
   document.getElementById(DESKTOP_CTA_ORNAMENTS_CANVAS_ID)?.remove();
   document.getElementById(TOP_GARLAND_ID)?.remove();
@@ -1127,8 +1063,6 @@ function removeOverlayNodes() {
   lastActiveSpan = null;
   lastGarlandLeftPx = -1;
   lastGarlandWidthPx = -1;
-  lastDesktopLeftPx = -1;
-  lastDesktopWidthPx = -1;
 }
 
 function startSnowLoop() {
@@ -1168,8 +1102,6 @@ function syncAllLayoutBounds() {
   if (!winterEnabled) return;
   lastGarlandLeftPx = -1;
   lastGarlandWidthPx = -1;
-  lastDesktopLeftPx = -1;
-  lastDesktopWidthPx = -1;
   const dark = isDarkActiveTheme();
   drawTopGarlandCanvas(dark, !prefersReducedMotion());
   drawActiveBottomSnowAndOrnaments(dark);
@@ -1263,8 +1195,7 @@ export function triggerDockSnowShake() {
   const snowCanvasRect = snowCanvas?.getBoundingClientRect() || null;
   const offX = snowCanvasRect ? snowCanvasRect.left : 0;
   const offY = snowCanvasRect ? snowCanvasRect.top : 0;
-  const snowH = snowCanvasRect ? Math.round(snowCanvasRect.height || window.innerHeight || 844) : (window.innerHeight || 844);
-  const span = getActiveSnowSpan(snowCanvasRect, snowH) || lastActiveSpan;
+  const span = getActiveSnowSpan(snowCanvasRect) || lastActiveSpan;
 
   // 1) Shed desktop primary CTA snow completely to 0 with exact same falling clumps & micro-shake
   if (!dockShown && isDesktopCtaVisible()) {
@@ -1317,8 +1248,7 @@ export function getWinterDockSnowDebugState() {
     if (targetCtaHeights[i] > ctaMaxTarget) ctaMaxTarget = targetCtaHeights[i];
     ctaSumDisp += displayCtaHeights[i];
   }
-  const desktopHost = document.getElementById(DESKTOP_BOTTOM_HOST_ID);
-  const isDesktopMode = !isDockVisible() && Boolean(desktopHost && desktopHost.style.display !== 'none');
+  const isDesktopMode = !isDockVisible();
   const ctaBtn = document.getElementById('desktopPrimaryCta');
   const ctaRect = ctaBtn ? ctaBtn.getBoundingClientRect() : null;
   const ctaCompact = Boolean(ctaRect && ctaRect.width <= ctaRect.height + 14);
@@ -1331,7 +1261,7 @@ export function getWinterDockSnowDebugState() {
     activeClumps: shedClumps.length,
     spanLeft: lastActiveSpan ? Number(lastActiveSpan.left.toFixed(1)) : 0,
     spanWidth: lastActiveSpan ? Number(lastActiveSpan.width.toFixed(1)) : 0,
-    hasOrnaments: Boolean(document.getElementById(isDesktopMode ? DESKTOP_ORNAMENTS_CANVAS_ID : DOCK_ORNAMENTS_CANVAS_ID)),
+    hasOrnaments: Boolean(!isDesktopMode && document.getElementById(DOCK_ORNAMENTS_CANVAS_ID)),
     ctaSnow: {
       visible: isDesktopCtaVisible(),
       hasCanvas: Boolean(document.getElementById(DESKTOP_CTA_SNOW_CANVAS_ID)),

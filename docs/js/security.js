@@ -6,7 +6,9 @@
 
 export const ALLOWED_LOOKBOOK_HOSTS = new Set([
   'images.unsplash.com',
-  'images.pexels.com'
+  'images.pexels.com',
+  'firebasestorage.googleapis.com',
+  'storage.googleapis.com'
 ]);
 
 export const ALLOWED_HF_SPACE_HOSTS = new Set([
@@ -157,15 +159,96 @@ export function safeImgSrc(url) {
   return isSafeImageDataUrl(url) ? url : '';
 }
 
-export function safeLookbookImgSrc(url) {
-  if (!isSafePublicHttpsUrl(url, 1000)) return '';
+const DISALLOWED_LOOKBOOK_URL_EXT_RE = /\.(?:svgz?|xhtml|html?|xml|m?js|cjs|php|phtml|exe|dll|bat|cmd|sh|ps1|pdf|zip|apk)(?:[?#].*)?$/i;
+
+function decodeBase64PrefixBytes(b64Sample) {
+  const clean = String(b64Sample || '').trim();
+  const usableLen = Math.floor(clean.length / 4) * 4;
+  if (usableLen < 4) return null;
   try {
-    const host = new URL(url.trim()).hostname.toLowerCase().replace(/\.$/, '');
-    if (!ALLOWED_LOOKBOOK_HOSTS.has(host)) return '';
-    return escHtml(url.trim());
+    const bin = atob(clean.slice(0, usableLen));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
   } catch {
-    return '';
+    return null;
   }
+}
+
+function hasValidDataUrlRasterMagic(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma <= 0 || comma >= dataUrl.length - 8) return false;
+  const header = dataUrl.slice(0, comma).toLowerCase();
+  const bytes = decodeBase64PrefixBytes(dataUrl.slice(comma + 1, comma + 1 + 24));
+  if (!bytes || bytes.length < 4) return false;
+  if (bytes[0] === 0x3C || (bytes[0] === 0x50 && bytes[1] === 0x4B) || (bytes[0] === 0x25 && bytes[1] === 0x50)) {
+    return false;
+  }
+  if (header.includes('image/jpeg') || header.includes('image/jpg')) {
+    return bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF;
+  }
+  if (header.includes('image/png')) {
+    return bytes.length >= 8 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+      bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A;
+  }
+  if (header.includes('image/webp')) {
+    return bytes.length >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  }
+  return false;
+}
+
+export function isSafeLookbookImageSource(url, maxDataLen = 3_000_000) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('file:') ||
+    lower.startsWith('data:image/svg') ||
+    lower.startsWith('data:text/')
+  ) {
+    return false;
+  }
+  if (lower.startsWith('data:image/')) {
+    if (trimmed.length > maxDataLen || !/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+      return false;
+    }
+    return hasValidDataUrlRasterMagic(trimmed);
+  }
+  if (!isSafePublicHttpsUrl(trimmed, 1000)) return false;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    if (!ALLOWED_LOOKBOOK_HOSTS.has(host)) return false;
+    const rawPath = u.pathname || '';
+    let decodedPath = rawPath;
+    let decodedFull = trimmed;
+    try { decodedPath = decodeURIComponent(rawPath); } catch {}
+    try { decodedFull = decodeURIComponent(trimmed); } catch {}
+    if (
+      DISALLOWED_LOOKBOOK_URL_EXT_RE.test(rawPath) ||
+      DISALLOWED_LOOKBOOK_URL_EXT_RE.test(decodedPath) ||
+      DISALLOWED_LOOKBOOK_URL_EXT_RE.test(trimmed) ||
+      DISALLOWED_LOOKBOOK_URL_EXT_RE.test(decodedFull)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeLookbookImgSrc(url) {
+  if (!isSafeLookbookImageSource(url)) return '';
+  const trimmed = url.trim();
+  if (/^data:image\//i.test(trimmed)) return trimmed;
+  return escHtml(trimmed);
 }
 
 export const MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB

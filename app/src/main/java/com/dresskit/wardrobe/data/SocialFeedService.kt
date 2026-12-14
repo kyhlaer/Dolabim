@@ -7,8 +7,11 @@ import android.media.MediaMetadataRetriever
 import android.util.Base64
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.CommentLikeState
+import com.dresskit.wardrobe.model.CommentPinData
+import com.dresskit.wardrobe.model.CommentSortMode
 import com.dresskit.wardrobe.model.CommentThread
 import com.dresskit.wardrobe.model.LocalProfileConfig
+import com.dresskit.wardrobe.model.PinDurationOption
 import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.PostLiker
 import com.dresskit.wardrobe.model.PublicProfileHeader
@@ -53,6 +56,7 @@ object SocialFeedService {
         "https://firestore.googleapis.com/v1/projects/$FIREBASE_PROJECT_ID/databases/(default)/documents"
     private val ALLOWED_HOSTS = setOf("firestore.googleapis.com")
     private val POST_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,48}$")
+    private val UID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
     private val COMMENT_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,80}$")
     private val COMMENT_LIKE_NOTIF_ID_REGEX = Regex("^cl_[0-9a-f]{24}$")
     private val REPLY_COMMENT_ID_REGEX = Regex("^c_r[A-Za-z0-9]{10}_([A-Za-z0-9_-]{1,48})$")
@@ -1076,6 +1080,81 @@ object SocialFeedService {
         }
     }
 
+    fun buildSortedCommentThreads(
+        comments: List<PostCommentData>,
+        sortMode: CommentSortMode = CommentSortMode.NEWEST,
+        likeCountsByCommentId: Map<String, Int> = emptyMap(),
+        activePinnedCommentId: String? = null,
+        freshTopCommentIds: List<String> = emptyList()
+    ): List<CommentThread> {
+        val baseThreads = buildCommentThreads(comments)
+        if (baseThreads.isEmpty()) return emptyList()
+
+        val cleanPinnedId = activePinnedCommentId?.trim().orEmpty()
+        var pinnedThread: CommentThread? = null
+        val remaining = ArrayList<CommentThread>(baseThreads.size)
+
+        if (cleanPinnedId.isNotEmpty()) {
+            for (thread in baseThreads) {
+                if (thread.parent.commentId == cleanPinnedId) {
+                    pinnedThread = thread
+                } else {
+                    val pinnedReply = thread.replies.firstOrNull { it.commentId == cleanPinnedId }
+                    if (pinnedReply != null) {
+                        pinnedThread = CommentThread(parent = pinnedReply, replies = emptyList())
+                        remaining.add(
+                            thread.copy(replies = thread.replies.filterNot { it.commentId == cleanPinnedId })
+                        )
+                    } else {
+                        remaining.add(thread)
+                    }
+                }
+            }
+        } else {
+            remaining.addAll(baseThreads)
+        }
+
+        val freshOrder = LinkedHashMap<String, Int>()
+        if (sortMode == CommentSortMode.POPULAR) {
+            freshTopCommentIds.forEachIndexed { idx, cid ->
+                val clean = cid.trim()
+                if (clean.isNotEmpty() && clean != cleanPinnedId && clean !in freshOrder) {
+                    freshOrder[clean] = idx
+                }
+            }
+        }
+
+        val freshThreads = ArrayList<CommentThread>()
+        val sortableThreads = ArrayList<CommentThread>(remaining.size)
+        for (thread in remaining) {
+            if (thread.parent.commentId in freshOrder) {
+                freshThreads.add(thread)
+            } else {
+                sortableThreads.add(thread)
+            }
+        }
+        freshThreads.sortByDescending { freshOrder[it.parent.commentId] ?: -1 }
+
+        val sortedRemaining = when (sortMode) {
+            CommentSortMode.NEWEST -> sortableThreads.sortedWith(
+                compareByDescending<CommentThread> { it.parent.createdAtMs }
+                    .thenByDescending { it.parent.commentId }
+            )
+            CommentSortMode.POPULAR -> sortableThreads.sortedWith(
+                compareByDescending<CommentThread> { likeCountsByCommentId[it.parent.commentId] ?: 0 }
+                    .thenByDescending { it.replies.size }
+                    .thenByDescending { it.parent.createdAtMs }
+                    .thenByDescending { it.parent.commentId }
+            )
+        }
+
+        return buildList(baseThreads.size) {
+            pinnedThread?.let { add(it) }
+            addAll(freshThreads)
+            addAll(sortedRemaining)
+        }
+    }
+
     fun isCommentThreadExpanded(
         rootCommentId: String,
         replyCount: Int,
@@ -1522,6 +1601,205 @@ object SocialFeedService {
                 removeCachedCommentLike(post.postId, commentId)
                 Result.success(Unit)
             } else Result.failure(IllegalStateException("Yorum silinemedi ($code)"))
+        }
+
+    fun buildValidatedCommentPin(
+        pinId: String = "current",
+        postId: String,
+        commentId: String,
+        pinnedByUid: String,
+        durationKey: String,
+        pinnedAtMs: Long,
+        expiresAtMs: Long
+    ): CommentPinData? {
+        val cleanPinId = pinId.trim().ifBlank { "current" }
+        val cleanPostId = postId.trim()
+        val cleanCommentId = commentId.trim()
+        val cleanUid = pinnedByUid.trim()
+        val cleanDuration = durationKey.trim()
+        val opt = PinDurationOption.fromKey(cleanDuration) ?: return null
+        if (cleanPinId != "current") return null
+        if (!POST_ID_REGEX.matches(cleanPostId) ||
+            !COMMENT_ID_REGEX.matches(cleanCommentId) ||
+            !UID_REGEX.matches(cleanUid)
+        ) return null
+        if (pinnedAtMs <= 0L) return null
+        if (opt == PinDurationOption.PERMANENT) {
+            if (expiresAtMs != 0L) return null
+        } else {
+            if (expiresAtMs <= pinnedAtMs) return null
+        }
+        return CommentPinData(
+            pinId = "current",
+            postId = cleanPostId,
+            commentId = cleanCommentId,
+            pinnedByUid = cleanUid,
+            durationKey = opt.key,
+            pinnedAtMs = pinnedAtMs,
+            expiresAtMs = expiresAtMs
+        )
+    }
+
+    fun commentPinToFieldMap(pin: CommentPinData): Map<String, Any> = linkedMapOf(
+        "pinId" to pin.pinId,
+        "postId" to pin.postId,
+        "commentId" to pin.commentId,
+        "pinnedByUid" to pin.pinnedByUid,
+        "durationKey" to pin.durationKey,
+        "pinnedAtMs" to pin.pinnedAtMs,
+        "expiresAtMs" to pin.expiresAtMs
+    )
+
+    fun parseCommentPinFieldMap(
+        docName: String = "",
+        stringFields: Map<String, String>,
+        longFields: Map<String, Long>,
+        fallbackPostId: String = ""
+    ): CommentPinData? {
+        val idFromPath = docName.substringAfterLast('/', "")
+        val pinId = stringFields["pinId"].orEmpty().trim().ifBlank { idFromPath }
+        val postId = stringFields["postId"].orEmpty().trim().ifBlank { fallbackPostId.trim() }
+        val commentId = stringFields["commentId"].orEmpty().trim()
+        val pinnedByUid = stringFields["pinnedByUid"].orEmpty().trim()
+        val durationKey = stringFields["durationKey"].orEmpty().trim()
+        val pinnedAtMs = longFields["pinnedAtMs"] ?: 0L
+        val expiresAtMs = longFields["expiresAtMs"] ?: -1L
+        return buildValidatedCommentPin(
+            pinId = pinId,
+            postId = postId,
+            commentId = commentId,
+            pinnedByUid = pinnedByUid,
+            durationKey = durationKey,
+            pinnedAtMs = pinnedAtMs,
+            expiresAtMs = expiresAtMs
+        )
+    }
+
+    private fun commentPinToFields(pin: CommentPinData): JSONObject = JSONObject()
+        .put("pinId", strVal(pin.pinId))
+        .put("postId", strVal(pin.postId))
+        .put("commentId", strVal(pin.commentId))
+        .put("pinnedByUid", strVal(pin.pinnedByUid))
+        .put("durationKey", strVal(pin.durationKey))
+        .put("pinnedAtMs", intVal(pin.pinnedAtMs))
+        .put("expiresAtMs", intVal(pin.expiresAtMs))
+
+    private fun parseCommentPinDoc(doc: JSONObject, fallbackPostId: String = ""): CommentPinData? {
+        val f = doc.optJSONObject("fields") ?: return null
+        return parseCommentPinFieldMap(
+            docName = doc.optString("name", ""),
+            stringFields = mapOf(
+                "pinId" to fsString(f, "pinId"),
+                "postId" to fsString(f, "postId"),
+                "commentId" to fsString(f, "commentId"),
+                "pinnedByUid" to fsString(f, "pinnedByUid"),
+                "durationKey" to fsString(f, "durationKey")
+            ),
+            longFields = mapOf(
+                "pinnedAtMs" to fsLong(f, "pinnedAtMs"),
+                "expiresAtMs" to if (f.optJSONObject("expiresAtMs")?.has("integerValue") == true) fsLong(f, "expiresAtMs") else -1L
+            ),
+            fallbackPostId = fallbackPostId
+        )
+    }
+
+    suspend fun fetchCommentPin(context: Context, post: SocialPostData): Result<CommentPinData?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!POST_ID_REGEX.matches(post.postId)) return@runCatching null
+                val creds = AnalyticsService.getOrCreateAuthCredentials(context)
+                    ?: throw IllegalStateException("Bağlantı kurulamadı")
+                val (_, token) = creds
+                val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
+                val (code, body) = execFs("GET", "$FS_BASE/$baseCol/${enc(post.postId)}/pins/current", token, null)
+                if (code == 404) return@runCatching null
+                if (code !in 200..299) {
+                    throw IllegalStateException(SocialProfileService.formatFsError(code, body, "Sabitlenmiş yorum okunamadı"))
+                }
+                parseCommentPinDoc(JSONObject(body), post.postId)
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    Result.failure(err)
+                }
+            )
+        }
+
+    suspend fun pinComment(
+        context: Context,
+        post: SocialPostData,
+        commentId: String,
+        durationKey: String,
+        nowMs: Long = safeNowMs()
+    ): Result<CommentPinData> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!POST_ID_REGEX.matches(post.postId) || !COMMENT_ID_REGEX.matches(commentId)) {
+                throw SecurityException("Geçersiz yorum kimliği")
+            }
+            val creds = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı kurulamadı")
+            val (myUid, token) = creds
+            if (post.ownerUid != myUid) {
+                throw SecurityException("Yalnızca gönderi sahibi yorum sabitleyebilir")
+            }
+            val cleanNow = nowMs.coerceAtLeast(MIN_VALID_EPOCH_MS)
+            val expiresAtMs = PinDurationOption.computeExpiresAtMs(durationKey, cleanNow)
+            val pin = buildValidatedCommentPin(
+                pinId = "current",
+                postId = post.postId,
+                commentId = commentId,
+                pinnedByUid = myUid,
+                durationKey = durationKey,
+                pinnedAtMs = cleanNow,
+                expiresAtMs = expiresAtMs
+            ) ?: throw IllegalArgumentException("Geçersiz sabitleme süresi")
+            val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
+            val (code, body) = execFs(
+                "PATCH",
+                "$FS_BASE/$baseCol/${enc(post.postId)}/pins/current",
+                token,
+                JSONObject().put("fields", commentPinToFields(pin)).toString()
+            )
+            if (code !in 200..299) {
+                throw IllegalStateException(SocialProfileService.formatFsError(code, body, "Yorum sabitlenemedi"))
+            }
+            AnalyticsService.trackFeature("comment_pin", pin.durationKey)
+            pin
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    suspend fun unpinComment(context: Context, post: SocialPostData): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!POST_ID_REGEX.matches(post.postId)) {
+                    throw SecurityException("Geçersiz gönderi kimliği")
+                }
+                val creds = AnalyticsService.getOrCreateAuthCredentials(context)
+                    ?: throw IllegalStateException("Bağlantı kurulamadı")
+                val (myUid, token) = creds
+                if (post.ownerUid != myUid) {
+                    throw SecurityException("Yalnızca gönderi sahibi sabitlemeyi kaldırabilir")
+                }
+                val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
+                val (code, body) = execFs("DELETE", "$FS_BASE/$baseCol/${enc(post.postId)}/pins/current", token, null)
+                if (code !in 200..299 && code != 404) {
+                    throw IllegalStateException(SocialProfileService.formatFsError(code, body, "Sabitleme kaldırılamadı"))
+                }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(Unit) },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    Result.failure(err)
+                }
+            )
         }
 
     suspend fun sendNotificationBestEffort(

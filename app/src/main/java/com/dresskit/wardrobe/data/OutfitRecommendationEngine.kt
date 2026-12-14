@@ -144,12 +144,51 @@ data class DetectedLocationForecast(
     val days: List<DailyForecast>
 )
 
+enum class OutfitVetoReason {
+    FORMALITY_CLASH,
+    WEATHER_MISMATCH,
+    SEASON_CLASH,
+    CATEGORY_CONFLICT,
+    UNLAYERED_OPEN_LAYER,
+    INCOMPLETE_OUTFIT,
+    COLOR_CHAOS,
+    PATTERN_CLASH
+}
+
+enum class OutfitStyleTemplate(
+    val trLabel: String,
+    val enLabel: String,
+    val deLabel: String,
+    val frLabel: String,
+    val esLabel: String,
+    val zhLabel: String
+) {
+    MINIMAL_CLEAN("Minimal & Temiz", "Minimal & Clean", "Minimal & Clean", "Minimaliste", "Minimalista", "极简干净"),
+    LAYERED("Katmanlı Stil", "Layered Look", "Layering-Look", "Superposé", "En Capas", "层次叠穿"),
+    SMART_CASUAL("Smart Casual", "Smart Casual", "Smart Casual", "Chic Décontracté", "Smart Casual", "轻熟商务"),
+    STREETWEAR("Streetwear / Rahat", "Streetwear / Relaxed", "Streetwear", "Streetwear", "Streetwear", "街头休闲"),
+    EVENING_CHIC("Akşam / Şık", "Evening & Chic", "Abend & Chic", "Soirée & Chic", "Noche & Chic", "晚间精致"),
+    MONOCHROME("Monokrom / Ton Sür Ton", "Monochrome / Tone-on-Tone", "Monochrom", "Monochrome", "Monocromático", "同色系穿搭"),
+    EARTH_TONES("Toprak Tonları", "Earth Tones", "Erdtöne", "Tons Terre", "Tonos Tierra", "大地色系"),
+    WEATHER_SPECIAL("Hava Durumuna Özel", "Weather-Tailored", "Wetter-Spezial", "Spécial Météo", "Especial Clima", "天气专属");
+
+    fun label(lang: AppLanguage): String =
+        localizedText(lang, trLabel, enLabel, deLabel, frLabel, esLabel, zhLabel)
+}
+
+data class MissingPieceDiagnosis(
+    val title: String,
+    val message: String,
+    val missingCategories: List<ClothingCategory>
+)
+
 data class OutfitSuggestion(
     val title: String,
     val items: List<ClothingItem>,
     val harmonyScore: Int,
     val harmonyNote: String,
-    val weatherReason: String
+    val weatherReason: String,
+    val styleTemplate: OutfitStyleTemplate = OutfitStyleTemplate.MINIMAL_CLEAN
 )
 
 data class DestinationPlace(
@@ -810,6 +849,913 @@ object OutfitRecommendationEngine {
         }
     }
 
+    private val SAFE_NEUTRAL_GROUND_COLORS = setOf(
+        GarmentColor.BLACK,
+        GarmentColor.WHITE,
+        GarmentColor.ECRU,
+        GarmentColor.CHAMPAGNE,
+        GarmentColor.LIGHT_GRAY,
+        GarmentColor.GRAY,
+        GarmentColor.CHARCOAL,
+        GarmentColor.BEIGE,
+        GarmentColor.STONE,
+        GarmentColor.SAND,
+        GarmentColor.NAVY,
+        GarmentColor.BROWN,
+        GarmentColor.CHOCOLATE,
+        GarmentColor.DENIM,
+        GarmentColor.CAMEL
+    )
+
+    private val EARTH_TONE_COLORS = setOf(
+        GarmentColor.BEIGE,
+        GarmentColor.STONE,
+        GarmentColor.SAND,
+        GarmentColor.CAMEL,
+        GarmentColor.BROWN,
+        GarmentColor.CHOCOLATE,
+        GarmentColor.OLIVE,
+        GarmentColor.SAGE,
+        GarmentColor.FOREST,
+        GarmentColor.TERRACOTTA,
+        GarmentColor.RUST,
+        GarmentColor.ECRU,
+        GarmentColor.OCHRE
+    )
+
+    private val PATTERN_KEYWORD_REGEX = Regex(
+        """\b(?:desenli|cicekli|ekose|kareli|cizgili|leopar|zebra|kamuflaj|camo|puantiyeli|grafik|baskili|logolu|batik|tie[- ]dye|paisley|sal desen|plaid|striped|floral|printed|graphic|checkered|polka|animal print|houndstooth|kazayagi|argyle|jacquard|jakarli)\b"""
+    )
+    private val ATHLETIC_BOTTOM_REGEX = Regex(
+        """\b(?:esofman|jogger|tayt|legging|tracksuit|sweatpants|pijama)\b"""
+    )
+    private val SPORT_SHORTS_REGEX = Regex(
+        """\b(?:spor|esofman|jogger|basket|kosu|gym|fitness|training|athletic|sweat|deniz|mayo)\b"""
+    )
+    private val CLASSIC_SHIRT_REGEX = Regex(
+        """\b(?:klasik|takim|smoking|oxford|poplin|resmi|ofis|formal|dress shirt)\b"""
+    )
+    private val FORMAL_JACKET_REGEX = Regex(
+        """\b(?:klasik ceket|takim ceket|blazer|smoking)\b"""
+    )
+    private val TAILORED_TROUSER_REGEX = Regex(
+        """\b(?:kumas|klasik|takim|pilili|pileli|ofis|formal|tailored|dress pants|trouser)\b"""
+    )
+    private val RUNNING_SHOE_REGEX = Regex(
+        """\b(?:kosu|running|spor ayakkab|trainer|trail|basket|krampon|hali saha|gym|athletic)\b"""
+    )
+    private val SPORT_TOP_REGEX = Regex(
+        """\b(?:esofman ust|kapusonlu spor|forma|jersey|gym|training)\b"""
+    )
+    private val WINTER_HEAVY_REGEX = Regex(
+        """\b(?:kaban|sisme mont|sisme|puffer|kislik|kar botu|kurklu|pelus|polar|yun kazak|kalin kazak)\b"""
+    )
+    private val SUMMER_LIGHT_REGEX = Regex(
+        """\b(?:sandalet|parmak arasi|terlik|askili|straplez|kolsuz|yazlik|keten sort|mayo)\b"""
+    )
+    private val JUMPSUIT_REGEX = Regex("""\b(?:tulum|jumpsuit|romper)\b""")
+
+    private fun foldedItemText(item: ClothingItem): String {
+        val raw = "${item.name} ${item.notes}"
+        return buildString(raw.length) {
+            for (ch in raw) {
+                when (ch) {
+                    'ı', 'İ', 'I' -> append('i')
+                    'ş', 'Ş' -> append('s')
+                    'ö', 'Ö' -> append('o')
+                    'ü', 'Ü' -> append('u')
+                    'ç', 'Ç' -> append('c')
+                    'ğ', 'Ğ' -> append('g')
+                    '\u0307' -> {}
+                    else -> append(ch.lowercaseChar())
+                }
+            }
+        }
+    }
+
+    fun isSafeNeutralGround(color: GarmentColor): Boolean = color in SAFE_NEUTRAL_GROUND_COLORS
+
+    fun isPatternedItem(item: ClothingItem): Boolean = PATTERN_KEYWORD_REGEX.containsMatchIn(foldedItemText(item))
+
+    private fun isAthleticBottom(item: ClothingItem): Boolean {
+        val sub = item.subCategory
+        if (sub == ClothingSubCategory.SWEATPANTS || sub == ClothingSubCategory.TRACKSUIT) return true
+        val txt = foldedItemText(item)
+        if (sub == ClothingSubCategory.SHORTS && (item.styleTag == StyleTag.SPORT || SPORT_SHORTS_REGEX.containsMatchIn(txt))) {
+            return true
+        }
+        return item.category == ClothingCategory.BOTTOM && ATHLETIC_BOTTOM_REGEX.containsMatchIn(txt)
+    }
+
+    private fun isFormalUpperOrShoe(item: ClothingItem): Boolean {
+        val sub = item.subCategory
+        if (sub == ClothingSubCategory.BLAZER ||
+            sub == ClothingSubCategory.SUIT_SET ||
+            sub == ClothingSubCategory.LOAFER ||
+            sub == ClothingSubCategory.HEELS
+        ) return true
+        val txt = foldedItemText(item)
+        if (sub == ClothingSubCategory.SHIRT &&
+            (item.styleTag == StyleTag.FORMAL || item.styleTag == StyleTag.SMART || CLASSIC_SHIRT_REGEX.containsMatchIn(txt))
+        ) return true
+        if (item.category == ClothingCategory.OUTERWEAR &&
+            (item.styleTag == StyleTag.FORMAL || FORMAL_JACKET_REGEX.containsMatchIn(txt))
+        ) return true
+        return false
+    }
+
+    private fun isTailoredTrouserOrSuit(item: ClothingItem): Boolean {
+        val sub = item.subCategory
+        if (sub == ClothingSubCategory.SUIT_SET) return true
+        val txt = foldedItemText(item)
+        if (sub == ClothingSubCategory.PANTS &&
+            (item.styleTag == StyleTag.FORMAL || TAILORED_TROUSER_REGEX.containsMatchIn(txt))
+        ) return true
+        if (sub == ClothingSubCategory.CHINO &&
+            (item.styleTag == StyleTag.FORMAL || TAILORED_TROUSER_REGEX.containsMatchIn(txt))
+        ) return true
+        return false
+    }
+
+    private fun isRunningOrSlipperShoe(item: ClothingItem): Boolean {
+        if (item.subCategory == ClothingSubCategory.SLIPPER) return true
+        if (item.subCategory == ClothingSubCategory.SNEAKER) {
+            if (item.styleTag == StyleTag.SPORT) return true
+            return RUNNING_SHOE_REGEX.containsMatchIn(foldedItemText(item))
+        }
+        return false
+    }
+
+    private fun isSportHoodieOrTrackTop(item: ClothingItem): Boolean {
+        val sub = item.subCategory
+        if (sub == ClothingSubCategory.TRACKSUIT || sub == ClothingSubCategory.HOODIE) return true
+        val txt = foldedItemText(item)
+        if (sub == ClothingSubCategory.SWEATSHIRT && (item.styleTag == StyleTag.SPORT || SPORT_TOP_REGEX.containsMatchIn(txt))) {
+            return true
+        }
+        return item.category == ClothingCategory.TOP && SPORT_TOP_REGEX.containsMatchIn(txt)
+    }
+
+    private fun isInnerBaseTop(item: ClothingItem): Boolean =
+        item.category == ClothingCategory.TOP && item.subCategory != ClothingSubCategory.CARDIGAN
+
+    private fun isValidTopLayerPair(inner: ClothingItem, over: ClothingItem): Boolean {
+        if (inner.id == over.id) return false
+        if (inner.category != ClothingCategory.TOP || over.category != ClothingCategory.TOP) return false
+        val iSub = inner.subCategory
+        val oSub = over.subCategory
+        if (iSub == oSub) return false
+        if (iSub in setOf(ClothingSubCategory.TSHIRT, ClothingSubCategory.TANK, ClothingSubCategory.POLO, ClothingSubCategory.CROP_TOP) &&
+            oSub in setOf(ClothingSubCategory.CARDIGAN, ClothingSubCategory.SHIRT)
+        ) return true
+        if (iSub == ClothingSubCategory.SHIRT &&
+            oSub in setOf(ClothingSubCategory.CARDIGAN, ClothingSubCategory.SWEATER)
+        ) return true
+        return false
+    }
+
+    private fun isWinterOnlyItem(item: ClothingItem): Boolean {
+        if (item.seasons.isNotEmpty() && item.seasons.all { it == Season.WINTER }) return true
+        val sub = item.subCategory
+        if (sub == ClothingSubCategory.COAT || sub == ClothingSubCategory.SCARF) return true
+        if (sub == ClothingSubCategory.BOOT && !item.seasons.contains(Season.SUMMER)) return true
+        val txt = foldedItemText(item)
+        if (sub == ClothingSubCategory.SWEATER && WINTER_HEAVY_REGEX.containsMatchIn(txt)) return true
+        return WINTER_HEAVY_REGEX.containsMatchIn(txt)
+    }
+
+    private fun isSummerOnlyItem(item: ClothingItem): Boolean {
+        if (item.seasons.isNotEmpty() && item.seasons.all { it == Season.SUMMER }) return true
+        val sub = item.subCategory
+        if (sub == ClothingSubCategory.SHORTS || sub == ClothingSubCategory.SLIPPER || sub == ClothingSubCategory.TANK) return true
+        return SUMMER_LIGHT_REGEX.containsMatchIn(foldedItemText(item))
+    }
+
+    private fun isDisallowedInHot(item: ClothingItem): Boolean {
+        if (item.category == ClothingCategory.OUTERWEAR) return true
+        if (item.subCategory in setOf(
+                ClothingSubCategory.SWEATER,
+                ClothingSubCategory.HOODIE,
+                ClothingSubCategory.SWEATSHIRT,
+                ClothingSubCategory.CARDIGAN,
+                ClothingSubCategory.BOOT,
+                ClothingSubCategory.SCARF
+            )
+        ) return true
+        return isWinterOnlyItem(item)
+    }
+
+    private fun isDisallowedInWarm(item: ClothingItem): Boolean {
+        if (item.subCategory in setOf(
+                ClothingSubCategory.COAT,
+                ClothingSubCategory.BOOT,
+                ClothingSubCategory.SCARF,
+                ClothingSubCategory.VEST
+            )
+        ) return true
+        if (item.seasons.isNotEmpty() && item.seasons.all { it == Season.WINTER }) return true
+        return WINTER_HEAVY_REGEX.containsMatchIn(foldedItemText(item))
+    }
+
+    private fun isDisallowedInCoolOrRainy(item: ClothingItem): Boolean {
+        if (item.subCategory in setOf(
+                ClothingSubCategory.SHORTS,
+                ClothingSubCategory.SLIPPER,
+                ClothingSubCategory.TANK
+            )
+        ) return true
+        if (item.seasons.isNotEmpty() && item.seasons.all { it == Season.SUMMER }) return true
+        return SUMMER_LIGHT_REGEX.containsMatchIn(foldedItemText(item))
+    }
+
+    private fun isDisallowedInCold(item: ClothingItem, hasWarmOrOuterLayer: Boolean): Boolean {
+        if (isDisallowedInCoolOrRainy(item)) return true
+        if (!hasWarmOrOuterLayer &&
+            (item.subCategory == ClothingSubCategory.TSHIRT ||
+                item.subCategory == ClothingSubCategory.CROP_TOP ||
+                item.subCategory == ClothingSubCategory.POLO)
+        ) return true
+        return false
+    }
+
+    /**
+     * Hard-veto validator for candidate outfits. Returns `null` if the outfit passes every
+     * real-world styling, weather, layering, color, and pattern rule, or the first [OutfitVetoReason].
+     */
+    fun findOutfitVetoReason(
+        items: List<ClothingItem>,
+        weather: WeatherCondition? = null
+    ): OutfitVetoReason? {
+        val unique = items.distinctBy { it.id }
+        if (unique.size < 2) return OutfitVetoReason.INCOMPLETE_OUTFIT
+
+        val tops = unique.filter { it.category == ClothingCategory.TOP }
+        val bottoms = unique.filter { it.category == ClothingCategory.BOTTOM }
+        val outerwear = unique.filter { it.category == ClothingCategory.OUTERWEAR }
+        val shoes = unique.filter { it.category == ClothingCategory.SHOES }
+        val suits = unique.filter { it.category == ClothingCategory.SUIT }
+
+        // 1. Category & Layering Conflicts
+        if (outerwear.size > 1 || shoes.size > 1 || bottoms.size > 1 || suits.size > 1) {
+            return OutfitVetoReason.CATEGORY_CONFLICT
+        }
+
+        if (suits.isNotEmpty()) {
+            val suit = suits.first()
+            if (bottoms.isNotEmpty()) return OutfitVetoReason.CATEGORY_CONFLICT
+            val isDressOrJumpsuit = suit.subCategory == ClothingSubCategory.DRESS ||
+                JUMPSUIT_REGEX.containsMatchIn(foldedItemText(suit))
+            if (isDressOrJumpsuit && tops.isNotEmpty()) {
+                return OutfitVetoReason.CATEGORY_CONFLICT
+            }
+            if (suit.subCategory == ClothingSubCategory.TRACKSUIT && tops.isNotEmpty()) {
+                return OutfitVetoReason.CATEGORY_CONFLICT
+            }
+            if (suit.subCategory == ClothingSubCategory.SUIT_SET) {
+                if (tops.size > 1) return OutfitVetoReason.CATEGORY_CONFLICT
+                if (tops.any {
+                        it.subCategory !in setOf(
+                            ClothingSubCategory.SHIRT,
+                            ClothingSubCategory.TSHIRT,
+                            ClothingSubCategory.SWEATER
+                        )
+                    }
+                ) return OutfitVetoReason.CATEGORY_CONFLICT
+                if (outerwear.any { it.subCategory == ClothingSubCategory.BLAZER }) {
+                    return OutfitVetoReason.CATEGORY_CONFLICT
+                }
+            }
+        } else {
+            if (tops.isEmpty() && outerwear.isNotEmpty()) {
+                return OutfitVetoReason.UNLAYERED_OPEN_LAYER
+            }
+            if (bottoms.size != 1 || tops.isEmpty()) {
+                return OutfitVetoReason.INCOMPLETE_OUTFIT
+            }
+            if (tops.size == 1 && tops.first().subCategory == ClothingSubCategory.CARDIGAN) {
+                return OutfitVetoReason.UNLAYERED_OPEN_LAYER
+            }
+            if (tops.size == 2) {
+                val ok = isValidTopLayerPair(tops[0], tops[1]) || isValidTopLayerPair(tops[1], tops[0])
+                if (!ok) return OutfitVetoReason.CATEGORY_CONFLICT
+            } else if (tops.size > 2) {
+                return OutfitVetoReason.CATEGORY_CONFLICT
+            }
+            if (outerwear.isNotEmpty() && tops.none { isInnerBaseTop(it) }) {
+                return OutfitVetoReason.UNLAYERED_OPEN_LAYER
+            }
+        }
+
+        // 2. Formality / Style Clashes
+        val hasAthleticBot = unique.any { isAthleticBottom(it) }
+        val hasFormalUpperOrShoe = unique.any { isFormalUpperOrShoe(it) }
+        if (hasAthleticBot && (hasFormalUpperOrShoe || unique.any { it.styleTag == StyleTag.FORMAL })) {
+            return OutfitVetoReason.FORMALITY_CLASH
+        }
+
+        val hasTailoredTrouser = unique.any { isTailoredTrouserOrSuit(it) }
+        if (hasTailoredTrouser && (unique.any { isRunningOrSlipperShoe(it) } || unique.any { isSportHoodieOrTrackTop(it) })) {
+            return OutfitVetoReason.FORMALITY_CLASH
+        }
+
+        if (unique.any { it.subCategory == ClothingSubCategory.SLIPPER } &&
+            unique.any {
+                it.subCategory in setOf(
+                    ClothingSubCategory.BLAZER,
+                    ClothingSubCategory.SUIT_SET,
+                    ClothingSubCategory.COAT,
+                    ClothingSubCategory.TRENCH
+                ) || it.styleTag == StyleTag.FORMAL || it.styleTag == StyleTag.SMART
+            }
+        ) {
+            return OutfitVetoReason.FORMALITY_CLASH
+        }
+
+        if (unique.any { it.subCategory == ClothingSubCategory.TRACKSUIT } &&
+            unique.any {
+                it.subCategory in setOf(
+                    ClothingSubCategory.BLAZER,
+                    ClothingSubCategory.LOAFER,
+                    ClothingSubCategory.HEELS,
+                    ClothingSubCategory.TRENCH
+                ) || it.styleTag == StyleTag.FORMAL
+            }
+        ) {
+            return OutfitVetoReason.FORMALITY_CLASH
+        }
+
+        if (unique.any { it.styleTag == StyleTag.FORMAL } && unique.any { it.styleTag == StyleTag.SPORT }) {
+            return OutfitVetoReason.FORMALITY_CLASH
+        }
+
+        // 3. Opposite Season Clash
+        if (unique.any { isWinterOnlyItem(it) } && unique.any { isSummerOnlyItem(it) }) {
+            return OutfitVetoReason.SEASON_CLASH
+        }
+
+        // 4. Weather Appropriateness
+        if (weather != null) {
+            when (weather) {
+                WeatherCondition.HOT -> {
+                    if (unique.any { isDisallowedInHot(it) }) return OutfitVetoReason.WEATHER_MISMATCH
+                }
+                WeatherCondition.WARM -> {
+                    if (unique.any { isDisallowedInWarm(it) }) return OutfitVetoReason.WEATHER_MISMATCH
+                }
+                WeatherCondition.COOL, WeatherCondition.RAINY -> {
+                    if (unique.any { isDisallowedInCoolOrRainy(it) }) return OutfitVetoReason.WEATHER_MISMATCH
+                }
+                WeatherCondition.COLD -> {
+                    val hasWarmOrOuter = outerwear.isNotEmpty() || tops.any {
+                        it.subCategory in setOf(
+                            ClothingSubCategory.SWEATER,
+                            ClothingSubCategory.HOODIE,
+                            ClothingSubCategory.SWEATSHIRT,
+                            ClothingSubCategory.CARDIGAN
+                        )
+                    }
+                    if (unique.any { isDisallowedInCold(it, hasWarmOrOuter) }) {
+                        return OutfitVetoReason.WEATHER_MISMATCH
+                    }
+                }
+            }
+        }
+
+        // 5. Color Chaos (>2 clashing/unrelated vivid colors or 2 clashing vivid colors)
+        val primaryColors = unique.mapNotNull { it.colors.firstOrNull() }
+        val vividColors = primaryColors.distinct().filter { !isSafeNeutralGround(it) }
+        if (vividColors.size >= 3) {
+            val allSameToneFamily = isTonalFamilyMatch(vividColors) ||
+                vividColors.map { it.hueGroup }.distinct().size == 1
+            if (!allSameToneFamily) {
+                return OutfitVetoReason.COLOR_CHAOS
+            }
+        }
+        if (vividColors.size >= 2) {
+            for (i in vividColors.indices) {
+                for (j in i + 1 until vividColors.size) {
+                    if (pairHarmonyScore(vividColors[i], vividColors[j]) < 50) {
+                        return OutfitVetoReason.COLOR_CHAOS
+                    }
+                }
+            }
+        }
+
+        // 6. Pattern Clash (>= 2 heavily patterned garments)
+        if (unique.count { isPatternedItem(it) } >= 2) {
+            return OutfitVetoReason.PATTERN_CLASH
+        }
+
+        return null
+    }
+
+    /**
+     * Explains cleanly what piece or category is missing when no valid outfit can be produced
+     * without violating hard rules (never forces nonsensical combinations).
+     */
+    fun diagnoseMissingPieces(
+        items: List<ClothingItem>,
+        weather: WeatherCondition,
+        mood: OutfitMood? = null,
+        lang: AppLanguage = AppLanguage.TR,
+        genderPref: GenderPreference = GenderPreference.UNISEX
+    ): MissingPieceDiagnosis {
+        val eligible = items.filter { !it.isWishlist && !it.excludeFromOutfits }
+        if (eligible.size < 2) {
+            return MissingPieceDiagnosis(
+                title = localizedText(
+                    lang,
+                    "Kombin için en az 2 parça gerekli",
+                    "Add at least 2 pieces for outfits",
+                    "Mindestens 2 Teile für Outfits nötig",
+                    "Ajoutez au moins 2 pièces",
+                    "Añade al menos 2 prendas",
+                    "至少需要 2 件单品才能搭配"
+                ),
+                message = localizedText(
+                    lang,
+                    "Dolabına bir üst giyim ve bir alt giyim (veya tek parça elbise + ayakkabı) eklediğinde uyumlu kombinler otomatik oluşur.",
+                    "Add a top and bottom (or a dress + shoes) to your closet to unlock clean outfit recommendations.",
+                    "Füge ein Oberteil und eine Hose hinzu, um passende Outfits zu erhalten.",
+                    "Ajoutez un haut et un bas pour recevoir des tenues cohérentes.",
+                    "Añade una prenda superior e inferior para ver combinaciones limpias.",
+                    "添加上装和下装后即可自动生成协调穿搭。"
+                ),
+                missingCategories = listOf(ClothingCategory.TOP, ClothingCategory.BOTTOM)
+            )
+        }
+
+        val femaleOnlySubs = setOf(
+            ClothingSubCategory.SKIRT,
+            ClothingSubCategory.DRESS,
+            ClothingSubCategory.HEELS,
+            ClothingSubCategory.CROP_TOP
+        )
+        val pool = if (genderPref == GenderPreference.MALE) {
+            eligible.filter { it.subCategory !in femaleOnlySubs }
+        } else {
+            eligible
+        }
+
+        val baseTops = pool.filter { isInnerBaseTop(it) }
+        val cardigansOrOuter = pool.filter {
+            it.category == ClothingCategory.OUTERWEAR || it.subCategory == ClothingSubCategory.CARDIGAN
+        }
+        val bottoms = pool.filter { it.category == ClothingCategory.BOTTOM }
+        val suits = pool.filter { it.category == ClothingCategory.SUIT }
+        val shoes = pool.filter { it.category == ClothingCategory.SHOES }
+        val accessories = pool.filter { it.category == ClothingCategory.ACCESSORY }
+
+        if (suits.isNotEmpty() && (baseTops.isEmpty() || bottoms.isEmpty()) &&
+            shoes.isEmpty() && cardigansOrOuter.isEmpty() && accessories.isEmpty()
+        ) {
+            return MissingPieceDiagnosis(
+                title = localizedText(
+                    lang,
+                    "Ayakkabı veya tamamlayıcı parça eksik",
+                    "Missing shoes or finishing layer",
+                    "Schuhe oder Ergänzungsteil fehlen",
+                    "Chaussures ou pièce complémentaire manquantes",
+                    "Falta calzado o prenda complementaria",
+                    "缺少鞋履或搭配单品"
+                ),
+                message = localizedText(
+                    lang,
+                    "Elbise veya takımlarını tamamlayacak bir ayakkabı, dış giyim ya da aksesuar eklediğinde kombinlerin otomatik oluşur.",
+                    "Add shoes, outerwear, or an accessory to pair cleanly with your dresses or suits."
+                ),
+                missingCategories = listOf(ClothingCategory.SHOES)
+            )
+        }
+
+        if (baseTops.isEmpty() && suits.isEmpty()) {
+            val hasOpenLayer = cardigansOrOuter.isNotEmpty()
+            return MissingPieceDiagnosis(
+                title = localizedText(
+                    lang,
+                    if (hasOpenLayer) "İç katman üst giyim eksik" else "Üst giyim eksik",
+                    if (hasOpenLayer) "Missing inner base top" else "Missing tops",
+                    if (hasOpenLayer) "Basis-Oberteil fehlt" else "Oberteil fehlt",
+                    if (hasOpenLayer) "Haut de base manquant" else "Haut manquant",
+                    if (hasOpenLayer) "Falta prenda superior base" else "Falta parte superior",
+                    if (hasOpenLayer) "缺少内搭上装" else "缺少上装"
+                ),
+                message = localizedText(
+                    lang,
+                    if (hasOpenLayer) "Ceket, blazer veya hırkanın içine giyebileceğin bir tişört, gömlek ya da triko eklediğinde kombinlerin hazır olur."
+                    else "Dolabına tişört, gömlek veya kazak eklediğinde alt parçalarınla uyumlu kombinler üretilir.",
+                    if (hasOpenLayer) "Add a T-shirt, shirt, or knit to wear under your jacket, blazer, or cardigan."
+                    else "Add a T-shirt, shirt, or knit top to pair cleanly with your bottoms.",
+                    "Füge ein T-Shirt, Hemd oder Pullover hinzu.",
+                    "Ajoutez un t-shirt, une chemise ou un pull.",
+                    "Añade una camiseta, camisa o suéter.",
+                    "添加 T恤、衬衫或毛衣即可生成完整穿搭。"
+                ),
+                missingCategories = listOf(ClothingCategory.TOP)
+            )
+        }
+
+        if (bottoms.isEmpty() && suits.isEmpty()) {
+            return MissingPieceDiagnosis(
+                title = localizedText(
+                    lang,
+                    "Alt giyim eksik",
+                    "Missing bottoms",
+                    "Hose oder Rock fehlt",
+                    "Bas manquant",
+                    "Falta parte inferior",
+                    "缺少下装"
+                ),
+                message = localizedText(
+                    lang,
+                    "Pantolon, jean, chino veya etek eklediğinde üst parçalarınla uyumlu kombinler otomatik hazırlanır.",
+                    "Add jeans, trousers, chinos, or a skirt to generate clean combinations with your tops.",
+                    "Füge Jeans, Hosen oder einen Rock hinzu.",
+                    "Ajoutez un jean, un pantalon ou une jupe.",
+                    "Añade jeans, pantalón o falda.",
+                    "添加牛仔裤、长裤或半身裙即可生成搭配。"
+                ),
+                missingCategories = listOf(ClothingCategory.BOTTOM)
+            )
+        }
+
+        val weatherFitTops = baseTops.filter {
+            when (weather) {
+                WeatherCondition.HOT -> !isDisallowedInHot(it)
+                WeatherCondition.WARM -> !isDisallowedInWarm(it)
+                WeatherCondition.COOL, WeatherCondition.RAINY -> !isDisallowedInCoolOrRainy(it)
+                WeatherCondition.COLD -> !isDisallowedInCoolOrRainy(it)
+            }
+        }
+        val weatherFitBottoms = bottoms.filter {
+            when (weather) {
+                WeatherCondition.HOT -> !isDisallowedInHot(it)
+                WeatherCondition.WARM -> !isDisallowedInWarm(it)
+                WeatherCondition.COOL, WeatherCondition.RAINY, WeatherCondition.COLD -> !isDisallowedInCoolOrRainy(it)
+            }
+        }
+        if (weatherFitTops.isEmpty() || weatherFitBottoms.isEmpty()) {
+            val missingCats = buildList {
+                if (weatherFitTops.isEmpty()) add(ClothingCategory.TOP)
+                if (weatherFitBottoms.isEmpty()) add(ClothingCategory.BOTTOM)
+                if (weather == WeatherCondition.COLD && pool.none { it.category == ClothingCategory.OUTERWEAR }) {
+                    add(ClothingCategory.OUTERWEAR)
+                }
+            }
+            val hintTr = when (weather) {
+                WeatherCondition.HOT -> "Sıcak hava (25°C+) için ince bir tişört/gömlek ve şort, etek ya da hafif pantolon ekle."
+                WeatherCondition.COLD -> "Soğuk hava (10°C altı) için kazak/hoodie, uzun pantolon veya dış giyim katmanı ekle."
+                WeatherCondition.RAINY -> "Yağmurlu hava için uzun pantolon ve kapalı üst/dış giyim ekle."
+                else -> "${weather.displayLabel(lang)} havasına uygun üst ve alt parçalar eklediğinde temiz kombinler oluşur."
+            }
+            val hintEn = when (weather) {
+                WeatherCondition.HOT -> "Add breathable tops and shorts, skirts, or light trousers for hot weather (25°C+)."
+                WeatherCondition.COLD -> "Add a warm sweater/hoodie, long trousers, or outerwear for cold weather (<10°C)."
+                WeatherCondition.RAINY -> "Add long trousers and a protective top or jacket for rainy weather."
+                else -> "Add weather-appropriate tops and bottoms for ${weather.displayLabel(lang)}."
+            }
+            return MissingPieceDiagnosis(
+                title = localizedText(
+                    lang,
+                    "${weather.displayLabel(lang)} için uygun parça eksik",
+                    "Missing pieces for ${weather.displayLabel(lang)}",
+                    "Passende Teile für ${weather.displayLabel(lang)} fehlen",
+                    "Pièces adaptées à la météo manquantes",
+                    "Faltan prendas para este clima",
+                    "缺少适合当前天气的单品"
+                ),
+                message = localizedText(lang, hintTr, hintEn),
+                missingCategories = missingCats
+            )
+        }
+
+        val moodSuffixTr = mood?.let { " (${it.label(lang)})" }.orEmpty()
+        val moodSuffixEn = mood?.let { " (${it.label(lang)})" }.orEmpty()
+        return MissingPieceDiagnosis(
+            title = localizedText(
+                lang,
+                "Uyumlu eşleşme için tamamlayıcı parça eksik$moodSuffixTr",
+                "Add a matching piece for clean combos$moodSuffixEn",
+                "Passendes Ergänzungsteil fehlt",
+                "Pièce complémentaire manquante",
+                "Falta una prenda compatible",
+                "缺少风格或色系协调的单品"
+            ),
+            message = localizedText(
+                lang,
+                "Mevcut parçalar stil, mevsim veya renk uyumu açısından çakışıyor. Nötr tonlu (siyah, beyaz, ekru, bej, lacivert) temel bir üst, jean veya sneaker ekle.",
+                "Current pieces clash in formality, season, or color. Adding a neutral staple (black, white, ecru, beige, or navy) top, jeans, or clean sneakers unlocks harmonious looks.",
+                "Aktuelle Teile passen stilistisch oder farblich nicht zusammen. Ein neutrales Basic löst dies sofort.",
+                "Les pièces actuelles s'opposent en style ou en couleur. Ajoutez un basique neutre.",
+                "Las prendas actuales chocan en estilo o color. Añade un básico neutro.",
+                "现有单品在风格、季节或配色上有冲突，添加中性色基础款即可解锁和谐穿搭。"
+            ),
+            missingCategories = listOf(ClothingCategory.TOP, ClothingCategory.BOTTOM)
+        )
+    }
+
+    private fun isTonalFamilyMatch(colors: List<GarmentColor>): Boolean {
+        if (colors.size < 2) return false
+        val distinct = colors.distinct()
+        if (distinct.size == 1) return true
+        val families = listOf(
+            setOf(GarmentColor.BLACK, GarmentColor.CHARCOAL, GarmentColor.GRAY),
+            setOf(GarmentColor.WHITE, GarmentColor.ECRU, GarmentColor.LIGHT_GRAY, GarmentColor.CHAMPAGNE),
+            setOf(GarmentColor.BEIGE, GarmentColor.SAND, GarmentColor.STONE, GarmentColor.CAMEL, GarmentColor.BROWN, GarmentColor.CHOCOLATE),
+            setOf(GarmentColor.NAVY, GarmentColor.SLATE_BLUE, GarmentColor.DENIM, GarmentColor.ICE_BLUE, GarmentColor.SKY),
+            setOf(GarmentColor.OLIVE, GarmentColor.SAGE, GarmentColor.FOREST, GarmentColor.GREEN)
+        )
+        return families.any { fam -> distinct.all { it in fam } }
+    }
+
+    private fun matchingStyleTemplates(
+        items: List<ClothingItem>,
+        weather: WeatherCondition
+    ): List<OutfitStyleTemplate> {
+        val tops = items.filter { it.category == ClothingCategory.TOP }
+        val outerwear = items.filter { it.category == ClothingCategory.OUTERWEAR }
+        val primaryColors = items.mapNotNull { it.colors.firstOrNull() }
+        val result = mutableListOf<OutfitStyleTemplate>()
+
+        val hasLayering = tops.size >= 2 || (outerwear.isNotEmpty() && tops.isNotEmpty())
+        if (hasLayering) result.add(OutfitStyleTemplate.LAYERED)
+
+        if (isTonalFamilyMatch(primaryColors)) {
+            result.add(OutfitStyleTemplate.MONOCHROME)
+        }
+
+        val earthCount = primaryColors.count { it in EARTH_TONE_COLORS }
+        if (earthCount >= 2 && primaryColors.all { it in EARTH_TONE_COLORS || isSafeNeutralGround(it) }) {
+            result.add(OutfitStyleTemplate.EARTH_TONES)
+        }
+
+        val hasEvening = items.any {
+            it.subCategory in setOf(
+                ClothingSubCategory.DRESS,
+                ClothingSubCategory.SUIT_SET,
+                ClothingSubCategory.HEELS
+            )
+        } || (
+            items.any { it.subCategory in setOf(ClothingSubCategory.BLAZER, ClothingSubCategory.SHIRT) } &&
+                items.any { it.subCategory in setOf(ClothingSubCategory.LOAFER, ClothingSubCategory.BOOT, ClothingSubCategory.PANTS, ClothingSubCategory.SKIRT) } &&
+                items.any { it.colors.firstOrNull() in setOf(GarmentColor.BLACK, GarmentColor.NAVY, GarmentColor.BURGUNDY, GarmentColor.WINE, GarmentColor.CHAMPAGNE, GarmentColor.CHOCOLATE) }
+            )
+        if (hasEvening) result.add(OutfitStyleTemplate.EVENING_CHIC)
+
+        val hasSmart = items.any {
+            it.subCategory in setOf(
+                ClothingSubCategory.SHIRT,
+                ClothingSubCategory.POLO,
+                ClothingSubCategory.BLAZER,
+                ClothingSubCategory.CHINO,
+                ClothingSubCategory.LOAFER,
+                ClothingSubCategory.TRENCH
+            ) || it.styleTag == StyleTag.SMART || it.styleTag == StyleTag.FORMAL
+        } && items.none { isAthleticBottom(it) || it.subCategory == ClothingSubCategory.HOODIE }
+        if (hasSmart) result.add(OutfitStyleTemplate.SMART_CASUAL)
+
+        val hasStreet = items.any {
+            it.subCategory in setOf(
+                ClothingSubCategory.HOODIE,
+                ClothingSubCategory.SWEATSHIRT,
+                ClothingSubCategory.CARGO,
+                ClothingSubCategory.SWEATPANTS,
+                ClothingSubCategory.TRACKSUIT
+            )
+        } || (items.any { it.subCategory == ClothingSubCategory.SNEAKER } && items.any { it.subCategory == ClothingSubCategory.JEANS || it.subCategory == ClothingSubCategory.CAP })
+        if (hasStreet) result.add(OutfitStyleTemplate.STREETWEAR)
+
+        val isWeatherSpecial = when (weather) {
+            WeatherCondition.RAINY -> items.any { it.subCategory in setOf(ClothingSubCategory.TRENCH, ClothingSubCategory.JACKET, ClothingSubCategory.BOOT) }
+            WeatherCondition.COLD -> items.any { it.subCategory in setOf(ClothingSubCategory.COAT, ClothingSubCategory.SCARF, ClothingSubCategory.BOOT, ClothingSubCategory.SWEATER) }
+            WeatherCondition.HOT -> items.any { it.subCategory in setOf(ClothingSubCategory.SHORTS, ClothingSubCategory.DRESS, ClothingSubCategory.SKIRT, ClothingSubCategory.TANK, ClothingSubCategory.SLIPPER) }
+            else -> items.count { it.seasons.contains(weather.preferredSeason) } >= 2
+        }
+        if (isWeatherSpecial) result.add(OutfitStyleTemplate.WEATHER_SPECIAL)
+
+        val allNeutral = primaryColors.all { isSafeNeutralGround(it) }
+        if (allNeutral || result.isEmpty()) {
+            result.add(OutfitStyleTemplate.MINIMAL_CLEAN)
+        }
+        return result.distinct()
+    }
+
+    private fun buildPieceSpecificStyleNote(
+        items: List<ClothingItem>,
+        template: OutfitStyleTemplate,
+        harmonyNote: String,
+        lang: AppLanguage
+    ): String {
+        val sorted = sortTopToBottom(items)
+        val outer = sorted.firstOrNull { it.category == ClothingCategory.OUTERWEAR }
+        val tops = sorted.filter { it.category == ClothingCategory.TOP }
+        val bottom = sorted.firstOrNull { it.category == ClothingCategory.BOTTOM }
+        val suit = sorted.firstOrNull { it.category == ClothingCategory.SUIT }
+        val shoe = sorted.firstOrNull { it.category == ClothingCategory.SHOES }
+
+        fun pieceLabel(it: ClothingItem): String {
+            val col = it.colors.firstOrNull()?.display(lang)?.substringBefore(" /")?.trim().orEmpty()
+            val sub = it.subCategory.display(lang)
+            return if (col.isNotEmpty()) "$col $sub" else sub
+        }
+
+        val summaryTr: String
+        val summaryEn: String
+        if (suit != null) {
+            val sLbl = pieceLabel(suit)
+            val finish = outer?.let { pieceLabel(it) } ?: shoe?.let { pieceLabel(it) }
+            summaryTr = if (finish != null) "$sLbl ve $finish ile dengeli ${template.trLabel.lowercase(Locale.forLanguageTag("tr"))}"
+            else "$sLbl merkezli temiz ${template.trLabel.lowercase(Locale.forLanguageTag("tr"))}"
+            summaryEn = if (finish != null) "$sLbl finished with $finish for a clean ${template.enLabel.lowercase(Locale.US)}"
+            else "$sLbl anchored ${template.enLabel.lowercase(Locale.US)}"
+        } else if (tops.size >= 2) {
+            val inner = tops.firstOrNull { it.subCategory in setOf(ClothingSubCategory.TSHIRT, ClothingSubCategory.TANK, ClothingSubCategory.POLO, ClothingSubCategory.CROP_TOP) } ?: tops[0]
+            val over = tops.first { it.id != inner.id }
+            val bLbl = bottom?.let { pieceLabel(it) }.orEmpty()
+            summaryTr = "${pieceLabel(inner)} üstüne ${pieceLabel(over)} katmanı ve $bLbl dengesi"
+            summaryEn = "${pieceLabel(inner)} layered under ${pieceLabel(over)} with $bLbl"
+        } else if (outer != null && tops.isNotEmpty() && bottom != null) {
+            summaryTr = "${pieceLabel(tops.first())} + ${pieceLabel(outer)} katmanı ve ${pieceLabel(bottom)} uyumu"
+            summaryEn = "${pieceLabel(tops.first())} under ${pieceLabel(outer)} paired with ${pieceLabel(bottom)}"
+        } else if (tops.isNotEmpty() && bottom != null) {
+            val shPartTr = shoe?.let { " · ${pieceLabel(it)}" }.orEmpty()
+            val shPartEn = shoe?.let { " · ${pieceLabel(it)}" }.orEmpty()
+            summaryTr = "${pieceLabel(tops.first())} ve ${pieceLabel(bottom)}$shPartTr"
+            summaryEn = "${pieceLabel(tops.first())} paired with ${pieceLabel(bottom)}$shPartEn"
+        } else {
+            summaryTr = template.trLabel
+            summaryEn = template.enLabel
+        }
+
+        val detail = localizedText(lang, summaryTr, summaryEn)
+        return "$detail · $harmonyNote"
+    }
+
+    private fun generateValidCandidatesForWeather(
+        pool: List<ClothingItem>,
+        weather: WeatherCondition,
+        recentSignatures: List<String>,
+        lastUsedPrimaryIds: Set<String>,
+        lang: AppLanguage,
+        genderPref: GenderPreference,
+        flatteringColors: Set<GarmentColor>
+    ): List<ScoredCandidate> {
+        val tops = pool.filter { it.category == ClothingCategory.TOP }
+        val baseTops = tops.filter { isInnerBaseTop(it) }
+        val overTops = tops.filter { it.subCategory in setOf(ClothingSubCategory.CARDIGAN, ClothingSubCategory.SHIRT, ClothingSubCategory.SWEATER) }
+        val bottoms = pool.filter { it.category == ClothingCategory.BOTTOM }
+        val outerwear = pool.filter { it.category == ClothingCategory.OUTERWEAR }
+        val shoes = pool.filter { it.category == ClothingCategory.SHOES }
+        val accessories = pool.filter { it.category == ClothingCategory.ACCESSORY }
+        val suits = pool.filter { it.category == ClothingCategory.SUIT }
+
+        val candidatesBySig = LinkedHashMap<String, ScoredCandidate>()
+
+        fun consider(rawList: List<ClothingItem>) {
+            val sortedItems = sortTopToBottom(rawList.distinctBy { it.id })
+            if (findOutfitVetoReason(sortedItems, weather) != null) return
+            val sig = sortedItems.joinToString("-") { it.id }
+            if (candidatesBySig.containsKey(sig)) return
+            candidatesBySig[sig] = scoreCandidate(
+                items = sortedItems,
+                weather = weather,
+                recentSignatures = recentSignatures,
+                lastUsedPrimaryIds = lastUsedPrimaryIds,
+                lang = lang,
+                genderPref = genderPref,
+                flatteringColors = flatteringColors
+            )
+        }
+
+        fun pickBestCompatibleShoe(base: List<ClothingItem>, preferAltIdx: Int = 0): ClothingItem? {
+            val validShoes = shoes
+                .filter { s -> findOutfitVetoReason(base + s, weather) == null }
+                .sortedByDescending { s ->
+                    calculateColorHarmony(base + s, lang).first + weatherScore(s, weather)
+                }
+            if (validShoes.isEmpty()) return null
+            return validShoes[preferAltIdx % validShoes.size]
+        }
+
+        fun pickBestCompatibleOuter(base: List<ClothingItem>, preferAltIdx: Int = 0): ClothingItem? {
+            if (weather == WeatherCondition.HOT) return null
+            val validOuter = outerwear
+                .filter { o -> findOutfitVetoReason(base + o, weather) == null }
+                .sortedByDescending { o ->
+                    calculateColorHarmony(base + o, lang).first + weatherScore(o, weather)
+                }
+            if (validOuter.isEmpty()) return null
+            return validOuter[preferAltIdx % validOuter.size]
+        }
+
+        fun pickOptionalAccessory(base: List<ClothingItem>): ClothingItem? {
+            return accessories
+                .filter { a -> weatherScore(a, weather) >= 0 && findOutfitVetoReason(base + a, weather) == null }
+                .maxByOrNull { a -> calculateColorHarmony(base + a, lang).first + weatherScore(a, weather) }
+        }
+
+        fun stratifiedPool(source: List<ClothingItem>, maxTotal: Int): List<ClothingItem> {
+            if (source.size <= maxTotal) return source.sortedByDescending { weatherScore(it, weather) }
+            val byGroup = source.groupBy { it.styleTag to it.subCategory }
+                .values
+                .map { grp -> grp.sortedByDescending { weatherScore(it, weather) } }
+                .sortedByDescending { weatherScore(it.first(), weather) }
+            val picked = ArrayList<ClothingItem>(maxTotal)
+            var depth = 0
+            while (picked.size < maxTotal) {
+                var added = false
+                for (grp in byGroup) {
+                    if (depth < grp.size) {
+                        picked.add(grp[depth])
+                        added = true
+                        if (picked.size >= maxTotal) break
+                    }
+                }
+                if (!added) break
+                depth++
+            }
+            return picked
+        }
+
+        if (baseTops.isNotEmpty() && bottoms.isNotEmpty()) {
+            val topPool = stratifiedPool(baseTops, 36)
+            val bottomPool = stratifiedPool(bottoms, 28)
+
+            topPool.forEachIndexed { tIdx, top ->
+                bottomPool.forEachIndexed { bIdx, bottom ->
+                    // Quick pair check before adding outer/shoes
+                    val pairBase = listOf(top, bottom)
+                    val pairHasValidCore = findOutfitVetoReason(pairBase, null) == null
+                    if (!pairHasValidCore) return@forEachIndexed
+
+                    // Variant A: Clean base (top + bottom + compatible shoe)
+                    val cleanList = mutableListOf(top, bottom)
+                    pickBestCompatibleShoe(cleanList, tIdx + bIdx)?.let { cleanList.add(it) }
+                    consider(cleanList)
+
+                    // Variant B: Outer-layered variant (when weather != HOT and outerwear exists)
+                    val bestOuter = pickBestCompatibleOuter(pairBase, tIdx + bIdx)
+                    if (bestOuter != null) {
+                        val layeredOuter = mutableListOf(top, bottom, bestOuter)
+                        pickBestCompatibleShoe(layeredOuter, bIdx)?.let { layeredOuter.add(it) }
+                        pickOptionalAccessory(layeredOuter)?.let { acc ->
+                            if ((tIdx + bIdx) % 2 == 0) layeredOuter.add(acc)
+                        }
+                        consider(layeredOuter)
+                    }
+
+                    // Variant C: 2-top layered template (inner base top + open shirt / cardigan / knit over shirt)
+                    if (weather != WeatherCondition.HOT && overTops.isNotEmpty()) {
+                        val validOver = overTops.firstOrNull { ov ->
+                            isValidTopLayerPair(top, ov) && findOutfitVetoReason(listOf(top, ov, bottom), weather) == null
+                        }
+                        if (validOver != null) {
+                            val topLayered = mutableListOf(top, validOver, bottom)
+                            pickBestCompatibleShoe(topLayered, tIdx)?.let { topLayered.add(it) }
+                            consider(topLayered)
+                        }
+                    }
+                }
+            }
+        }
+
+        // One-piece suits / dresses / tracksuits
+        suits.forEachIndexed { sIdx, suit ->
+            val base = mutableListOf(suit)
+            val bestOuter = if (weather != WeatherCondition.HOT) {
+                outerwear
+                    .filter { o -> findOutfitVetoReason(base + o, weather) == null }
+                    .maxByOrNull { o -> calculateColorHarmony(base + o, lang).first + weatherScore(o, weather) }
+            } else null
+
+            val bestShoe = shoes
+                .filter { sh -> findOutfitVetoReason(base + sh, weather) == null }
+                .maxByOrNull { sh -> calculateColorHarmony(base + sh, lang).first + weatherScore(sh, weather) }
+
+            if (bestShoe != null) {
+                val simpleSuit = mutableListOf(suit, bestShoe)
+                if (genderPref == GenderPreference.FEMALE) {
+                    accessories.firstOrNull {
+                        it.subCategory == ClothingSubCategory.BAG && findOutfitVetoReason(simpleSuit + it, weather) == null
+                    }?.let { simpleSuit.add(it) }
+                }
+                consider(simpleSuit)
+
+                if (bestOuter != null) {
+                    val layeredSuit = mutableListOf(suit, bestOuter, bestShoe)
+                    consider(layeredSuit)
+                }
+            } else if (bestOuter != null) {
+                consider(listOf(suit, bestOuter))
+            } else {
+                val acc = pickOptionalAccessory(listOf(suit))
+                if (acc != null && sIdx >= 0) consider(listOf(suit, acc))
+            }
+        }
+
+        return candidatesBySig.values.toList()
+    }
+
     fun suggestOutfits(
         items: List<ClothingItem>,
         weather: WeatherCondition,
@@ -831,143 +1777,84 @@ object OutfitRecommendationEngine {
             ClothingSubCategory.CROP_TOP
         )
         val filteredPool = if (genderPref == GenderPreference.MALE) {
-            eligibleItems.filter { it.subCategory !in femaleOnlySubs }.ifEmpty { eligibleItems }
+            eligibleItems.filter { it.subCategory !in femaleOnlySubs }
         } else {
             eligibleItems
         }
+        if (filteredPool.size < 2) return emptyList()
 
-        val tops = filteredPool.filter { it.category == ClothingCategory.TOP }
-        val bottoms = filteredPool.filter { it.category == ClothingCategory.BOTTOM }
-        val outerwear = filteredPool.filter { it.category == ClothingCategory.OUTERWEAR }
-        val shoes = filteredPool.filter { it.category == ClothingCategory.SHOES }
-        val accessories = filteredPool.filter { it.category == ClothingCategory.ACCESSORY }
-        val suits = filteredPool.filter { it.category == ClothingCategory.SUIT }
+        // Generate valid outfits strictly obeying ALL hard vetos for the requested weather (never bypass weather vetos)
+        val effectiveWeather = weather
+        val candidates = generateValidCandidatesForWeather(
+            pool = filteredPool,
+            weather = weather,
+            recentSignatures = recentSignatures,
+            lastUsedPrimaryIds = lastUsedPrimaryIds,
+            lang = lang,
+            genderPref = genderPref,
+            flatteringColors = flatteringColors
+        )
 
-        val candidates = mutableListOf<ScoredCandidate>()
+        // Never force nonsensical fallback outfits when closet cannot form a clean combo
+        if (candidates.isEmpty()) return emptyList()
 
-        if (tops.isNotEmpty() && bottoms.isNotEmpty()) {
-            val topPool = tops.sortedByDescending { weatherScore(it, weather) }.take(10)
-            val bottomPool = bottoms.sortedByDescending { weatherScore(it, weather) }.take(8)
-            val outerPool = outerwear.sortedByDescending { weatherScore(it, weather) }.take(6)
-            val shoePool = shoes.sortedByDescending { weatherScore(it, weather) }.take(5)
+        val remaining = candidates.toMutableList()
+        val chosen = mutableListOf<Pair<ScoredCandidate, OutfitStyleTemplate>>()
+        val chosenSignatures = mutableSetOf<String>()
+        val chosenTopBottomPairs = mutableSetOf<String>()
+        val chosenTemplates = mutableSetOf<OutfitStyleTemplate>()
+        val usedItemIdsInBatch = mutableMapOf<String, Int>()
 
-            for (top in topPool) {
-                for (bottom in bottomPool) {
-                    val baseList = mutableListOf(top, bottom)
+        fun topBottomPairKey(list: List<ClothingItem>): String {
+            val suit = list.firstOrNull { it.category == ClothingCategory.SUIT }
+            if (suit != null) return "suit:${suit.id}"
+            val topIds = list.filter { it.category == ClothingCategory.TOP }.map { it.id }.sorted().joinToString(",")
+            val botId = list.firstOrNull { it.category == ClothingCategory.BOTTOM }?.id.orEmpty()
+            return "$topIds|$botId"
+        }
 
-                    if (outerPool.isNotEmpty() &&
-                        (weather == WeatherCondition.COOL ||
-                            weather == WeatherCondition.RAINY ||
-                            weather == WeatherCondition.COLD ||
-                            (genderPref == GenderPreference.FEMALE && outerPool.any { it.subCategory == ClothingSubCategory.BLAZER }))
-                    ) {
-                        val bestOuter = outerPool
-                            .shuffled(Random(System.nanoTime()))
-                            .maxByOrNull { candidateOuter ->
-                                calculateColorHarmony(baseList + candidateOuter, lang).first +
-                                    weatherScore(candidateOuter, weather)
-                            }
-                        if (bestOuter != null) baseList.add(bestOuter)
-                    }
+        while (chosen.size < count && remaining.isNotEmpty()) {
+            val ranked = remaining.mapNotNull { cand ->
+                if (cand.signature in chosenSignatures) return@mapNotNull null
+                val tbKey = topBottomPairKey(cand.items)
+                val samePairPenalty = if (tbKey in chosenTopBottomPairs) 120 else 0
+                val sharedPiecePenalty = cand.items.sumOf { (usedItemIdsInBatch[it.id] ?: 0) * 16 }
+                val bestTemplate = cand.matchingTemplates.firstOrNull { it !in chosenTemplates }
+                    ?: cand.primaryTemplate
+                val templateBonus = if (bestTemplate !in chosenTemplates) 14 else 0
+                val dynamicScore = cand.totalScore + templateBonus - samePairPenalty - sharedPiecePenalty
+                Triple(cand, bestTemplate, dynamicScore)
+            }.sortedByDescending { it.third }
 
-                    if (shoePool.isNotEmpty()) {
-                        val bestShoe = shoePool
-                            .shuffled(Random(System.nanoTime()))
-                            .maxByOrNull { shoe ->
-                                calculateColorHarmony(baseList + shoe, lang).first +
-                                    weatherScore(shoe, weather)
-                            }
-                        if (bestShoe != null) baseList.add(bestShoe)
-                    }
-
-                    if (accessories.isNotEmpty() && Random.nextFloat() < 0.45f) {
-                        val acc = accessories.filter { weatherScore(it, weather) >= 0 }.randomOrNull()
-                        if (acc != null) baseList.add(acc)
-                    }
-
-                    candidates.add(
-                        scoreCandidate(
-                            items = baseList,
-                            weather = weather,
-                            recentSignatures = recentSignatures,
-                            lastUsedPrimaryIds = lastUsedPrimaryIds,
-                            lang = lang,
-                            genderPref = genderPref,
-                            flatteringColors = flatteringColors
-                        )
-                    )
+            val pick = ranked.firstOrNull() ?: break
+            val (cand, chosenTemplate, _) = pick
+            val tbKey = topBottomPairKey(cand.items)
+            // If we already have >= 1 outfit and every remaining candidate repeats the exact same top+bottom pair
+            // AND shares >= 2 core pieces, skip adding redundant duplicates unless only 1 unique pair exists
+            if (chosen.isNotEmpty() && tbKey in chosenTopBottomPairs && ranked.size == 1) {
+                remaining.remove(cand)
+                continue
+            }
+            if (chosen.isNotEmpty() && tbKey in chosenTopBottomPairs) {
+                val hasFreshPair = ranked.any { topBottomPairKey(it.first.items) !in chosenTopBottomPairs }
+                if (hasFreshPair) {
+                    remaining.remove(cand)
+                    continue
                 }
             }
-        }
 
-        for (suit in suits) {
-            val baseList = mutableListOf(suit)
-            if (genderPref == GenderPreference.FEMALE && outerwear.isNotEmpty() && weather != WeatherCondition.HOT) {
-                val coat = outerwear.sortedByDescending { weatherScore(it, weather) }.firstOrNull()
-                if (coat != null) baseList.add(coat)
+            chosen.add(cand to chosenTemplate)
+            chosenSignatures.add(cand.signature)
+            chosenTopBottomPairs.add(tbKey)
+            chosenTemplates.add(chosenTemplate)
+            cand.items.forEach { itItem ->
+                usedItemIdsInBatch[itItem.id] = (usedItemIdsInBatch[itItem.id] ?: 0) + 1
             }
-            val compatibleShoe = shoes.sortedByDescending { weatherScore(it, weather) }.firstOrNull()
-            if (compatibleShoe != null) baseList.add(compatibleShoe)
-            if (genderPref == GenderPreference.FEMALE) {
-                accessories.firstOrNull { it.subCategory == ClothingSubCategory.BAG }?.let { baseList.add(it) }
-            }
-            if (baseList.size >= 2) {
-                candidates.add(
-                    scoreCandidate(
-                        items = baseList,
-                        weather = weather,
-                        recentSignatures = recentSignatures,
-                        lastUsedPrimaryIds = lastUsedPrimaryIds,
-                        lang = lang,
-                        genderPref = genderPref,
-                        flatteringColors = flatteringColors
-                    )
-                )
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            repeat(6) {
-                val sample = filteredPool.shuffled().take(minOf(3, filteredPool.size))
-                candidates.add(
-                    scoreCandidate(
-                        items = sample,
-                        weather = weather,
-                        recentSignatures = recentSignatures,
-                        lastUsedPrimaryIds = lastUsedPrimaryIds,
-                        lang = lang,
-                        genderPref = genderPref,
-                        flatteringColors = flatteringColors
-                    )
-                )
-            }
-        }
-
-        val sorted = candidates.sortedByDescending { it.totalScore }
-        val chosen = mutableListOf<ScoredCandidate>()
-        val chosenLeadIds = mutableSetOf<String>()
-
-        for (cand in sorted) {
-            val leadId = cand.items.firstOrNull()?.id
-            val alreadyInChosen = chosen.any { it.signature == cand.signature }
-            if (alreadyInChosen) continue
-            if (chosen.size < count && (leadId !in chosenLeadIds || sorted.size <= count)) {
-                chosen.add(cand)
-                if (leadId != null) chosenLeadIds.add(leadId)
-            }
-            if (chosen.size >= count) break
-        }
-        if (chosen.size < count) {
-            for (cand in sorted) {
-                if (chosen.none { it.signature == cand.signature }) {
-                    chosen.add(cand)
-                    if (chosen.size >= count) break
-                }
-            }
+            remaining.remove(cand)
         }
 
         lastUsedPrimaryIds.clear()
-        chosen.forEach { cand ->
+        chosen.forEach { (cand, _) ->
             recentSignatures.add(cand.signature)
             cand.items.take(2).forEach { lastUsedPrimaryIds.add(it.id) }
         }
@@ -975,21 +1862,22 @@ object OutfitRecommendationEngine {
             recentSignatures.removeAt(0)
         }
 
-        return chosen.mapIndexed { idx, cand ->
-            val title = when (lang) {
-                AppLanguage.TR -> "${weather.emoji} $targetDayLabel İçin Kombin #${idx + 1}"
-                AppLanguage.EN -> "${weather.emoji} Outfit for $targetDayLabel #${idx + 1}"
-                AppLanguage.DE -> "${weather.emoji} Outfit für $targetDayLabel #${idx + 1}"
-                AppLanguage.FR -> "${weather.emoji} Tenue pour $targetDayLabel #${idx + 1}"
-                AppLanguage.ES -> "${weather.emoji} Outfit para $targetDayLabel #${idx + 1}"
-                AppLanguage.ZH -> "${weather.emoji} ${targetDayLabel}穿搭 #${idx + 1}"
-            }
+        return chosen.map { (cand, template) ->
+            val sortedItems = sortTopToBottom(cand.items)
+            val title = "${effectiveWeather.emoji} $targetDayLabel · ${template.label(lang)}"
+            val richNote = buildPieceSpecificStyleNote(
+                items = sortedItems,
+                template = template,
+                harmonyNote = cand.harmonyNote,
+                lang = lang
+            )
             OutfitSuggestion(
                 title = title,
-                items = sortTopToBottom(cand.items),
+                items = sortedItems,
                 harmonyScore = cand.harmonyScore,
-                harmonyNote = cand.harmonyNote,
-                weatherReason = weather.displayHint(lang)
+                harmonyNote = richNote,
+                weatherReason = effectiveWeather.displayHint(lang),
+                styleTemplate = template
             )
         }
     }
@@ -1202,15 +2090,18 @@ object OutfitRecommendationEngine {
         val overlapWithLast = items.count { it.id in lastUsedPrimaryIds }
         penalty += overlapWithLast * 11
 
-        val jitter = Random.nextInt(0, 6)
+        val jitter = Random.nextInt(0, 5)
         val total = harmony + avgWeatherFit + bonus + jitter - penalty
+        val templates = matchingStyleTemplates(items, weather)
 
         return ScoredCandidate(
             items = items,
             signature = signature,
             harmonyScore = harmony,
             harmonyNote = harmonyNote,
-            totalScore = total
+            totalScore = total,
+            primaryTemplate = templates.firstOrNull() ?: OutfitStyleTemplate.MINIMAL_CLEAN,
+            matchingTemplates = templates
         )
     }
 
@@ -1274,7 +2165,9 @@ object OutfitRecommendationEngine {
         val signature: String,
         val harmonyScore: Int,
         val harmonyNote: String,
-        val totalScore: Int
+        val totalScore: Int,
+        val primaryTemplate: OutfitStyleTemplate = OutfitStyleTemplate.MINIMAL_CLEAN,
+        val matchingTemplates: List<OutfitStyleTemplate> = listOf(OutfitStyleTemplate.MINIMAL_CLEAN)
     )
 
     enum class OutfitMood(
@@ -1324,93 +2217,122 @@ object OutfitRecommendationEngine {
                 ClothingSubCategory.SKIRT, ClothingSubCategory.DRESS,
                 ClothingSubCategory.HEELS, ClothingSubCategory.CROP_TOP
             )
-            closet.filter { it.subCategory !in femSubs }.takeIf { it.size >= 2 } ?: closet
+            closet.filter { it.subCategory !in femSubs }
         } else {
             closet
         }
+        if (filteredPool.size < 2) return null
 
         val tops = filteredPool.filter { it.category == ClothingCategory.TOP }
+        val baseTops = tops.filter { isInnerBaseTop(it) }
+        val overTops = tops.filter { it.subCategory in setOf(ClothingSubCategory.CARDIGAN, ClothingSubCategory.SHIRT, ClothingSubCategory.SWEATER) }
         val bottoms = filteredPool.filter { it.category == ClothingCategory.BOTTOM }
         val outerwear = filteredPool.filter { it.category == ClothingCategory.OUTERWEAR }
         val shoes = filteredPool.filter { it.category == ClothingCategory.SHOES }
         val accessories = filteredPool.filter { it.category == ClothingCategory.ACCESSORY }
         val suits = filteredPool.filter { it.category == ClothingCategory.SUIT }
 
-        val candidateLists = mutableListOf<List<ClothingItem>>()
+        fun buildMoodCandidates(targetWeather: WeatherCondition): List<List<ClothingItem>> {
+            val out = mutableListOf<List<ClothingItem>>()
+            if (baseTops.isNotEmpty() && bottoms.isNotEmpty()) {
+                val topPool = baseTops.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, targetWeather) }.take(24)
+                val bottomPool = bottoms.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, targetWeather) }.take(20)
+                val outerPool = outerwear.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, targetWeather) }.take(10)
+                val shoePool = shoes.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, targetWeather) }.take(10)
+                val accPool = accessories.sortedByDescending { moodItemScore(it, mood) }.take(5)
 
-        if (tops.isNotEmpty() && bottoms.isNotEmpty()) {
-            val topPool = tops.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, weather) }.take(8)
-            val bottomPool = bottoms.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, weather) }.take(7)
-            val outerPool = outerwear.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, weather) }.take(5)
-            val shoePool = shoes.sortedByDescending { moodItemScore(it, mood) + weatherScore(it, weather) }.take(5)
-            val accPool = accessories.sortedByDescending { moodItemScore(it, mood) }.take(3)
+                for (t in topPool) {
+                    for (b in bottomPool) {
+                        if (findOutfitVetoReason(listOf(t, b), null) != null) continue
+                        val base = mutableListOf(t, b)
+                        if (outerPool.isNotEmpty() && targetWeather != WeatherCondition.HOT && (
+                                targetWeather == WeatherCondition.COOL ||
+                                    targetWeather == WeatherCondition.RAINY ||
+                                    targetWeather == WeatherCondition.COLD ||
+                                    mood == OutfitMood.CONFIDENT ||
+                                    mood == OutfitMood.DATE ||
+                                    mood == OutfitMood.DARK_MINIMAL
+                                )
+                        ) {
+                            val bestOuter = outerPool
+                                .filter { cand -> findOutfitVetoReason(base + cand, targetWeather) == null }
+                                .maxByOrNull { cand ->
+                                    calculateColorHarmony(base + cand, lang).first + moodItemScore(cand, mood)
+                                }
+                            if (bestOuter != null && (
+                                    moodItemScore(bestOuter, mood) >= 0 ||
+                                        mood == OutfitMood.CONFIDENT ||
+                                        mood == OutfitMood.DATE ||
+                                        mood == OutfitMood.DARK_MINIMAL ||
+                                        targetWeather == WeatherCondition.COLD
+                                    )
+                            ) {
+                                base.add(bestOuter)
+                            }
+                        }
+                        if (shoePool.isNotEmpty()) {
+                            val bestShoe = shoePool
+                                .filter { cand -> findOutfitVetoReason(base + cand, targetWeather) == null }
+                                .maxByOrNull { cand ->
+                                    calculateColorHarmony(base + cand, lang).first + moodItemScore(cand, mood)
+                                }
+                            if (bestShoe != null) base.add(bestShoe)
+                        }
+                        if (accPool.isNotEmpty() && (mood == OutfitMood.CONFIDENT || mood == OutfitMood.DATE || mood == OutfitMood.ENERGETIC || mood == OutfitMood.CAMPUS)) {
+                            val bestAcc = accPool.firstOrNull {
+                                moodItemScore(it, mood) >= 6 && findOutfitVetoReason(base + it, targetWeather) == null
+                            }
+                            if (bestAcc != null) base.add(bestAcc)
+                        }
+                        if (findOutfitVetoReason(base, targetWeather) == null) {
+                            out.add(base)
+                        }
 
-            for (t in topPool) {
-                for (b in bottomPool) {
-                    val base = mutableListOf(t, b)
-                    if (outerPool.isNotEmpty() && (
-                            weather == WeatherCondition.COOL ||
-                                weather == WeatherCondition.RAINY ||
-                                weather == WeatherCondition.COLD ||
-                                mood == OutfitMood.CONFIDENT ||
-                                mood == OutfitMood.DATE ||
-                                mood == OutfitMood.DARK_MINIMAL
-                            )
-                    ) {
-                        val bestOuter = outerPool.maxByOrNull { cand ->
-                            calculateColorHarmony(base + cand, lang).first + moodItemScore(cand, mood)
+                        // Also add unlayered clean variant + 2-top layered variant for diversity
+                        val cleanPair = mutableListOf(t, b)
+                        shoePool.firstOrNull { findOutfitVetoReason(cleanPair + it, targetWeather) == null }?.let { cleanPair.add(it) }
+                        if (findOutfitVetoReason(cleanPair, targetWeather) == null) {
+                            out.add(cleanPair)
                         }
-                        val allowOuter = bestOuter != null && (
-                            moodItemScore(bestOuter, mood) >= 0 ||
-                                mood == OutfitMood.CONFIDENT ||
-                                mood == OutfitMood.DATE ||
-                                mood == OutfitMood.DARK_MINIMAL
-                            )
-                        if (allowOuter) base.add(bestOuter!!)
-                    }
-                    if (shoePool.isNotEmpty()) {
-                        val bestShoe = shoePool.maxByOrNull { cand ->
-                            calculateColorHarmony(base + cand, lang).first + moodItemScore(cand, mood)
-                        }
-                        if (bestShoe != null) base.add(bestShoe)
-                    }
-                    if (accPool.isNotEmpty() && (mood == OutfitMood.CONFIDENT || mood == OutfitMood.DATE || mood == OutfitMood.ENERGETIC || mood == OutfitMood.CAMPUS)) {
-                        val bestAcc = accPool.maxByOrNull { moodItemScore(it, mood) }
-                        if (bestAcc != null && moodItemScore(bestAcc, mood) >= 6) {
-                            base.add(bestAcc)
+                        if (targetWeather != WeatherCondition.HOT && overTops.isNotEmpty()) {
+                            overTops.firstOrNull { ov ->
+                                isValidTopLayerPair(t, ov) && findOutfitVetoReason(listOf(t, ov, b), targetWeather) == null
+                            }?.let { ov ->
+                                val layeredTop = mutableListOf(t, ov, b)
+                                shoePool.firstOrNull { findOutfitVetoReason(layeredTop + it, targetWeather) == null }?.let { layeredTop.add(it) }
+                                if (findOutfitVetoReason(layeredTop, targetWeather) == null) out.add(layeredTop)
+                            }
                         }
                     }
-                    candidateLists.add(base)
                 }
             }
-        }
 
-        for (suit in suits) {
-            val base = mutableListOf(suit)
-            outerwear.maxByOrNull { moodItemScore(it, mood) + weatherScore(it, weather) }?.let {
-                if (mood == OutfitMood.CONFIDENT || mood == OutfitMood.DATE || weather != WeatherCondition.HOT) {
-                    base.add(it)
+            for (suit in suits) {
+                val base = mutableListOf(suit)
+                if (targetWeather != WeatherCondition.HOT) {
+                    outerwear
+                        .filter { findOutfitVetoReason(base + it, targetWeather) == null }
+                        .maxByOrNull { moodItemScore(it, mood) + weatherScore(it, targetWeather) }
+                        ?.let {
+                            if (mood == OutfitMood.CONFIDENT || mood == OutfitMood.DATE || targetWeather == WeatherCondition.COLD) {
+                                base.add(it)
+                            }
+                        }
+                }
+                shoes
+                    .filter { findOutfitVetoReason(base + it, targetWeather) == null }
+                    .maxByOrNull { calculateColorHarmony(base + it, lang).first + moodItemScore(it, mood) }
+                    ?.let { base.add(it) }
+                if (base.size >= 2 && findOutfitVetoReason(base, targetWeather) == null) {
+                    out.add(base)
                 }
             }
-            shoes.maxByOrNull { calculateColorHarmony(base + it, lang).first + moodItemScore(it, mood) }?.let {
-                base.add(it)
-            }
-            if (base.size >= 2) candidateLists.add(base)
+            return out
         }
 
-        if (candidateLists.isEmpty()) {
-            val ranked = filteredPool.sortedByDescending { moodItemScore(it, mood) }
-            for (i in 0 until minOf(ranked.size - 1, 5)) {
-                for (j in i + 1 until minOf(ranked.size, 6)) {
-                    if (ranked[i].category != ranked[j].category || ranked.size <= 3) {
-                        candidateLists.add(listOf(ranked[i], ranked[j]))
-                    }
-                }
-            }
-            if (candidateLists.isEmpty() && ranked.size >= 2) {
-                candidateLists.add(ranked.take(minOf(3, ranked.size)))
-            }
-        }
+        val effectiveWeather = weather
+        val candidateLists = buildMoodCandidates(weather)
+        if (candidateLists.isEmpty()) return null
 
         data class RankedMoodCandidate(
             val items: List<ClothingItem>,
@@ -1433,7 +2355,7 @@ object OutfitRecommendationEngine {
             val comboBonus = moodComboCoherenceBonus(sortedItems, mood)
             val moodFitPct = (((avgItemMood + 12f) / 50f) * 100f + comboBonus).roundToInt().coerceIn(32, 99)
             val matchScore = (harmonyScore * 0.48f + moodFitPct * 0.52f).roundToInt().coerceIn(48, 99)
-            val avgWeatherFit = sortedItems.sumOf { weatherScore(it, weather) } / sortedItems.size
+            val avgWeatherFit = sortedItems.sumOf { weatherScore(it, effectiveWeather) } / sortedItems.size
             val skinBonus = if (flatteringColors.isNotEmpty()) {
                 sortedItems.count { it.colors.firstOrNull() in flatteringColors } * 2
             } else {

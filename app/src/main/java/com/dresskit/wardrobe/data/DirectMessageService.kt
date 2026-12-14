@@ -13,8 +13,16 @@ import com.dresskit.wardrobe.model.DmChatActivityState
 import com.dresskit.wardrobe.model.DmConversation
 import com.dresskit.wardrobe.model.DmGlobalPresence
 import com.dresskit.wardrobe.model.DmMessage
+import com.dresskit.wardrobe.model.DmMessageReaction
+import com.dresskit.wardrobe.model.DmMessageReactionSummary
+import com.dresskit.wardrobe.model.DmOptimisticReactionTransition
+import com.dresskit.wardrobe.model.DmPinnedMessage
+import com.dresskit.wardrobe.model.DmReactionEmojiGroup
+import com.dresskit.wardrobe.model.DmReactionOperation
 import com.dresskit.wardrobe.model.DmThreadSummary
 import com.dresskit.wardrobe.model.LocalProfileConfig
+import com.dresskit.wardrobe.model.PinDurationOption
+import com.dresskit.wardrobe.model.PinTimeUtils
 import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.pairConvId
@@ -300,7 +308,7 @@ object DirectMessageService {
         )
     }
 
-    private fun fetchBlockedSetsSync(token: String, myUid: String, strict: Boolean = false): Pair<Set<String>, Set<String>> {
+    private fun fetchBlockedSetsSync(token: String, myUid: String, strict: Boolean = true): Pair<Set<String>, Set<String>> {
         val byMe = queryBySingleField(token, "blocks", "blockerUid", "EQUAL", fsStr(myUid), 80, strict)
             .mapNotNull { strVal(it.optJSONObject("fields"), "blockedUid").ifBlank { null } }
             .toSet()
@@ -308,6 +316,36 @@ object DirectMessageService {
             .mapNotNull { strVal(it.optJSONObject("fields"), "blockerUid").ifBlank { null } }
             .toSet()
         return byMe to againstMe
+    }
+
+    private fun fetchPairBlockStatusSync(
+        token: String,
+        myUid: String,
+        partnerUid: String
+    ): Pair<Boolean, Boolean> {
+        val (byMeCode, _) = execFs("GET", "$FS_BASE/${encPath("blocks/${myUid}_$partnerUid")}", token)
+        val isBlockedByMe = parseBlockDocGetStatus(byMeCode)
+        val (agCode, _) = execFs("GET", "$FS_BASE/${encPath("blocks/${partnerUid}_$myUid")}", token)
+        val hasBlockedMe = parseBlockDocGetStatus(agCode)
+        return isBlockedByMe to hasBlockedMe
+    }
+
+    suspend fun fetchPairBlockStatus(
+        context: Context,
+        partnerUid: String
+    ): Result<Pair<Boolean, Boolean>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!SAFE_ID_REGEX.matches(partnerUid)) throw SecurityException("Geçersiz kullanıcı kimliği")
+            val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı yok")
+            fetchPairBlockStatusSync(token, myUid, partnerUid)
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
     }
 
     private fun fetchFollowAcceptedEitherSync(token: String, uidA: String, uidB: String): Boolean {
@@ -472,9 +510,7 @@ object DirectMessageService {
             if (partnerUid.isBlank() || partnerUid == myUid) {
                 throw IllegalArgumentException("Geçersiz kullanıcı")
             }
-            val (byMe, againstMe) = fetchBlockedSetsSync(token, myUid)
-            val isBlockedByMe = partnerUid in byMe
-            val hasBlockedMe = partnerUid in againstMe
+            val (isBlockedByMe, hasBlockedMe) = fetchPairBlockStatusSync(token, myUid, partnerUid)
 
             val convId = pairConvId(myUid, partnerUid)
             val (getCode, getText) = execFs("GET", "$FS_BASE/${encPath("dm_conversations/$convId")}", token)
@@ -848,8 +884,8 @@ object DirectMessageService {
                 throw IllegalStateException("Karşı taraf isteğini kabul edene kadar en fazla ${DmConversation.MAX_REQUEST_MESSAGES} mesaj gönderebilirsin.")
             }
             val partnerUid = latestConv.partnerUid(myUid)
-            val (byMe, againstMe) = fetchBlockedSetsSync(token, myUid)
-            if (partnerUid in byMe || partnerUid in againstMe) {
+            val (isBlockedByMe, hasBlockedMe) = fetchPairBlockStatusSync(token, myUid, partnerUid)
+            if (isBlockedByMe || hasBlockedMe) {
                 throw IllegalStateException("Engellenmiş kullanıcıya mesaj gönderilemez.")
             }
 
@@ -1102,9 +1138,834 @@ object DirectMessageService {
                     JSONObject().put("fields", convToFields(updConv))
                 )
             }
+            if (SAFE_ID_REGEX.matches(conv.convId) && SAFE_ID_REGEX.matches(msg.msgId)) {
+                runCatching {
+                    execFs("DELETE", "$FS_BASE/${encPath("dm_conversations/${conv.convId}/pins/${msg.msgId}")}", token)
+                }
+            }
             tombstone
         }.fold(
             onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    private const val REACTIONS_PAGE_SIZE = 300
+
+    fun canReactToMessage(
+        conv: DmConversation?,
+        msg: DmMessage?,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false
+    ): Boolean {
+        if (conv == null || msg == null) return false
+        if (msg.isDeleted) return false
+        if (conv.status == "declined") return false
+        if (isBlockedByMe || hasBlockedMe) return false
+        if (!SAFE_ID_REGEX.matches(conv.convId) || !SAFE_ID_REGEX.matches(msg.msgId)) return false
+        return true
+    }
+
+    fun buildValidatedReaction(
+        reactionId: String,
+        convId: String,
+        msgId: String,
+        uid: String,
+        emoji: String,
+        updatedAtMs: Long
+    ): DmMessageReaction? {
+        val cleanConvId = convId.trim()
+        val cleanMsgId = msgId.trim()
+        val cleanUid = uid.trim()
+        val cleanEmoji = emoji.trim()
+        if (!SAFE_ID_REGEX.matches(cleanConvId) ||
+            !SAFE_ID_REGEX.matches(cleanMsgId) ||
+            !SAFE_ID_REGEX.matches(cleanUid)
+        ) return null
+        if (!DmMessageReaction.isValidEmoji(cleanEmoji)) return null
+        val expectedId = DmMessageReaction.docId(cleanMsgId, cleanUid)
+        val cleanReactionId = reactionId.trim().ifBlank { expectedId }
+        if (cleanReactionId != expectedId || !SAFE_ID_REGEX.matches(cleanReactionId)) return null
+        return DmMessageReaction(
+            reactionId = cleanReactionId,
+            convId = cleanConvId,
+            msgId = cleanMsgId,
+            uid = cleanUid,
+            emoji = cleanEmoji,
+            updatedAtMs = updatedAtMs.coerceAtLeast(0L)
+        )
+    }
+
+    fun parseReactionFieldMap(
+        docName: String = "",
+        stringFields: Map<String, String>,
+        longFields: Map<String, Long>,
+        fallbackConvId: String = ""
+    ): DmMessageReaction? {
+        val idFromPath = docName.substringAfterLast('/', "")
+        val msgId = stringFields["msgId"].orEmpty().trim()
+        val uid = stringFields["uid"].orEmpty().trim()
+        val convId = stringFields["convId"].orEmpty().trim().ifBlank { fallbackConvId.trim() }
+        val reactionId = stringFields["reactionId"].orEmpty().trim().ifBlank { idFromPath }
+        val emoji = stringFields["emoji"].orEmpty().trim()
+        val updatedAtMs = longFields["updatedAtMs"] ?: 0L
+        return buildValidatedReaction(
+            reactionId = reactionId,
+            convId = convId,
+            msgId = msgId,
+            uid = uid,
+            emoji = emoji,
+            updatedAtMs = updatedAtMs
+        )
+    }
+
+    fun reactionToFieldMap(reaction: DmMessageReaction): Map<String, Any> = linkedMapOf(
+        "reactionId" to reaction.reactionId,
+        "convId" to reaction.convId,
+        "msgId" to reaction.msgId,
+        "uid" to reaction.uid,
+        "emoji" to reaction.emoji,
+        "updatedAtMs" to reaction.updatedAtMs
+    )
+
+    private fun parseReactionDoc(doc: JSONObject, fallbackConvId: String = ""): DmMessageReaction? {
+        val f = doc.optJSONObject("fields") ?: return null
+        return parseReactionFieldMap(
+            docName = doc.optString("name", ""),
+            stringFields = mapOf(
+                "reactionId" to strVal(f, "reactionId"),
+                "convId" to strVal(f, "convId"),
+                "msgId" to strVal(f, "msgId"),
+                "uid" to strVal(f, "uid"),
+                "emoji" to strVal(f, "emoji")
+            ),
+            longFields = mapOf(
+                "updatedAtMs" to intVal(f, "updatedAtMs")
+            ),
+            fallbackConvId = fallbackConvId
+        )
+    }
+
+    private fun reactionToFields(r: DmMessageReaction): JSONObject = JSONObject()
+        .put("reactionId", fsStr(r.reactionId))
+        .put("convId", fsStr(r.convId))
+        .put("msgId", fsStr(r.msgId))
+        .put("uid", fsStr(r.uid))
+        .put("emoji", fsStr(r.emoji))
+        .put("updatedAtMs", fsLong(r.updatedAtMs))
+
+    fun groupReactionsByMsgId(reactions: List<DmMessageReaction>): Map<String, List<DmMessageReaction>> {
+        if (reactions.isEmpty()) return emptyMap()
+        val dedupedByKey = LinkedHashMap<String, DmMessageReaction>()
+        reactions.forEach { r ->
+            if (r.msgId.isBlank() || r.uid.isBlank() || !DmMessageReaction.isValidEmoji(r.emoji)) return@forEach
+            val key = DmMessageReaction.docId(r.msgId, r.uid)
+            val prev = dedupedByKey[key]
+            if (prev == null || r.updatedAtMs >= prev.updatedAtMs) {
+                dedupedByKey[key] = r
+            }
+        }
+        return dedupedByKey.values
+            .groupBy { it.msgId }
+            .mapValues { (_, list) -> list.sortedBy { it.updatedAtMs } }
+    }
+
+    fun summarizeMessageReactions(
+        reactions: List<DmMessageReaction>,
+        myUid: String
+    ): DmMessageReactionSummary? {
+        val valid = reactions.filter { it.uid.isNotBlank() && DmMessageReaction.isValidEmoji(it.emoji) }
+        if (valid.isEmpty()) return null
+        val deduped = LinkedHashMap<String, DmMessageReaction>()
+        valid.forEach { r ->
+            val prev = deduped[r.uid]
+            if (prev == null || r.updatedAtMs >= prev.updatedAtMs) deduped[r.uid] = r
+        }
+        val list = deduped.values.toList()
+        if (list.isEmpty()) return null
+        val groups = list.groupBy { it.emoji }
+            .entries
+            .map { (emoji, items) ->
+                val earliest = items.minOfOrNull { it.updatedAtMs } ?: 0L
+                Triple(
+                    DmReactionEmojiGroup(
+                        emoji = emoji,
+                        count = items.size,
+                        includesMe = items.any { it.uid == myUid }
+                    ),
+                    earliest,
+                    emoji
+                )
+            }
+            .sortedWith(
+                compareByDescending<Triple<DmReactionEmojiGroup, Long, String>> { it.first.count }
+                    .thenBy { it.second }
+                    .thenBy { it.third }
+            )
+            .map { it.first }
+
+        val totalCount = list.size
+        val myEmoji = list.firstOrNull { it.uid == myUid }?.emoji
+        val displayText = when {
+            groups.size == 1 && totalCount == 1 -> groups[0].emoji
+            groups.size == 1 -> "${groups[0].emoji} $totalCount"
+            totalCount == groups.size && groups.size <= 3 -> groups.joinToString(" ") { it.emoji }
+            else -> "${groups.take(3).joinToString(" ") { it.emoji }} $totalCount"
+        }
+        return DmMessageReactionSummary(
+            groups = groups,
+            totalCount = totalCount,
+            hasMine = myEmoji != null,
+            myEmoji = myEmoji,
+            displayText = displayText
+        )
+    }
+
+    fun applyOptimisticReaction(
+        currentMap: Map<String, List<DmMessageReaction>>,
+        conv: DmConversation?,
+        msg: DmMessage?,
+        myUid: String,
+        emoji: String,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): DmOptimisticReactionTransition? {
+        if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) return null
+        val safeConv = conv ?: return null
+        val safeMsg = msg ?: return null
+        val cleanUid = myUid.trim()
+        val cleanEmoji = emoji.trim()
+        if (!SAFE_ID_REGEX.matches(cleanUid) || !DmMessageReaction.isValidEmoji(cleanEmoji)) return null
+
+        val currentList = currentMap[safeMsg.msgId].orEmpty()
+        val existing = currentList.firstOrNull { it.uid == cleanUid }
+        val others = currentList.filterNot { it.uid == cleanUid }
+        val nextMap = currentMap.toMutableMap()
+
+        return if (existing != null && existing.emoji == cleanEmoji) {
+            if (others.isEmpty()) nextMap.remove(safeMsg.msgId) else nextMap[safeMsg.msgId] = others
+            DmOptimisticReactionTransition(
+                nextMap = nextMap.toMap(),
+                previousReaction = existing,
+                targetReaction = null,
+                operation = DmReactionOperation.DELETE
+            )
+        } else {
+            val nextReaction = DmMessageReaction(
+                reactionId = DmMessageReaction.docId(safeMsg.msgId, cleanUid),
+                convId = safeConv.convId,
+                msgId = safeMsg.msgId,
+                uid = cleanUid,
+                emoji = cleanEmoji,
+                updatedAtMs = nowMs.coerceAtLeast(0L)
+            )
+            nextMap[safeMsg.msgId] = (others + nextReaction).sortedBy { it.updatedAtMs }
+            DmOptimisticReactionTransition(
+                nextMap = nextMap.toMap(),
+                previousReaction = existing,
+                targetReaction = nextReaction,
+                operation = DmReactionOperation.UPSERT
+            )
+        }
+    }
+
+    fun rollbackOptimisticReaction(
+        currentMap: Map<String, List<DmMessageReaction>>,
+        msgId: String,
+        uid: String,
+        previousReaction: DmMessageReaction?
+    ): Map<String, List<DmMessageReaction>> {
+        val nextMap = currentMap.toMutableMap()
+        val others = nextMap[msgId].orEmpty().filterNot { it.uid == uid }
+        if (previousReaction == null) {
+            if (others.isEmpty()) nextMap.remove(msgId) else nextMap[msgId] = others
+        } else {
+            nextMap[msgId] = (others + previousReaction).sortedBy { it.updatedAtMs }
+        }
+        return nextMap.toMap()
+    }
+
+    fun mergeServerReactions(
+        serverList: List<DmMessageReaction>,
+        currentMap: Map<String, List<DmMessageReaction>>,
+        pendingMsgIds: Set<String>,
+        myUid: String
+    ): Map<String, List<DmMessageReaction>> {
+        val merged = groupReactionsByMsgId(serverList).toMutableMap()
+        if (pendingMsgIds.isEmpty() || myUid.isBlank()) return merged.toMap()
+        pendingMsgIds.forEach { msgId ->
+            val localMine = currentMap[msgId].orEmpty().firstOrNull { it.uid == myUid }
+            val serverOthers = merged[msgId].orEmpty().filterNot { it.uid == myUid }
+            if (localMine != null) {
+                merged[msgId] = (serverOthers + localMine).sortedBy { it.updatedAtMs }
+            } else if (serverOthers.isEmpty()) {
+                merged.remove(msgId)
+            } else {
+                merged[msgId] = serverOthers
+            }
+        }
+        return merged.toMap()
+    }
+
+    class DmReactionMutationTracker {
+        private val pendingCounts = mutableMapOf<String, Int>()
+        private val latestSeqByMsg = mutableMapOf<String, Int>()
+        private val confirmedSeqByMsg = mutableMapOf<String, Int>()
+        private val confirmedByMsg = mutableMapOf<String, DmMessageReaction?>()
+
+        fun begin(
+            msgId: String,
+            currentList: List<DmMessageReaction>,
+            myUid: String
+        ): Int {
+            val prevPending = pendingCounts[msgId] ?: 0
+            if (prevPending == 0) {
+                confirmedByMsg[msgId] = currentList.firstOrNull { it.uid == myUid }
+                confirmedSeqByMsg[msgId] = 0
+            }
+            pendingCounts[msgId] = prevPending + 1
+            val nextSeq = (latestSeqByMsg[msgId] ?: 0) + 1
+            latestSeqByMsg[msgId] = nextSeq
+            return nextSeq
+        }
+
+        fun markSuccess(msgId: String, seq: Int, confirmedReaction: DmMessageReaction?) {
+            val prevConfirmedSeq = confirmedSeqByMsg[msgId] ?: 0
+            if (seq > prevConfirmedSeq) {
+                confirmedSeqByMsg[msgId] = seq
+                confirmedByMsg[msgId] = confirmedReaction
+            }
+        }
+
+        fun shouldRollbackOnFailure(msgId: String, seq: Int): Boolean =
+            latestSeqByMsg[msgId] == seq
+
+        fun confirmedReactionFor(msgId: String): DmMessageReaction? =
+            confirmedByMsg[msgId]
+
+        fun finish(msgId: String) {
+            val rem = (pendingCounts[msgId] ?: 1) - 1
+            if (rem <= 0) {
+                pendingCounts.remove(msgId)
+                confirmedByMsg.remove(msgId)
+                confirmedSeqByMsg.remove(msgId)
+            } else {
+                pendingCounts[msgId] = rem
+            }
+        }
+
+        fun pendingMsgIds(): Set<String> = pendingCounts.keys.toSet()
+    }
+
+    suspend fun executeOptimisticReaction(
+        getCurrentMap: () -> Map<String, List<DmMessageReaction>>,
+        setCurrentMap: (Map<String, List<DmMessageReaction>>) -> Unit,
+        conv: DmConversation?,
+        msg: DmMessage?,
+        myUid: String,
+        emoji: String,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        tracker: DmReactionMutationTracker? = null,
+        performUpsert: suspend (DmMessageReaction) -> Result<DmMessageReaction>,
+        performDelete: suspend (convId: String, msgId: String, uid: String) -> Result<Unit>
+    ): Result<DmReactionOperation> {
+        val safeMsg = msg ?: return Result.failure(IllegalStateException("Geçersiz mesaj"))
+        val cleanUid = myUid.trim()
+        val transition = applyOptimisticReaction(
+            currentMap = getCurrentMap(),
+            conv = conv,
+            msg = safeMsg,
+            myUid = cleanUid,
+            emoji = emoji,
+            isBlockedByMe = isBlockedByMe,
+            hasBlockedMe = hasBlockedMe,
+            nowMs = nowMs
+        ) ?: return Result.failure(IllegalStateException("Bu mesaja tepki eklenemez"))
+
+        val seq = tracker?.begin(safeMsg.msgId, getCurrentMap()[safeMsg.msgId].orEmpty(), cleanUid) ?: 0
+        setCurrentMap(transition.nextMap)
+
+        try {
+            val remoteResult: Result<Unit> = when (transition.operation) {
+                DmReactionOperation.UPSERT -> {
+                    val target = transition.targetReaction
+                        ?: return Result.failure(IllegalStateException("Geçersiz tepki"))
+                    performUpsert(target).map { Unit }
+                }
+                DmReactionOperation.DELETE -> {
+                    val safeConv = conv ?: return Result.failure(IllegalStateException("Geçersiz sohbet"))
+                    performDelete(safeConv.convId, safeMsg.msgId, cleanUid)
+                }
+            }
+
+            return remoteResult.fold(
+                onSuccess = {
+                    tracker?.markSuccess(safeMsg.msgId, seq, transition.targetReaction)
+                    Result.success(transition.operation)
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    val shouldRollback = tracker == null || tracker.shouldRollbackOnFailure(safeMsg.msgId, seq)
+                    if (shouldRollback && safeMsg.msgId.isNotBlank()) {
+                        val rollbackTarget = if (tracker != null) {
+                            tracker.confirmedReactionFor(safeMsg.msgId)
+                        } else {
+                            transition.previousReaction
+                        }
+                        setCurrentMap(
+                            rollbackOptimisticReaction(
+                                currentMap = getCurrentMap(),
+                                msgId = safeMsg.msgId,
+                                uid = cleanUid,
+                                previousReaction = rollbackTarget
+                            )
+                        )
+                    }
+                    Result.failure(err)
+                }
+            )
+        } finally {
+            tracker?.finish(safeMsg.msgId)
+        }
+    }
+
+    suspend fun fetchReactions(context: Context, convId: String): Result<List<DmMessageReaction>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!SAFE_ID_REGEX.matches(convId)) throw SecurityException("Geçersiz sohbet kimliği")
+                val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                    ?: throw IllegalStateException("Bağlantı yok")
+                val docs = listSubcollection(token, "dm_conversations/$convId/reactions", REACTIONS_PAGE_SIZE)
+                docs.mapNotNull { parseReactionDoc(it, convId) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    Result.failure(err)
+                }
+            )
+        }
+
+    suspend fun upsertReaction(
+        context: Context,
+        conv: DmConversation,
+        msg: DmMessage,
+        emoji: String,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<DmMessageReaction> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
+                throw IllegalStateException("Bu mesaja tepki eklenemez")
+            }
+            val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı yok")
+            val reaction = buildValidatedReaction(
+                reactionId = DmMessageReaction.docId(msg.msgId, myUid),
+                convId = conv.convId,
+                msgId = msg.msgId,
+                uid = myUid,
+                emoji = emoji,
+                updatedAtMs = nowMs
+            ) ?: throw IllegalArgumentException("Geçersiz tepki")
+            val path = "dm_conversations/${reaction.convId}/reactions/${reaction.reactionId}"
+            val (code, text) = execFs(
+                "PATCH",
+                "$FS_BASE/${encPath(path)}",
+                token,
+                JSONObject().put("fields", reactionToFields(reaction))
+            )
+            if (code !in 200..299) {
+                throw IllegalStateException(
+                    when (code) {
+                        403 -> "Bu mesaja tepki izni yok (403)"
+                        429 -> "Çok fazla istek, lütfen biraz bekle (429)"
+                        else -> "Tepki kaydedilemedi ($code): ${text.take(100)}"
+                    }
+                )
+            }
+            reaction
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    suspend fun deleteReaction(
+        context: Context,
+        conv: DmConversation,
+        msg: DmMessage,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
+                throw IllegalStateException("Bu mesajın tepkisi değiştirilemez")
+            }
+            val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı yok")
+            val reactionId = DmMessageReaction.docId(msg.msgId, myUid)
+            if (!SAFE_ID_REGEX.matches(reactionId)) throw SecurityException("Geçersiz tepki kimliği")
+            val path = "dm_conversations/${conv.convId}/reactions/$reactionId"
+            val (code, text) = execFs("DELETE", "$FS_BASE/${encPath(path)}", token)
+            if (code !in 200..299 && code != 404) {
+                throw IllegalStateException(
+                    when (code) {
+                        403 -> "Tepki kaldırma izni yok (403)"
+                        429 -> "Çok fazla istek, lütfen biraz bekle (429)"
+                        else -> "Tepki kaldırılamadı ($code): ${text.take(100)}"
+                    }
+                )
+            }
+            Unit
+        }.fold(
+            onSuccess = { Result.success(Unit) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    private const val PINS_PAGE_SIZE = 30
+
+    fun canPinDmMessage(
+        conv: DmConversation?,
+        msg: DmMessage?,
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false
+    ): Boolean {
+        if (conv == null || msg == null) return false
+        if (msg.isDeleted) return false
+        if (conv.status == "declined") return false
+        if (isBlockedByMe || hasBlockedMe) return false
+        if (!SAFE_ID_REGEX.matches(conv.convId) || !SAFE_ID_REGEX.matches(msg.msgId)) return false
+        if (msg.msgType !in PinTimeUtils.VALID_DM_PIN_MSG_TYPES) return false
+        return true
+    }
+
+    fun buildDmPinPreviewText(msg: DmMessage, isTurkish: Boolean = true): String {
+        val clean = msg.text.replace(Regex("\\s+"), " ").trim()
+        if (clean.isNotEmpty()) return clean.take(160)
+        return when (msg.msgType) {
+            "photo" -> if (isTurkish) "Fotoğraf" else "Photo"
+            "video" -> "Video"
+            "audio" -> if (isTurkish) "Sesli Mesaj" else "Voice Message"
+            "gif" -> "GIF"
+            "shared_post" -> if (isTurkish) "Paylaşılan Gönderi" else "Shared Post"
+            "post_reply" -> if (isTurkish) "Gönderi Yanıtı" else "Post Reply"
+            else -> if (isTurkish) "Mesaj" else "Message"
+        }.take(160)
+    }
+
+    fun buildDmPinActorName(profile: LocalProfileConfig, fallbackUid: String = ""): String {
+        val display = profile.displayName.replace(Regex("\\s+"), " ").trim()
+        val user = SocialProfileService.normalizeUsername(profile.username)
+        val raw = when {
+            display.isNotBlank() -> display
+            user.isNotBlank() -> "@$user"
+            else -> fallbackUid.ifBlank { "Kullanıcı" }
+        }
+        return raw.take(50)
+    }
+
+    fun buildValidatedDmPin(
+        pinId: String = "",
+        convId: String,
+        msgId: String,
+        pinnedByUid: String,
+        pinnedByName: String,
+        previewText: String,
+        msgType: String,
+        durationKey: String,
+        pinnedAtMs: Long,
+        expiresAtMs: Long
+    ): DmPinnedMessage? {
+        val cleanConvId = convId.trim()
+        val cleanMsgId = msgId.trim()
+        val cleanPinId = pinId.trim().ifBlank { cleanMsgId }
+        val cleanUid = pinnedByUid.trim()
+        val cleanName = pinnedByName.replace(Regex("\\s+"), " ").trim().take(50)
+        val cleanPreview = previewText.replace(Regex("\\s+"), " ").trim().take(160)
+        val cleanMsgType = msgType.trim()
+        val opt = PinDurationOption.fromKey(durationKey) ?: return null
+        if (!SAFE_ID_REGEX.matches(cleanConvId) ||
+            !SAFE_ID_REGEX.matches(cleanMsgId) ||
+            !SAFE_ID_REGEX.matches(cleanUid)
+        ) return null
+        if (cleanPinId != cleanMsgId || !SAFE_ID_REGEX.matches(cleanPinId)) return null
+        if (cleanMsgType !in PinTimeUtils.VALID_DM_PIN_MSG_TYPES) return null
+        if (cleanName.isEmpty() || cleanPreview.isEmpty()) return null
+        if (pinnedAtMs <= 0L) return null
+        if (opt == PinDurationOption.PERMANENT) {
+            if (expiresAtMs != 0L) return null
+        } else {
+            if (expiresAtMs <= pinnedAtMs) return null
+        }
+        return DmPinnedMessage(
+            pinId = cleanPinId,
+            convId = cleanConvId,
+            msgId = cleanMsgId,
+            pinnedByUid = cleanUid,
+            pinnedByName = cleanName,
+            previewText = cleanPreview,
+            msgType = cleanMsgType,
+            durationKey = opt.key,
+            pinnedAtMs = pinnedAtMs,
+            expiresAtMs = expiresAtMs
+        )
+    }
+
+    fun dmPinToFieldMap(pin: DmPinnedMessage): Map<String, Any> = linkedMapOf(
+        "pinId" to pin.pinId,
+        "convId" to pin.convId,
+        "msgId" to pin.msgId,
+        "pinnedByUid" to pin.pinnedByUid,
+        "pinnedByName" to pin.pinnedByName,
+        "previewText" to pin.previewText,
+        "msgType" to pin.msgType,
+        "durationKey" to pin.durationKey,
+        "pinnedAtMs" to pin.pinnedAtMs,
+        "expiresAtMs" to pin.expiresAtMs
+    )
+
+    fun parseDmPinFieldMap(
+        docName: String = "",
+        stringFields: Map<String, String>,
+        longFields: Map<String, Long>,
+        fallbackConvId: String = ""
+    ): DmPinnedMessage? {
+        val idFromPath = docName.substringAfterLast('/', "")
+        val msgId = stringFields["msgId"].orEmpty().trim().ifBlank { idFromPath }
+        val pinId = stringFields["pinId"].orEmpty().trim().ifBlank { idFromPath }
+        val convId = stringFields["convId"].orEmpty().trim().ifBlank { fallbackConvId.trim() }
+        val pinnedByUid = stringFields["pinnedByUid"].orEmpty().trim()
+        val pinnedByName = stringFields["pinnedByName"].orEmpty().trim().ifBlank { "Kullanıcı" }
+        val previewText = stringFields["previewText"].orEmpty().trim()
+        val msgType = stringFields["msgType"].orEmpty().trim()
+        val durationKey = stringFields["durationKey"].orEmpty().trim()
+        val pinnedAtMs = longFields["pinnedAtMs"] ?: 0L
+        val expiresAtMs = longFields["expiresAtMs"] ?: -1L
+        return buildValidatedDmPin(
+            pinId = pinId,
+            convId = convId,
+            msgId = msgId,
+            pinnedByUid = pinnedByUid,
+            pinnedByName = pinnedByName,
+            previewText = previewText,
+            msgType = msgType,
+            durationKey = durationKey,
+            pinnedAtMs = pinnedAtMs,
+            expiresAtMs = expiresAtMs
+        )
+    }
+
+    private fun dmPinToFields(pin: DmPinnedMessage): JSONObject = JSONObject()
+        .put("pinId", fsStr(pin.pinId))
+        .put("convId", fsStr(pin.convId))
+        .put("msgId", fsStr(pin.msgId))
+        .put("pinnedByUid", fsStr(pin.pinnedByUid))
+        .put("pinnedByName", fsStr(pin.pinnedByName))
+        .put("previewText", fsStr(pin.previewText))
+        .put("msgType", fsStr(pin.msgType))
+        .put("durationKey", fsStr(pin.durationKey))
+        .put("pinnedAtMs", fsLong(pin.pinnedAtMs))
+        .put("expiresAtMs", fsLong(pin.expiresAtMs))
+
+    private fun parseDmPinDoc(doc: JSONObject, fallbackConvId: String = ""): DmPinnedMessage? {
+        val f = doc.optJSONObject("fields") ?: return null
+        val expObj = f.optJSONObject("expiresAtMs")
+        val expiresAtMs = if (expObj != null && expObj.has("integerValue")) {
+            expObj.optString("integerValue", "-1").toLongOrNull() ?: -1L
+        } else -1L
+        return parseDmPinFieldMap(
+            docName = doc.optString("name", ""),
+            stringFields = mapOf(
+                "pinId" to strVal(f, "pinId"),
+                "convId" to strVal(f, "convId"),
+                "msgId" to strVal(f, "msgId"),
+                "pinnedByUid" to strVal(f, "pinnedByUid"),
+                "pinnedByName" to strVal(f, "pinnedByName"),
+                "previewText" to strVal(f, "previewText"),
+                "msgType" to strVal(f, "msgType"),
+                "durationKey" to strVal(f, "durationKey")
+            ),
+            longFields = mapOf(
+                "pinnedAtMs" to intVal(f, "pinnedAtMs"),
+                "expiresAtMs" to expiresAtMs
+            ),
+            fallbackConvId = fallbackConvId
+        )
+    }
+
+    fun filterActiveDmPins(
+        pins: List<DmPinnedMessage>,
+        deletedMsgIds: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis()
+    ): List<DmPinnedMessage> {
+        if (pins.isEmpty()) return emptyList()
+        val dedup = LinkedHashMap<String, DmPinnedMessage>()
+        for (pin in pins) {
+            if (pin.msgId in deletedMsgIds) continue
+            if (!PinTimeUtils.isPinActive(pin, nowMs)) continue
+            val prev = dedup[pin.msgId]
+            if (prev == null || pin.pinnedAtMs >= prev.pinnedAtMs) {
+                dedup[pin.msgId] = pin
+            }
+        }
+        return dedup.values.sortedWith(
+            compareByDescending<DmPinnedMessage> { it.pinnedAtMs }
+                .thenByDescending { it.pinId }
+        )
+    }
+
+    fun resolveDmPinEvictions(
+        activePins: List<DmPinnedMessage>,
+        targetMsgId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<DmPinnedMessage> {
+        val cleanTarget = targetMsgId.trim()
+        val active = filterActiveDmPins(activePins, emptySet(), nowMs)
+        if (active.any { it.msgId == cleanTarget }) return emptyList()
+        if (active.size < PinTimeUtils.MAX_DM_ACTIVE_PINS) return emptyList()
+        val evictCount = active.size - (PinTimeUtils.MAX_DM_ACTIVE_PINS - 1)
+        return active
+            .sortedWith(compareBy<DmPinnedMessage> { it.pinnedAtMs }.thenBy { it.pinId })
+            .take(evictCount)
+    }
+
+    suspend fun fetchDmPins(context: Context, convId: String): Result<List<DmPinnedMessage>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!SAFE_ID_REGEX.matches(convId)) throw SecurityException("Geçersiz sohbet kimliği")
+                val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                    ?: throw IllegalStateException("Bağlantı yok")
+                val docs = listSubcollection(token, "dm_conversations/$convId/pins", PINS_PAGE_SIZE)
+                docs.mapNotNull { parseDmPinDoc(it, convId) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    Result.failure(err)
+                }
+            )
+        }
+
+    suspend fun pinDmMessage(
+        context: Context,
+        conv: DmConversation,
+        msg: DmMessage,
+        myProfile: LocalProfileConfig,
+        durationKey: String,
+        existingActivePins: List<DmPinnedMessage> = emptyList(),
+        isBlockedByMe: Boolean = false,
+        hasBlockedMe: Boolean = false,
+        isTurkish: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<Pair<DmPinnedMessage, List<String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!canPinDmMessage(conv, msg, isBlockedByMe, hasBlockedMe)) {
+                throw IllegalStateException("Bu mesaj sabitlenemez")
+            }
+            val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı yok")
+            val cleanNow = nowMs.coerceAtLeast(1_700_000_000_001L)
+            val expiresAtMs = PinDurationOption.computeExpiresAtMs(durationKey, cleanNow)
+            val pin = buildValidatedDmPin(
+                pinId = msg.msgId,
+                convId = conv.convId,
+                msgId = msg.msgId,
+                pinnedByUid = myUid,
+                pinnedByName = buildDmPinActorName(myProfile, myUid),
+                previewText = buildDmPinPreviewText(msg, isTurkish),
+                msgType = msg.msgType,
+                durationKey = durationKey,
+                pinnedAtMs = cleanNow,
+                expiresAtMs = expiresAtMs
+            ) ?: throw IllegalArgumentException("Geçersiz sabitleme bilgisi")
+
+            val evictions = resolveDmPinEvictions(existingActivePins, msg.msgId, cleanNow)
+            for (oldPin in evictions) {
+                val (dCode, dText) = execFs(
+                    "DELETE",
+                    "$FS_BASE/${encPath("dm_conversations/${conv.convId}/pins/${oldPin.pinId}")}",
+                    token
+                )
+                if (dCode !in 200..299 && dCode != 404) {
+                    throw IllegalStateException(
+                        when (dCode) {
+                            403 -> "Eski sabitleme kaldırılamadı (403)"
+                            429 -> "Çok fazla istek, lütfen biraz bekle (429)"
+                            else -> "Eski sabitleme kaldırılamadı ($dCode): ${dText.take(100)}"
+                        }
+                    )
+                }
+            }
+
+            val (code, text) = execFs(
+                "PATCH",
+                "$FS_BASE/${encPath("dm_conversations/${conv.convId}/pins/${pin.pinId}")}",
+                token,
+                JSONObject().put("fields", dmPinToFields(pin))
+            )
+            if (code !in 200..299) {
+                throw IllegalStateException(
+                    when (code) {
+                        403 -> "Bu mesajı sabitleme izni yok (403)"
+                        429 -> "Çok fazla istek, lütfen biraz bekle (429)"
+                        else -> "Mesaj sabitlenemedi ($code): ${text.take(100)}"
+                    }
+                )
+            }
+            AnalyticsService.trackFeature("dm_pin", pin.durationKey)
+            pin to evictions.map { it.pinId }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    suspend fun unpinDmMessage(
+        context: Context,
+        convId: String,
+        msgId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!SAFE_ID_REGEX.matches(convId) || !SAFE_ID_REGEX.matches(msgId)) {
+                throw SecurityException("Geçersiz sabitleme kimliği")
+            }
+            val (_, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı yok")
+            val (code, text) = execFs(
+                "DELETE",
+                "$FS_BASE/${encPath("dm_conversations/$convId/pins/$msgId")}",
+                token
+            )
+            if (code !in 200..299 && code != 404) {
+                throw IllegalStateException(
+                    when (code) {
+                        403 -> "Sabitleme kaldırma izni yok (403)"
+                        429 -> "Çok fazla istek, lütfen biraz bekle (429)"
+                        else -> "Sabitleme kaldırılamadı ($code): ${text.take(100)}"
+                    }
+                )
+            }
+            Unit
+        }.fold(
+            onSuccess = { Result.success(Unit) },
             onFailure = { err ->
                 if (err is CancellationException) throw err
                 Result.failure(err)

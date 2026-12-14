@@ -28,6 +28,7 @@ import {
   adjustCommentCount,
   applyOptimisticCommentLike,
   buildCommentThreads,
+  buildSortedCommentThreads,
   buildSharePostUrl,
   canEditPostCaption,
   clearCommentLikeSessionCaches,
@@ -38,6 +39,7 @@ import {
   editPostCaption,
   editRemainingMinutes,
   extractLeadingReplyMention,
+  fetchCommentPin,
   fetchFeedPosts,
   fetchMyNotifications,
   fetchPostCommentCount,
@@ -62,6 +64,7 @@ import {
   localizeNotificationSnippet,
   markAllNotificationsRead,
   markNotificationRead,
+  pinPostComment,
   releaseCommentLikeLock,
   removeSavedPostRef,
   resolveCommentCount,
@@ -73,8 +76,15 @@ import {
   stripCommentReplyPrefix,
   togglePostLike,
   toggleSavedPost,
+  unpinPostComment,
   updateCachedCommentLike
 } from './social-feed.js';
+import {
+  COMMENT_SORT_MODES,
+  formatPinRemainingLabel,
+  isPinActive,
+  openPinDurationPickerModal
+} from './pin-ui.js';
 import { openZoomablePhotoLightbox } from './photo-lightbox.js';
 import {
   avatarCircleHtml,
@@ -797,6 +807,15 @@ export function openPostCommentsModal({
             </div>
           </div>
 
+          <div class="comments-sort-bar" id="cmSortBar" role="tablist" aria-label="${localizedText(lang, 'Yorum sıralama', 'Comment sort')}">
+            ${COMMENT_SORT_MODES.map((m) => `
+              <button type="button" role="tab" class="comments-sort-pill${m.key === 'newest' ? ' selected' : ''}" data-cm-sort="${escHtml(m.key)}" aria-selected="${m.key === 'newest' ? 'true' : 'false'}">
+                <span class="comments-sort-ico" aria-hidden="true">${svgIcon(m.icon, 14)}</span>
+                <span>${escHtml(localizedText(lang, m.tr, m.en))}</span>
+              </button>
+            `).join('')}
+          </div>
+
           <div class="comments-scroll-list" id="cmList">
             <div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'Yorumlar yükleniyor...', 'Loading comments...')}</div>
           </div>
@@ -951,6 +970,13 @@ export function openPostCommentsModal({
       let replyTarget = null;
       const expandedThreads = new Map();
       let highlightedCommentId = '';
+      let sortMode = 'newest';
+      let commentPin = null;
+      let pinClockMs = Date.now();
+      let freshTopCommentIds = [];
+      let pinningBusy = false;
+      const isPostOwner = Boolean(myUid && post.ownerUid === myUid);
+      let pinTickerId = 0;
 
       const scheduleTimer = (fn, delayMs) => {
         const id = window.setTimeout(() => {
@@ -1097,6 +1123,10 @@ export function openPostCommentsModal({
       extGifInputEl?.addEventListener('blur', handleComposerBlur);
 
       cleanupKeyboardAvoidance = () => {
+        if (pinTickerId) {
+          window.clearInterval(pinTickerId);
+          pinTickerId = 0;
+        }
         pendingTimers.forEach((id) => window.clearTimeout(id));
         pendingTimers.clear();
         if (pendingRaf) {
@@ -1209,12 +1239,103 @@ export function openPostCommentsModal({
         }
       };
 
-      const buildCommentCardHtml = (c, { isReply = false, allComments = [] } = {}) => {
+      const getActiveCommentPin = () => {
+        if (!commentPin || !isPinActive(commentPin, pinClockMs)) return null;
+        if (!comments.some((c) => c.commentId === commentPin.commentId)) return null;
+        return commentPin;
+      };
+
+      pinTickerId = window.setInterval(() => {
+        if (!modalEl.isConnected) return;
+        const hadActive = Boolean(getActiveCommentPin());
+        pinClockMs = Date.now();
+        const hasActive = Boolean(getActiveCommentPin());
+        if (hadActive !== hasActive || hasActive) {
+          renderComments();
+        }
+      }, 30000);
+
+      modalEl.querySelectorAll('[data-cm-sort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset.cmSort || 'newest';
+          if (sortMode === nextMode) return;
+          sortMode = nextMode;
+          if (nextMode === 'popular') {
+            freshTopCommentIds = [];
+          }
+          modalEl.querySelectorAll('[data-cm-sort]').forEach((b) => {
+            const sel = b.dataset.cmSort === sortMode;
+            b.classList.toggle('selected', sel);
+            b.setAttribute('aria-selected', String(sel));
+          });
+          renderComments();
+          if (listEl) listEl.scrollTop = 0;
+        });
+      });
+
+      const openPinPickerForComment = (targetComment) => {
+        if (!isPostOwner || !targetComment || pinningBusy) return;
+        const activePin = getActiveCommentPin();
+        const previewAuthor = targetComment.authorUsername
+          ? `@${targetComment.authorUsername}`
+          : (targetComment.authorDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
+        const previewBody = String(targetComment.text || '').trim() || formatReplyPreviewSnippet(targetComment, lang);
+        const replacingExisting = Boolean(activePin && activePin.commentId !== targetComment.commentId);
+        const initialDur = activePin && activePin.commentId === targetComment.commentId
+          ? activePin.durationKey
+          : 'permanent';
+        openPinDurationPickerModal({
+          openModal,
+          showToast,
+          lang,
+          title: localizedText(lang, 'Yorumu Sabitle', 'Pin Comment'),
+          previewAuthor,
+          previewText: previewBody,
+          infoNote: replacingExisting
+            ? localizedText(lang, 'Mevcut sabitlenmiş yorumun yerini alacak.', 'This will replace the currently pinned comment.')
+            : '',
+          initialDurationKey: initialDur,
+          onConfirm: async (durKey) => {
+            pinningBusy = true;
+            try {
+              const saved = await pinPostComment(post, targetComment.commentId, durKey);
+              commentPin = saved;
+              pinClockMs = Date.now();
+              renderComments();
+              if (listEl) listEl.scrollTop = 0;
+              showToast(localizedText(lang, 'Yorum sabitlendi', 'Comment pinned'));
+            } finally {
+              pinningBusy = false;
+            }
+          }
+        });
+      };
+
+      const handleUnpinComment = async () => {
+        if (!isPostOwner || pinningBusy) return;
+        pinningBusy = true;
+        try {
+          await unpinPostComment(post);
+          commentPin = null;
+          renderComments();
+          showToast(localizedText(lang, 'Sabitleme kaldırıldı', 'Comment unpinned'));
+        } catch (err) {
+          showToast(sanitizeErrorMessage(err));
+        } finally {
+          pinningBusy = false;
+        }
+      };
+
+      const buildCommentCardHtml = (c, { isReply = false, allComments = [], pinnedInfo = null } = {}) => {
         const cAuthor = c.authorUsername ? `@${c.authorUsername}` : (c.authorDisplayName || localizedText(lang, 'Kullanıcı', 'User'));
         const mSrc = safeCommentMediaSrc(c);
         const canDel = c.authorUid === myUid || post.ownerUid === myUid;
         const isPostAuthor = Boolean(c.authorUid && c.authorUid === post.ownerUid);
         const isHighlighted = Boolean(highlightedCommentId && highlightedCommentId === c.commentId);
+        const isPinned = Boolean(pinnedInfo);
+        const remLabel = isPinned && pinnedInfo.expiresAtMs > 0
+          ? formatPinRemainingLabel(pinnedInfo.expiresAtMs, lang, pinClockMs, { compact: false })
+          : '';
         const { mention, body } = extractLeadingReplyMention(c.text || '', isReply);
         const mentionUid = mention ? resolveMentionUid(mention, allComments) : '';
         const likeInfo = getCommentLikeState(c.commentId);
@@ -1237,10 +1358,41 @@ export function openPostCommentsModal({
           bodyHtml = `<div class="comment-body-text${isReply ? ' is-reply' : ''}">${escHtml(c.text)}</div>`;
         }
 
+        const pinRibbonHtml = isPinned
+          ? `
+            <div class="comment-pin-ribbon">
+              <span class="comment-pin-ribbon-ico" aria-hidden="true">${svgIcon('pushPin', 13)}</span>
+              <span class="comment-pin-ribbon-label">${localizedText(lang, 'Sabitlenmiş Yorum', 'Pinned Comment')}</span>
+              ${remLabel ? `<span class="comment-pin-duration-chip">${escHtml(remLabel)}</span>` : ''}
+            </div>
+          `
+          : '';
+
+        const ownerPinActionsHtml = isPostOwner
+          ? (isPinned
+            ? `
+              <button type="button" class="comment-pin-action-btn is-active" data-cm-pin-change="${escHtml(c.commentId)}">
+                ${svgIcon('schedule', 13)}
+                <span>${localizedText(lang, 'Süreyi Değiştir', 'Change Duration')}</span>
+              </button>
+              <button type="button" class="comment-pin-action-btn is-active" data-cm-unpin="${escHtml(c.commentId)}">
+                ${svgIcon('pushPin', 13)}
+                <span>${localizedText(lang, 'Sabitlemeyi Kaldır', 'Unpin')}</span>
+              </button>
+            `
+            : `
+              <button type="button" class="comment-pin-action-btn" data-cm-pin="${escHtml(c.commentId)}">
+                ${svgIcon('pushPinOutline', 13)}
+                <span>${localizedText(lang, 'Sabitle', 'Pin')}</span>
+              </button>
+            `)
+          : '';
+
         return `
-          <div class="comment-item${isReply ? ' comment-reply-item' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-comment-id="${escHtml(c.commentId)}">
+          <div class="comment-item${isReply ? ' comment-reply-item' : ''}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-comment-id="${escHtml(c.commentId)}">
             <div data-cm-user="${escHtml(c.authorUid)}" style="cursor:pointer; flex-shrink:0;">${avatarCircleHtml(c.authorAvatar, cAuthor, isReply ? 26 : 34)}</div>
             <div class="comment-card-main">
+              ${pinRibbonHtml}
               <div class="comment-card-header">
                 <div class="comment-author-wrap">
                   <strong class="comment-author-name${isReply ? ' is-reply' : ''}" data-cm-user="${escHtml(c.authorUid)}">${escHtml(cAuthor)}</strong>
@@ -1266,6 +1418,7 @@ export function openPostCommentsModal({
                   ${svgIcon('reply', isReply ? 13 : 14)}
                   <span>${localizedText(lang, 'Yanıtla', 'Reply')}</span>
                 </button>
+                ${ownerPinActionsHtml}
               </div>
             </div>
           </div>
@@ -1282,7 +1435,17 @@ export function openPostCommentsModal({
           listEl.innerHTML = `<div class="card muted-note" style="text-align:center; padding:20px;">${localizedText(lang, 'İlk yorumu sen yap, fotoğraf veya GIF gönder!', 'Write the first comment or send a photo/GIF!')}</div>`;
           return;
         }
-        const threads = buildCommentThreads(comments);
+        const activePin = getActiveCommentPin();
+        const likeCountsMap = new Map();
+        for (const [cid, st] of commentLikesMap.entries()) {
+          likeCountsMap.set(cid, Number(st?.count) || 0);
+        }
+        const threads = buildSortedCommentThreads(comments, {
+          sortMode,
+          likeCountsByCommentId: likeCountsMap,
+          activePinnedCommentId: activePin?.commentId || null,
+          freshTopCommentIds
+        });
         listEl.innerHTML = threads.map((thread) => {
           const parent = thread.parent;
           const replies = thread.replies;
@@ -1294,13 +1457,17 @@ export function openPostCommentsModal({
               `${replies.length} yanıtı gör`,
               replies.length === 1 ? 'View 1 reply' : `View ${replies.length} replies`
             );
+          const parentPin = activePin && activePin.commentId === parent.commentId ? activePin : null;
           return `
             <div class="comment-thread-group" data-thread-root="${escHtml(parent.commentId)}">
-              ${buildCommentCardHtml(parent, { isReply: false, allComments: comments })}
+              ${buildCommentCardHtml(parent, { isReply: false, allComments: comments, pinnedInfo: parentPin })}
               ${replies.length ? `
                 ${isExpanded ? `
                   <div class="comment-replies-list">
-                    ${replies.map((r) => buildCommentCardHtml(r, { isReply: true, allComments: comments })).join('')}
+                    ${replies.map((r) => {
+                      const replyPin = activePin && activePin.commentId === r.commentId ? activePin : null;
+                      return buildCommentCardHtml(r, { isReply: true, allComments: comments, pinnedInfo: replyPin });
+                    }).join('')}
                   </div>
                 ` : ''}
                 <button type="button" class="comment-thread-toggle${isExpanded ? ' is-expanded' : ''}" data-thread-toggle="${escHtml(parent.commentId)}" aria-expanded="${isExpanded}">
@@ -1436,13 +1603,27 @@ export function openPostCommentsModal({
           expandedThreads.set(rootId, !cur);
           renderComments();
         }));
+        listEl.querySelectorAll('[data-cm-pin], [data-cm-pin-change]').forEach((btn) => btn.addEventListener('click', () => {
+          const cid = btn.dataset.cmPin || btn.dataset.cmPinChange || '';
+          const targetComment = comments.find((item) => item.commentId === cid);
+          if (targetComment) openPinPickerForComment(targetComment);
+        }));
+        listEl.querySelectorAll('[data-cm-unpin]').forEach((btn) => btn.addEventListener('click', () => {
+          handleUnpinComment();
+        }));
         listEl.querySelectorAll('[data-cm-del]').forEach((btn) => btn.addEventListener('click', async () => {
           const delId = btn.dataset.cmDel;
           try {
             await deletePostComment(post, delId);
+            const wasPinnedByOwner = isPostOwner && commentPin?.commentId === delId;
             comments = comments.filter((x) => x.commentId !== delId);
+            freshTopCommentIds = freshTopCommentIds.filter((id) => id !== delId);
             commentLikesMap.delete(delId);
             locallyMutatedCommentIds.delete(delId);
+            if (wasPinnedByOwner) {
+              commentPin = null;
+              unpinPostComment(post).catch(() => {});
+            }
             if (replyTarget && (replyTarget.commentId === delId || replyTarget.rootCommentId === delId)) {
               replyTarget = null;
               updateReplyBar();
@@ -1456,15 +1637,20 @@ export function openPostCommentsModal({
       };
 
       const fetchGen = getCommentLikeSessionGeneration();
-      const [commentsRes, likesRes] = await Promise.allSettled([
+      const [commentsRes, likesRes, pinRes] = await Promise.allSettled([
         fetchPostComments(post),
-        fetchPostCommentLikes(post.postId)
+        fetchPostCommentLikes(post.postId),
+        fetchCommentPin(post)
       ]);
       if (commentsRes.status === 'fulfilled') {
         comments = commentsRes.value;
         commentsLoadedOk = true;
       } else {
         comments = [];
+      }
+      if (pinRes.status === 'fulfilled') {
+        commentPin = pinRes.value || null;
+        pinClockMs = Date.now();
       }
       if (likesRes.status === 'fulfilled' && likesRes.value instanceof Map && fetchGen === getCommentLikeSessionGeneration()) {
         const fetchedLikes = likesRes.value;
@@ -1564,6 +1750,9 @@ export function openPostCommentsModal({
             replyToUsername: activeReply?.authorUsername || ''
           });
           comments = [...comments, added];
+          if (!added.parentCommentId && sortMode === 'popular') {
+            freshTopCommentIds = [...freshTopCommentIds, added.commentId];
+          }
           commentLikesMap.set(added.commentId, { count: 0, likedByMe: false });
           if (added.parentCommentId) {
             expandedThreads.set(added.parentCommentId, true);
@@ -1583,7 +1772,7 @@ export function openPostCommentsModal({
           if (addedNode && typeof addedNode.scrollIntoView === 'function') {
             addedNode.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           } else {
-            listEl.scrollTop = listEl.scrollHeight;
+            listEl.scrollTop = 0;
           }
           scheduleTimer(() => {
             if (highlightedCommentId === added.commentId) {

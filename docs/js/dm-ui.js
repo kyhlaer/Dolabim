@@ -25,15 +25,28 @@ import {
   requireUsernameOrPrompt
 } from './profile-ui.js';
 import {
+  buildDmPinPreviewText,
   canEditDmMessage,
+  canPinDmMessage,
+  canReactToMessage,
   convPartnerLastRead,
   convHasUnread,
+  DM_DOUBLE_TAP_EMOJI,
+  DM_EXTENDED_REACTIONS,
+  DM_QUICK_REACTIONS,
   dmEditRemainingMinutes,
+  applyOptimisticReaction,
+  createReactionMutationTracker,
+  deleteReaction,
   editDmMessage,
+  fetchDmPins,
   fetchMessages,
   fetchMyConversations,
+  fetchPairBlockStatus,
   fetchPartnerActivityState,
+  fetchReactions,
   fetchUserPresence,
+  filterActiveDmPins,
   getOrCreateConversation,
   isConversationMuted,
   DM_MAX_REQUEST_MESSAGES,
@@ -42,14 +55,25 @@ import {
   loadDmAudioBlob,
   loadDmVideoBlobUrl,
   markConversationRead,
+  mergeServerReactions,
+  pinDmMessage,
   preparePhotoDataUrlForDm,
   refreshConversation,
+  rollbackOptimisticReaction,
   sendMessage,
   setChatActivityState,
   setConversationMuted,
   softDeleteDmMessage,
-  updateMessageRequestStatus
+  summarizeMessageReactions,
+  unpinDmMessage,
+  updateMessageRequestStatus,
+  upsertReaction
 } from './dm-service.js';
+import {
+  formatPinRemainingLabel,
+  MAX_DM_ACTIVE_PINS,
+  openPinDurationPickerModal
+} from './pin-ui.js';
 
 function fmtDmRel(ms) {
   if (!ms) return '';
@@ -217,7 +241,7 @@ export function openDmInboxModal(ctx) {
   } = ctx;
   trackFeature('dm_inbox_open');
   const st = S();
-  const myUid = getStoredUid();
+  let myUid = getStoredUid();
   let activeTab = 'messages';
   let threads = [];
   let followingList = [];
@@ -406,7 +430,7 @@ export function openDmChatModal(ctx) {
     onUnreadChanged
   } = ctx;
   const st = S();
-  const myUid = getStoredUid();
+  let myUid = getStoredUid();
   let conv = null;
   let partner = null;
   let presence = { effectiveOnline: false, lastOnlineAtMs: 0 };
@@ -415,6 +439,12 @@ export function openDmChatModal(ctx) {
   let hasBlockedMe = false;
   let isMuted = isConversationMuted(partnerUid);
   let messages = [];
+  let reactionsByMsgId = new Map();
+  const reactionTracker = createReactionMutationTracker();
+  let pollCycleCount = 0;
+  const activeTapTimers = new Set();
+  let activeOverlayEl = null;
+  let activeOverlayMsgId = null;
   let sending = false;
   let showGifs = false;
   let expandedTimeId = null;
@@ -433,6 +463,15 @@ export function openDmChatModal(ctx) {
   let playback = null;
   let cleanup = () => {};
   const speedMap = new Map();
+  let dmPins = [];
+  let pinClockMs = Date.now();
+  let bannerPinIndex = 0;
+  let highlightedPinMsgId = '';
+  let highlightPinTimer = 0;
+  let pinTickerId = 0;
+  let pinMutationBusy = false;
+  let unpinningMsgId = '';
+  let activePinSheetEl = null;
 
   openModal({
     title: '',
@@ -458,6 +497,7 @@ export function openDmChatModal(ctx) {
     `,
     bodyHtml: `
       <div class="dm-chat-shell" id="dmChatShell">
+        <div id="dmPinnedBannerWrap"></div>
         <div id="dmBannerWrap"></div>
         <div class="dm-messages-scroll" id="dmMessagesScroll">
           <div class="card muted-note" style="text-align:center; padding:24px;">${localizedText(lang, 'Mesajlar yükleniyor...', 'Loading chat...')}</div>
@@ -472,8 +512,15 @@ export function openDmChatModal(ctx) {
       cleanup = () => {
         closed = true;
         if (pollTimer) clearInterval(pollTimer);
+        if (pinTickerId) clearInterval(pinTickerId);
+        if (highlightPinTimer) clearTimeout(highlightPinTimer);
         if (typingTimer) clearTimeout(typingTimer);
         if (recTimer) clearInterval(recTimer);
+        for (const t of activeTapTimers) clearTimeout(t);
+        activeTapTimers.clear();
+        if (activeOverlayEl) { activeOverlayEl.remove(); activeOverlayEl = null; }
+        if (activePinSheetEl) { activePinSheetEl.remove(); activePinSheetEl = null; }
+        activeOverlayMsgId = null;
         try { if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop(); } catch {}
         recStream?.getTracks()?.forEach((t) => t.stop());
         clearPlayback();
@@ -482,11 +529,799 @@ export function openDmChatModal(ctx) {
       const origClose = close;
       modalEl.querySelector('#dmChatBackBtn')?.addEventListener('click', origClose);
 
+      const chatShell = modalEl.querySelector('#dmChatShell');
+      const overlayHost = modalEl.querySelector('.modal-panel') || chatShell;
       const partnerWrap = modalEl.querySelector('#dmHeaderPartnerWrap');
       const muteBtn = modalEl.querySelector('#dmMuteBtn');
       const dropdown = modalEl.querySelector('#dmChatDropdown');
+      const pinnedBannerWrap = modalEl.querySelector('#dmPinnedBannerWrap');
       const bannerWrap = modalEl.querySelector('#dmBannerWrap');
       const scrollEl = modalEl.querySelector('#dmMessagesScroll');
+
+      const getDeletedMsgIds = () => new Set(messages.filter((m) => m.isDeleted).map((m) => m.msgId));
+      const getActiveDmPins = () => filterActiveDmPins(dmPins, getDeletedMsgIds(), pinClockMs);
+      const pinsFingerprint = (list) => (list || [])
+        .map((p) => `${p.pinId}:${p.durationKey}:${p.pinnedAtMs}:${p.expiresAtMs}`)
+        .join('|');
+
+      const dismissPinListSheet = () => {
+        if (activePinSheetEl) {
+          activePinSheetEl.remove();
+          activePinSheetEl = null;
+        }
+      };
+
+      const clearActiveTapTimers = () => {
+        for (const t of activeTapTimers) clearTimeout(t);
+        activeTapTimers.clear();
+      };
+
+      const dismissReactionOverlay = () => {
+        if (activeOverlayEl) {
+          activeOverlayEl.remove();
+          activeOverlayEl = null;
+        }
+        activeOverlayMsgId = null;
+      };
+
+      modalEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && activePinSheetEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          dismissPinListSheet();
+          return;
+        }
+        if (e.key === 'Escape' && activeOverlayEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          dismissReactionOverlay();
+        }
+      }, true);
+
+      const jumpToPinnedMessage = (pin, { advanceBanner = false } = {}) => {
+        if (!pin || !scrollEl) return;
+        const targetMsg = messages.find((m) => m.msgId === pin.msgId && !m.isDeleted);
+        const bubbleEl = targetMsg ? scrollEl.querySelector(`[data-dm-bubble="${CSS.escape(pin.msgId)}"]`) : null;
+        if (!targetMsg || !bubbleEl) {
+          showToast(localizedText(lang, 'Bu mesaj daha eski sohbet geçmişinde', 'This message is in older chat history'));
+          return;
+        }
+        const activePins = getActiveDmPins();
+        if (advanceBanner && activePins.length > 1) {
+          bannerPinIndex = (bannerPinIndex + 1) % activePins.length;
+          renderPinnedBanner();
+        }
+        if (highlightPinTimer) clearTimeout(highlightPinTimer);
+        highlightedPinMsgId = pin.msgId;
+        scrollEl.querySelectorAll('.dm-bubble.is-pin-highlighted').forEach((el) => el.classList.remove('is-pin-highlighted'));
+        void bubbleEl.offsetWidth;
+        bubbleEl.classList.add('is-pin-highlighted');
+        bubbleEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        highlightPinTimer = window.setTimeout(() => {
+          highlightedPinMsgId = '';
+          bubbleEl.classList.remove('is-pin-highlighted');
+        }, 1400);
+      };
+
+      const handleUnpinDmPin = async (msgId) => {
+        if (!conv || !msgId || unpinningMsgId || pinMutationBusy) return;
+        unpinningMsgId = msgId;
+        try {
+          await unpinDmMessage(conv.convId, msgId);
+          dmPins = dmPins.filter((p) => p.msgId !== msgId);
+          renderPinnedBanner();
+          renderMessages(false);
+          if (activePinSheetEl) {
+            if (getActiveDmPins().length) openPinnedMessagesSheet();
+            else dismissPinListSheet();
+          }
+          showToast(localizedText(lang, 'Sabitleme kaldırıldı', 'Message unpinned'));
+        } catch (err) {
+          showToast(sanitizeErrorMessage(err));
+        } finally {
+          unpinningMsgId = '';
+        }
+      };
+
+      const openPinPickerForDmMsg = (targetMsg) => {
+        if (!conv || !targetMsg || !canPinDmMessage(conv, targetMsg, isBlockedByMe, hasBlockedMe) || pinMutationBusy) return;
+        const activePins = getActiveDmPins();
+        const existingPin = activePins.find((p) => p.msgId === targetMsg.msgId) || null;
+        const willEvictOldest = !existingPin && activePins.length >= MAX_DM_ACTIVE_PINS;
+        const pTitle = partner?.displayName || (partner?.username ? `@${partner.username}` : localizedText(lang, 'Kullanıcı', 'User'));
+        const senderAuthor = targetMsg.senderUid === myUid ? localizedText(lang, 'Sen', 'You') : pTitle;
+        const previewTxt = buildDmPinPreviewText(targetMsg, lang);
+
+        openPinDurationPickerModal({
+          openModal,
+          showToast,
+          lang,
+          title: localizedText(lang, 'Mesajı Sabitle', 'Pin Message'),
+          previewAuthor: senderAuthor,
+          previewText: previewTxt,
+          infoNote: willEvictOldest
+            ? localizedText(
+              lang,
+              'En fazla 3 mesaj sabitlenebilir; en eski sabitleme otomatik kaldırılacak.',
+              'Up to 3 messages can be pinned; the oldest pin will be replaced.'
+            )
+            : '',
+          initialDurationKey: existingPin?.durationKey || 'permanent',
+          onConfirm: async (durKey) => {
+            pinMutationBusy = true;
+            try {
+              const { pin, evictedPinIds } = await pinDmMessage(conv, targetMsg, {
+                myProfile: loadLocalProfile(),
+                durationKey: durKey,
+                existingActivePins: getActiveDmPins(),
+                isBlockedByMe,
+                hasBlockedMe,
+                lang
+              });
+              const evictedSet = new Set(evictedPinIds || []);
+              dmPins = [...dmPins.filter((p) => !evictedSet.has(p.pinId) && p.msgId !== pin.msgId), pin];
+              pinClockMs = Date.now();
+              bannerPinIndex = 0;
+              renderPinnedBanner();
+              renderMessages(false);
+              showToast(localizedText(lang, 'Mesaj sabitlendi', 'Message pinned'));
+            } finally {
+              pinMutationBusy = false;
+            }
+          }
+        });
+      };
+
+      const openPinnedMessagesSheet = () => {
+        const activePins = getActiveDmPins();
+        if (!activePins.length || !overlayHost) return;
+        dismissPinListSheet();
+        dismissReactionOverlay();
+
+        const overlay = document.createElement('div');
+        overlay.className = 'dm-react-sheet-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.addEventListener('click', (e) => {
+          if (e.target === overlay) dismissPinListSheet();
+        });
+
+        const sheet = document.createElement('div');
+        sheet.className = 'dm-react-sheet dm-pins-sheet';
+
+        const grip = document.createElement('div');
+        grip.className = 'dm-react-sheet-grip';
+        sheet.appendChild(grip);
+
+        const header = document.createElement('div');
+        header.className = 'dm-react-sheet-header';
+        const titleWrap = document.createElement('div');
+        titleWrap.style.display = 'inline-flex';
+        titleWrap.style.alignItems = 'center';
+        titleWrap.style.gap = '8px';
+        const pinIconSpan = document.createElement('span');
+        pinIconSpan.style.display = 'inline-flex';
+        pinIconSpan.style.color = 'var(--accent)';
+        pinIconSpan.innerHTML = svgIcon('pushPin', 18);
+        const titleEl = document.createElement('strong');
+        titleEl.style.fontSize = '15.5px';
+        titleEl.textContent = localizedText(
+          lang,
+          `Sabitlenen Mesajlar (${activePins.length}/${MAX_DM_ACTIVE_PINS})`,
+          `Pinned Messages (${activePins.length}/${MAX_DM_ACTIVE_PINS})`
+        );
+        titleWrap.append(pinIconSpan, titleEl);
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'btn-icon-ghost';
+        closeBtn.setAttribute('aria-label', localizedText(lang, 'Kapat', 'Close'));
+        closeBtn.innerHTML = svgIcon('close', 18);
+        closeBtn.addEventListener('click', dismissPinListSheet);
+        header.append(titleWrap, closeBtn);
+        sheet.appendChild(header);
+
+        const listBox = document.createElement('div');
+        listBox.className = 'dm-pins-sheet-list';
+
+        for (const pin of activePins) {
+          const remLabel = formatPinRemainingLabel(pin.expiresAtMs, lang, pinClockMs, { compact: false });
+          const card = document.createElement('div');
+          card.className = 'dm-pin-list-card';
+          card.setAttribute('data-dm-pin-card', pin.msgId);
+
+          const prevEl = document.createElement('div');
+          prevEl.className = 'dm-pin-list-preview';
+          prevEl.textContent = pin.previewText;
+
+          const metaRow = document.createElement('div');
+          metaRow.className = 'dm-pin-list-meta';
+          const byEl = document.createElement('span');
+          byEl.className = 'dm-pin-list-by';
+          byEl.textContent = localizedText(lang, `Sabitleyen: ${pin.pinnedByName}`, `Pinned by ${pin.pinnedByName}`);
+          metaRow.appendChild(byEl);
+          if (remLabel) {
+            const chip = document.createElement('span');
+            chip.className = 'dm-pin-dur-chip';
+            chip.textContent = remLabel;
+            metaRow.appendChild(chip);
+          }
+
+          const actionsRow = document.createElement('div');
+          actionsRow.className = 'dm-pin-list-actions';
+
+          const jumpBtn = document.createElement('button');
+          jumpBtn.type = 'button';
+          jumpBtn.className = 'dm-pin-jump-btn';
+          jumpBtn.innerHTML = `${svgIcon('northEast', 14)}<span>${escHtml(localizedText(lang, 'Mesaja Git', 'Go to Message'))}</span>`;
+          jumpBtn.addEventListener('click', () => {
+            dismissPinListSheet();
+            jumpToPinnedMessage(pin, { advanceBanner: false });
+          });
+
+          const unpinBtn = document.createElement('button');
+          unpinBtn.type = 'button';
+          unpinBtn.className = 'dm-pin-remove-btn';
+          unpinBtn.textContent = localizedText(lang, 'Kaldır', 'Unpin');
+          unpinBtn.addEventListener('click', async () => {
+            unpinBtn.disabled = true;
+            await handleUnpinDmPin(pin.msgId);
+          });
+
+          actionsRow.append(jumpBtn, unpinBtn);
+          card.append(prevEl, metaRow, actionsRow);
+          listBox.appendChild(card);
+        }
+
+        sheet.appendChild(listBox);
+        overlay.appendChild(sheet);
+        overlayHost.appendChild(overlay);
+        activePinSheetEl = overlay;
+      };
+
+      const renderPinnedBanner = () => {
+        if (!pinnedBannerWrap) return;
+        if (!conv || conv.status === 'declined' || isBlockedByMe || hasBlockedMe) {
+          pinnedBannerWrap.innerHTML = '';
+          dismissPinListSheet();
+          return;
+        }
+        const activePins = getActiveDmPins();
+        if (!activePins.length) {
+          bannerPinIndex = 0;
+          pinnedBannerWrap.innerHTML = '';
+          dismissPinListSheet();
+          return;
+        }
+        if (bannerPinIndex >= activePins.length) bannerPinIndex = 0;
+        const currentPin = activePins[bannerPinIndex];
+        const compactDur = formatPinRemainingLabel(currentPin.expiresAtMs, lang, pinClockMs, { compact: true });
+        const barsHtml = activePins.length === 1
+          ? '<span class="dm-pinned-bar single is-active"></span>'
+          : activePins.map((_, idx) => `<span class="dm-pinned-bar count-${activePins.length}${idx === bannerPinIndex ? ' is-active' : ''}"></span>`).join('');
+
+        const titleTxt = activePins.length > 1
+          ? localizedText(lang, `Sabitlenen Mesaj · ${bannerPinIndex + 1}/${activePins.length}`, `Pinned Message · ${bannerPinIndex + 1}/${activePins.length}`)
+          : localizedText(lang, 'Sabitlenen Mesaj', 'Pinned Message');
+
+        pinnedBannerWrap.innerHTML = `
+          <div class="dm-pinned-banner" id="dmPinnedBanner">
+            <div class="dm-pinned-bars" aria-hidden="true">${barsHtml}</div>
+            <button type="button" class="dm-pinned-body" id="dmPinnedJumpBtn">
+              <div class="dm-pinned-top-row">
+                <span class="dm-pinned-ico" aria-hidden="true">${svgIcon('pushPin', 13)}</span>
+                <span class="dm-pinned-label">${escHtml(titleTxt)}</span>
+                ${compactDur ? `<span class="dm-pinned-dur-chip">${escHtml(compactDur)}</span>` : ''}
+              </div>
+              <div class="dm-pinned-preview">${escHtml(currentPin.previewText)}</div>
+            </button>
+            ${activePins.length > 1
+              ? `<button type="button" class="btn-icon-ghost dm-pinned-side-btn" id="dmPinnedOpenListBtn" aria-label="${localizedText(lang, 'Tüm sabitlenen mesajlar', 'All pinned messages')}" title="${localizedText(lang, 'Tüm sabitlenen mesajlar', 'All pinned messages')}">${svgIcon('unfoldMore', 18)}</button>`
+              : `<button type="button" class="btn-icon-ghost dm-pinned-side-btn" id="dmPinnedQuickUnpinBtn" aria-label="${localizedText(lang, 'Sabitlemeyi Kaldır', 'Unpin')}" title="${localizedText(lang, 'Sabitlemeyi Kaldır', 'Unpin')}">${svgIcon('close', 17)}</button>`}
+          </div>
+        `;
+        pinnedBannerWrap.querySelector('#dmPinnedJumpBtn')?.addEventListener('click', () => {
+          jumpToPinnedMessage(currentPin, { advanceBanner: true });
+        });
+        pinnedBannerWrap.querySelector('#dmPinnedOpenListBtn')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openPinnedMessagesSheet();
+        });
+        pinnedBannerWrap.querySelector('#dmPinnedQuickUnpinBtn')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handleUnpinDmPin(currentPin.msgId);
+        });
+      };
+
+      pinTickerId = window.setInterval(() => {
+        if (closed) return;
+        const prevFp = pinsFingerprint(getActiveDmPins());
+        pinClockMs = Date.now();
+        const nextPins = getActiveDmPins();
+        const nextFp = pinsFingerprint(nextPins);
+        if (prevFp !== nextFp || nextPins.length > 0) {
+          renderPinnedBanner();
+          if (prevFp !== nextFp) renderMessages(false);
+        }
+      }, 30000);
+
+      const reactionsFingerprint = (map) => {
+        if (!map || !map.size) return '';
+        return [...map.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([mid, list]) => `${mid}:${list.map((r) => `${r.uid}=${r.emoji}@${r.updatedAtMs}`).join(',')}`)
+          .join('|');
+      };
+
+      const copyTextToClipboard = async (rawText) => {
+        const str = String(rawText || '');
+        if (!str) return;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(str);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = str;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          showToast(localizedText(lang, 'Kopyalandı', 'Copied'));
+        } catch {
+          showToast(localizedText(lang, 'Kopyalanamadı', 'Could not copy'));
+        }
+      };
+
+      const openEditMessageModal = (msg) => {
+        if (!msg || msg.isDeleted) return;
+        openModal({
+          title: localizedText(lang, 'Mesajı Düzenle', 'Edit Message'),
+          bodyHtml: `<textarea class="input-field" id="dmEditMsgTextarea" rows="4" maxlength="1000" style="width:100%; resize:vertical;">${escHtml(msg.text || '')}</textarea>`,
+          footerHtml: `
+            <button type="button" class="btn-secondary" id="dmEditCancelBtn" style="flex:1;">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+            <button type="button" class="btn-primary" id="dmEditSaveBtn" style="flex:1;">${escHtml(st.save)}</button>
+          `,
+          onMount: (closeEd, edEl) => {
+            edEl.querySelector('#dmEditCancelBtn')?.addEventListener('click', closeEd);
+            edEl.querySelector('#dmEditSaveBtn')?.addEventListener('click', async () => {
+              const nextTxt = (edEl.querySelector('#dmEditMsgTextarea')?.value || '').trim();
+              if (!nextTxt) {
+                showToast(localizedText(lang, 'Mesaj boş olamaz', 'Message cannot be empty'));
+                return;
+              }
+              closeEd();
+              try {
+                const upd = await editDmMessage(conv, msg, nextTxt);
+                messages = messages.map((x) => (x.msgId === upd.msgId ? upd : x));
+                renderMessages(false);
+              } catch (err) {
+                showToast(sanitizeErrorMessage(err));
+              }
+            });
+          }
+        });
+      };
+
+      const triggerBubbleHeartBurst = (msgId) => {
+        if (!scrollEl || !msgId) return;
+        const wrap = scrollEl.querySelector(`[data-dm-bubble-wrap="${CSS.escape(msgId)}"]`);
+        if (!wrap) return;
+        wrap.querySelectorAll('.dm-heart-burst').forEach((n) => n.remove());
+        const burst = document.createElement('span');
+        burst.className = 'dm-heart-burst';
+        burst.setAttribute('aria-hidden', 'true');
+        burst.textContent = DM_DOUBLE_TAP_EMOJI;
+        wrap.appendChild(burst);
+        const timer = setTimeout(() => {
+          activeTapTimers.delete(timer);
+          burst.remove();
+        }, 620);
+        activeTapTimers.add(timer);
+      };
+
+      const updateBubbleReactionPill = (msgId) => {
+        if (!scrollEl || !msgId) return;
+        const wrap = scrollEl.querySelector(`[data-dm-bubble-wrap="${CSS.escape(msgId)}"]`);
+        if (!wrap) return;
+        const row = wrap.closest('.dm-msg-row');
+        wrap.querySelectorAll('.dm-reactions-row, .dm-reaction-pill').forEach((el) => el.remove());
+        const msg = messages.find((x) => x.msgId === msgId);
+        const list = (!msg || msg.isDeleted) ? [] : (reactionsByMsgId.get(msgId) || []);
+        const summary = summarizeMessageReactions(list, myUid);
+        if (!summary || !summary.groups?.length) {
+          wrap.classList.remove('has-reactions');
+          row?.classList.remove('has-reactions-row');
+          return;
+        }
+        const reactRow = document.createElement('div');
+        reactRow.className = 'dm-reactions-row';
+        reactRow.setAttribute('data-dm-reactions-row', msgId);
+        summary.groups.forEach((group) => {
+          const hasCount = Number(group.count || 0) > 1;
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = `dm-reaction-pill${group.includesMe ? ' is-mine' : ''}${hasCount ? ' has-count' : ''}`;
+          pill.setAttribute('data-dm-reaction-pill', msgId);
+          pill.setAttribute('aria-label', localizedText(lang, 'Tepkileri gör', 'View reactions'));
+          const emojiEl = document.createElement('span');
+          emojiEl.className = 'dm-reaction-emoji';
+          emojiEl.textContent = group.emoji;
+          pill.appendChild(emojiEl);
+          if (hasCount) {
+            const countEl = document.createElement('span');
+            countEl.className = 'dm-reaction-count';
+            countEl.textContent = String(group.count);
+            pill.appendChild(countEl);
+          }
+          pill.addEventListener('pointerdown', (e) => e.stopPropagation());
+          pill.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openReactionDetailsSheet(msgId);
+          });
+          reactRow.appendChild(pill);
+        });
+        wrap.appendChild(reactRow);
+        wrap.classList.add('has-reactions');
+        row?.classList.add('has-reactions-row');
+      };
+
+      const refreshBlockStatusOnDemand = async () => {
+        try {
+          const status = await fetchPairBlockStatus(partnerUid);
+          if (closed || !status) return;
+          const prevBlocked = isBlockedByMe || hasBlockedMe;
+          isBlockedByMe = Boolean(status.isBlockedByMe);
+          hasBlockedMe = Boolean(status.hasBlockedMe);
+          const nowBlocked = isBlockedByMe || hasBlockedMe;
+          if (nowBlocked) dismissReactionOverlay();
+          if (prevBlocked !== nowBlocked) {
+            renderHeader();
+            renderMessages(false);
+            renderComposer();
+          }
+        } catch {
+          // Fail-closed: preserve previous valid block state on network/403/429 error
+        }
+      };
+
+      const handleToggleReaction = async (msg, emoji, { playHeartAnim = false } = {}) => {
+        if (!conv || !msg || !myUid) return;
+        const transition = applyOptimisticReaction(reactionsByMsgId, {
+          conv,
+          msg,
+          myUid,
+          emoji,
+          isBlockedByMe,
+          hasBlockedMe
+        });
+        if (!transition) return;
+
+        const seq = reactionTracker.begin(msg.msgId, reactionsByMsgId.get(msg.msgId) || [], myUid);
+        reactionsByMsgId = transition.nextMap;
+        updateBubbleReactionPill(msg.msgId);
+        if (playHeartAnim && transition.operation === 'upsert' && String(emoji || '').trim() === DM_DOUBLE_TAP_EMOJI) {
+          triggerBubbleHeartBurst(msg.msgId);
+        }
+
+        try {
+          if (transition.operation === 'upsert') {
+            await upsertReaction(conv, msg, emoji, {
+              isBlockedByMe,
+              hasBlockedMe,
+              nowMs: transition.targetReaction?.updatedAtMs || Date.now()
+            });
+          } else {
+            await deleteReaction(conv, msg, { isBlockedByMe, hasBlockedMe });
+          }
+          reactionTracker.markSuccess(msg.msgId, seq, transition.targetReaction);
+        } catch (err) {
+          if (!closed) {
+            if (reactionTracker.shouldRollbackOnFailure(msg.msgId, seq)) {
+              reactionsByMsgId = rollbackOptimisticReaction(
+                reactionsByMsgId,
+                msg.msgId,
+                myUid,
+                reactionTracker.confirmedReactionFor(msg.msgId)
+              );
+              updateBubbleReactionPill(msg.msgId);
+            }
+            if (err?.status === 403) {
+              refreshBlockStatusOnDemand();
+            }
+            const warn = err?.status === 429
+              ? localizedText(lang, 'Çok fazla istek, lütfen biraz bekle', 'Too many requests, please wait')
+              : localizedText(lang, 'Tepki güncellenemedi', 'Could not update reaction');
+            showToast(warn);
+          }
+        } finally {
+          reactionTracker.finish(msg.msgId);
+        }
+      };
+
+      const openReactionDetailsSheet = (msgId) => {
+        const msg = messages.find((x) => x.msgId === msgId && !x.isDeleted);
+        const list = reactionsByMsgId.get(msgId) || [];
+        if (!msg || !list.length || !overlayHost) return;
+        dismissReactionOverlay();
+
+        const canRemoveMine = canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe);
+        const myProfile = loadLocalProfile();
+        const ordered = [...list].sort((a, b) => {
+          if (a.uid === myUid && b.uid !== myUid) return -1;
+          if (b.uid === myUid && a.uid !== myUid) return 1;
+          return Number(a.updatedAtMs || 0) - Number(b.updatedAtMs || 0);
+        });
+
+        const overlay = document.createElement('div');
+        overlay.className = 'dm-react-sheet-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.addEventListener('click', (e) => {
+          if (e.target === overlay) dismissReactionOverlay();
+        });
+
+        const sheet = document.createElement('div');
+        sheet.className = 'dm-react-sheet';
+
+        const grip = document.createElement('div');
+        grip.className = 'dm-react-sheet-grip';
+        sheet.appendChild(grip);
+
+        const header = document.createElement('div');
+        header.className = 'dm-react-sheet-header';
+        const titleEl = document.createElement('strong');
+        titleEl.style.fontSize = '15px';
+        titleEl.textContent = localizedText(lang, `Tepkiler (${ordered.length})`, `Reactions (${ordered.length})`);
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'btn-icon-ghost';
+        closeBtn.setAttribute('aria-label', localizedText(lang, 'Kapat', 'Close'));
+        closeBtn.innerHTML = svgIcon('close', 18);
+        closeBtn.addEventListener('click', dismissReactionOverlay);
+        header.append(titleEl, closeBtn);
+        sheet.appendChild(header);
+
+        for (const r of ordered) {
+          const isMine = r.uid === myUid;
+          const removable = isMine && canRemoveMine;
+          const rowBtn = document.createElement(removable ? 'button' : 'div');
+          if (removable) rowBtn.type = 'button';
+          rowBtn.className = `dm-react-sheet-row${removable ? ' removable' : ''}`;
+
+          const avWrap = document.createElement('div');
+          avWrap.style.flexShrink = '0';
+          const displayName = isMine
+            ? localizedText(lang, 'Sen', 'You')
+            : (partner?.displayName || (partner?.username ? `@${partner.username}` : localizedText(lang, 'Kullanıcı', 'User')));
+          const avatarSrc = isMine
+            ? (myProfile?.avatarThumbBase64 || myProfile?.avatarBase64 || '')
+            : (partner?.avatarBase64 || '');
+          avWrap.innerHTML = avatarCircleHtml(avatarSrc, displayName, 36);
+
+          const info = document.createElement('div');
+          info.style.flex = '1';
+          info.style.minWidth = '0';
+          const nameEl = document.createElement('strong');
+          nameEl.style.display = 'block';
+          nameEl.style.fontSize = '14px';
+          nameEl.style.overflow = 'hidden';
+          nameEl.style.textOverflow = 'ellipsis';
+          nameEl.style.whiteSpace = 'nowrap';
+          nameEl.textContent = displayName;
+          info.appendChild(nameEl);
+
+          const subText = removable
+            ? localizedText(lang, 'Kaldırmak için dokun', 'Tap to remove')
+            : (!isMine && partner?.username ? `@${partner.username}` : '');
+          if (subText) {
+            const subEl = document.createElement('span');
+            subEl.className = 'muted-note';
+            subEl.style.display = 'block';
+            subEl.style.fontSize = '11.5px';
+            subEl.textContent = subText;
+            info.appendChild(subEl);
+          }
+
+          const emojiEl = document.createElement('span');
+          emojiEl.className = 'dm-react-sheet-emoji';
+          emojiEl.textContent = r.emoji;
+
+          rowBtn.append(avWrap, info, emojiEl);
+          if (removable) {
+            rowBtn.addEventListener('click', () => {
+              handleToggleReaction(msg, r.emoji, { playHeartAnim: false });
+              dismissReactionOverlay();
+            });
+          }
+          sheet.appendChild(rowBtn);
+        }
+
+        overlay.appendChild(sheet);
+        overlayHost.appendChild(overlay);
+        activeOverlayEl = overlay;
+        activeOverlayMsgId = msgId;
+      };
+
+      const openFloatingReactionMenu = (msg, bubbleEl, { includeActions = true } = {}) => {
+        if (!msg || msg.isDeleted || !overlayHost || !bubbleEl) return;
+        const isMine = msg.senderUid === myUid;
+        const canReact = canReactToMessage(conv, msg, isBlockedByMe, hasBlockedMe);
+        const canPin = includeActions && canPinDmMessage(conv, msg, isBlockedByMe, hasBlockedMe);
+        const isPinned = getActiveDmPins().some((p) => p.msgId === msg.msgId);
+        const hasCopy = Boolean(msg.text && msg.text.trim());
+        const canEdit = includeActions && isMine && canEditDmMessage(msg);
+        const canDelete = includeActions && isMine && !msg.isDeleted;
+        const showActions = includeActions && (hasCopy || canEdit || canPin || canDelete);
+        if (!canReact && !showActions) return;
+
+        dismissReactionOverlay();
+        activeOverlayMsgId = msg.msgId;
+        const myEmoji = (reactionsByMsgId.get(msg.msgId) || []).find((r) => r.uid === myUid)?.emoji || null;
+        const hasExtendedSelected = Boolean(myEmoji && DM_EXTENDED_REACTIONS.includes(myEmoji));
+
+        const overlay = document.createElement('div');
+        overlay.className = 'dm-react-overlay';
+        overlay.addEventListener('click', (e) => {
+          if (e.target === overlay) dismissReactionOverlay();
+        });
+
+        const popover = document.createElement('div');
+        popover.className = `dm-react-popover ${isMine ? 'align-right' : 'align-left'}`;
+        popover.addEventListener('click', (e) => e.stopPropagation());
+
+        const positionPopover = () => {
+          const shellRect = overlayHost.getBoundingClientRect();
+          const bRect = bubbleEl.getBoundingClientRect();
+          const popH = popover.offsetHeight || 60;
+          const margin = 12;
+          const gap = 8;
+          const relTop = bRect.top - shellRect.top;
+          const relBottom = bRect.bottom - shellRect.top;
+          let top = relTop - popH - gap;
+          if (top < margin) {
+            const below = relBottom + gap;
+            top = below + popH <= shellRect.height - margin
+              ? below
+              : Math.max(margin, Math.min(shellRect.height - popH - margin, (shellRect.height - popH) / 2));
+          }
+          popover.style.top = `${Math.round(top)}px`;
+          if (isMine) {
+            popover.style.right = '12px';
+            popover.style.left = 'auto';
+          } else {
+            popover.style.left = '12px';
+            popover.style.right = 'auto';
+          }
+        };
+
+        if (canReact) {
+          const bar = document.createElement('div');
+          bar.className = 'dm-react-bar';
+          bar.setAttribute('role', 'toolbar');
+          bar.setAttribute('aria-label', localizedText(lang, 'Hızlı tepkiler', 'Quick reactions'));
+
+          for (const emoji of DM_QUICK_REACTIONS) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `dm-react-emoji-btn${myEmoji === emoji ? ' selected' : ''}`;
+            btn.setAttribute('data-dm-react-emoji', emoji);
+            btn.textContent = emoji;
+            btn.addEventListener('click', () => {
+              dismissReactionOverlay();
+              handleToggleReaction(msg, emoji, { playHeartAnim: false });
+            });
+            bar.appendChild(btn);
+          }
+
+          const extendedGrid = document.createElement('div');
+          extendedGrid.className = 'dm-react-extended hidden';
+          for (const emoji of DM_EXTENDED_REACTIONS) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `dm-react-emoji-btn${myEmoji === emoji ? ' selected' : ''}`;
+            btn.setAttribute('data-dm-react-emoji', emoji);
+            btn.textContent = emoji;
+            btn.addEventListener('click', () => {
+              dismissReactionOverlay();
+              handleToggleReaction(msg, emoji, { playHeartAnim: false });
+            });
+            extendedGrid.appendChild(btn);
+          }
+
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = `dm-react-more-btn${hasExtendedSelected ? ' has-extended' : ''}`;
+          moreBtn.setAttribute('data-dm-react-more', '1');
+          moreBtn.setAttribute('aria-label', localizedText(lang, 'Daha fazla tepki', 'More reactions'));
+          moreBtn.innerHTML = svgIcon('add', 18);
+          moreBtn.addEventListener('click', () => {
+            const willExpand = extendedGrid.classList.contains('hidden');
+            extendedGrid.classList.toggle('hidden', !willExpand);
+            moreBtn.classList.toggle('expanded', willExpand);
+            moreBtn.innerHTML = svgIcon(willExpand ? 'close' : 'add', 18);
+            requestAnimationFrame(positionPopover);
+          });
+          bar.appendChild(moreBtn);
+          popover.append(bar, extendedGrid);
+        }
+
+        if (showActions) {
+          const card = document.createElement('div');
+          card.className = 'dm-react-actions-card';
+
+          const addAction = (iconName, label, onClick, isDanger = false) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `dm-react-action-item${isDanger ? ' danger' : ''}`;
+            const icWrap = document.createElement('span');
+            icWrap.style.display = 'inline-flex';
+            icWrap.innerHTML = svgIcon(iconName, 17);
+            const txt = document.createElement('span');
+            txt.textContent = label;
+            btn.append(icWrap, txt);
+            btn.addEventListener('click', () => {
+              dismissReactionOverlay();
+              onClick();
+            });
+            card.appendChild(btn);
+          };
+
+          if (hasCopy) {
+            addAction('contentCopy', localizedText(lang, 'Kopyala', 'Copy'), () => copyTextToClipboard(msg.text));
+          }
+          if (canEdit) {
+            addAction(
+              'edit',
+              localizedText(lang, `Düzenle (${dmEditRemainingMinutes(msg)} dk)`, `Edit (${dmEditRemainingMinutes(msg)}m)`),
+              () => openEditMessageModal(msg)
+            );
+          }
+          if (canPin) {
+            addAction(
+              isPinned ? 'schedule' : 'pushPinOutline',
+              isPinned
+                ? localizedText(lang, 'Süreyi Değiştir', 'Change Duration')
+                : localizedText(lang, 'Sabitle', 'Pin'),
+              () => openPinPickerForDmMsg(msg)
+            );
+            if (isPinned) {
+              addAction(
+                'pushPin',
+                localizedText(lang, 'Sabitlemeyi Kaldır', 'Unpin'),
+                () => handleUnpinDmPin(msg.msgId)
+              );
+            }
+          }
+          if (canDelete) {
+            addAction(
+              'deleteOutline',
+              localizedText(lang, 'Mesajı Sil', 'Delete Message'),
+              async () => {
+                try {
+                  const tomb = await softDeleteDmMessage(conv, msg);
+                  messages = messages.map((x) => (x.msgId === tomb.msgId ? tomb : x));
+                  dmPins = dmPins.filter((p) => p.msgId !== tomb.msgId);
+                  renderPinnedBanner();
+                  renderMessages(false);
+                } catch (err) {
+                  showToast(sanitizeErrorMessage(err));
+                }
+              },
+              true
+            );
+          }
+          popover.appendChild(card);
+        }
+
+        overlay.appendChild(popover);
+        overlayHost.appendChild(overlay);
+        activeOverlayEl = overlay;
+        positionPopover();
+      };
       const playLabel = localizedText(lang, 'Oynat', 'Play');
       const pauseLabel = localizedText(lang, 'Duraklat', 'Pause');
       const voiceError = localizedText(lang, 'Ses oynatılamadı', 'Could not play audio');
@@ -655,6 +1490,7 @@ export function openDmChatModal(ctx) {
               try {
                 await blockUser(partnerUid);
                 isBlockedByMe = true;
+                renderPinnedBanner();
                 renderMessages(false);
                 renderComposer();
               } catch (err) { showToast(sanitizeErrorMessage(err)); }
@@ -666,16 +1502,25 @@ export function openDmChatModal(ctx) {
 
         const lastOwn = [...messages].reverse().find((x) => x.senderUid === myUid);
         const partnerRead = convPartnerLastRead(conv, myUid);
+        const activePinSet = new Set(getActiveDmPins().map((p) => p.msgId));
         if (playback && messages.some((message) => message.msgId === playback.id && message.isDeleted)) clearPlayback();
+        clearActiveTapTimers();
+        const prevScrollTop = scrollEl.scrollTop;
 
         scrollEl.innerHTML = messages.length === 0
           ? `<div class="card muted-note" style="text-align:center; padding:22px;">${localizedText(lang, 'Sohbeti başlatmak için bir mesaj gönder.', 'Send a message to start chatting.')}</div>`
           : messages.map((m) => {
               const isMine = m.senderUid === myUid;
+              const isPinned = !m.isDeleted && activePinSet.has(m.msgId);
+              const isPinHighlighted = highlightedPinMsgId === m.msgId;
               const showClock = expandedTimeId === m.msgId;
               const clockHtml = showClock ? `<span class="dm-msg-time-side">${escHtml(fmtClockHHMM(m.createdAtMs))}</span>` : '';
               const seen = isMine && lastOwn?.msgId === m.msgId ? (partnerRead >= m.createdAtMs && m.createdAtMs > 0) : false;
               const photoSrc = !m.isDeleted && (m.msgType === 'photo' || m.msgType === 'post_reply') ? safeImgSrc(m.mediaBase64) : '';
+              const canReact = canReactToMessage(conv, m, isBlockedByMe, hasBlockedMe);
+              const hoverReactHtml = canReact
+                ? `<button type="button" class="dm-hover-react-btn" data-dm-hover-react="${escHtml(m.msgId)}" aria-label="${localizedText(lang, 'Tepki ekle', 'Add reaction')}" title="${localizedText(lang, 'Tepki ekle', 'Add reaction')}">${svgIcon('addReaction', 16)}</button>`
+                : '';
 
               let inner = '';
               if (m.isDeleted) {
@@ -717,15 +1562,25 @@ export function openDmChatModal(ctx) {
                   ` : '';
 
                 const txtHtml = m.text ? `<div style="white-space:pre-line;">${escHtml(m.text)}</div>` : '';
-                const editTag = m.editedAtMs > 0 ? `<span class="dm-edited-tag">${localizedText(lang, 'değiştirildi', 'edited')}</span>` : '';
-                inner = `${postCard}${photoHtml}${gifHtml}${vidHtml}${audioHtml}${txtHtml}${editTag}`;
+                const pinMetaHtml = isPinned
+                  ? `
+                    <div class="dm-bubble-pin-meta">
+                      ${m.editedAtMs > 0 ? `<span class="dm-edited-tag">${localizedText(lang, 'değiştirildi ·', 'edited ·')}</span>` : ''}
+                      <span class="dm-bubble-pin-ico" aria-label="${localizedText(lang, 'Sabitlenmiş mesaj', 'Pinned message')}">${svgIcon('pushPin', 11)}</span>
+                      <span class="dm-bubble-pin-time">${escHtml(fmtClockHHMM(m.createdAtMs))}</span>
+                    </div>
+                  `
+                  : (m.editedAtMs > 0 ? `<span class="dm-edited-tag">${localizedText(lang, 'değiştirildi', 'edited')}</span>` : '');
+                inner = `${postCard}${photoHtml}${gifHtml}${vidHtml}${audioHtml}${txtHtml}${pinMetaHtml}`;
               }
 
               return `
                 <div class="dm-msg-row ${isMine ? 'mine' : 'theirs'}">
-                  ${isMine ? clockHtml : ''}
-                  <div class="dm-bubble ${m.isDeleted ? 'deleted' : ''} ${photoSrc ? 'has-photo' : ''}" data-dm-bubble="${escHtml(m.msgId)}" data-dm-mine="${isMine && !m.isDeleted ? '1' : '0'}">${inner}</div>
-                  ${!isMine ? clockHtml : ''}
+                  ${isMine ? `${clockHtml}${hoverReactHtml}` : ''}
+                  <div class="dm-bubble-wrap ${photoSrc ? 'has-photo-wrap' : ''}" data-dm-bubble-wrap="${escHtml(m.msgId)}">
+                    <div class="dm-bubble ${m.isDeleted ? 'deleted' : ''} ${photoSrc ? 'has-photo' : ''} ${isPinHighlighted ? 'is-pin-highlighted' : ''}" data-dm-bubble="${escHtml(m.msgId)}" data-dm-mine="${isMine && !m.isDeleted ? '1' : '0'}">${inner}</div>
+                  </div>
+                  ${!isMine ? `${hoverReactHtml}${clockHtml}` : ''}
                 </div>
                 ${isMine && lastOwn?.msgId === m.msgId ? `
                   <div class="dm-receipt-row" style="color:${seen ? 'var(--accent)' : 'var(--ink-muted)'};">
@@ -735,101 +1590,167 @@ export function openDmChatModal(ctx) {
               `;
             }).join('');
 
-        const openDmMessageActionsModal = (msg) => {
-          if (!msg || msg.isDeleted) return;
-          const editable = canEditDmMessage(msg);
-          openModal({
-            title: localizedText(lang, 'Mesaj İşlemleri', 'Message Actions'),
-            bodyHtml: `
-              <div style="display:flex; flex-direction:column; gap:10px;">
-                ${editable ? `
-                  <button type="button" class="btn-secondary" id="dmActEditBtn" style="width:100%; justify-content:center;">
-                    ${svgIcon('edit', 16)} ${localizedText(lang, `Düzenle (${dmEditRemainingMinutes(msg)} dk)`, `Edit (${dmEditRemainingMinutes(msg)}m)`)}
-                  </button>
-                ` : ''}
-                <button type="button" class="btn-danger-outline" id="dmActDeleteBtn" style="width:100%; justify-content:center;">
-                  ${svgIcon('deleteOutline', 16)} ${localizedText(lang, 'Mesajı Sil', 'Delete Message')}
-                </button>
-              </div>
-            `,
-            footerHtml: `<button type="button" class="btn-secondary" id="dmActCloseBtn" style="width:100%;">${escHtml(st.close)}</button>`,
-            onMount: (closeAct, actEl) => {
-              actEl.querySelector('#dmActCloseBtn')?.addEventListener('click', closeAct);
-              actEl.querySelector('#dmActEditBtn')?.addEventListener('click', () => {
-                closeAct();
-                openModal({
-                  title: localizedText(lang, 'Mesajı Düzenle', 'Edit Message'),
-                  bodyHtml: `<textarea class="input-field" id="dmEditMsgTextarea" rows="4" maxlength="1000" style="width:100%; resize:vertical;">${escHtml(msg.text || '')}</textarea>`,
-                  footerHtml: `
-                    <button type="button" class="btn-secondary" id="dmEditCancelBtn" style="flex:1;">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
-                    <button type="button" class="btn-primary" id="dmEditSaveBtn" style="flex:1;">${escHtml(st.save)}</button>
-                  `,
-                  onMount: (closeEd, edEl) => {
-                    edEl.querySelector('#dmEditCancelBtn')?.addEventListener('click', closeEd);
-                    edEl.querySelector('#dmEditSaveBtn')?.addEventListener('click', async () => {
-                      const nextTxt = (edEl.querySelector('#dmEditMsgTextarea')?.value || '').trim();
-                      if (!nextTxt) {
-                        showToast(localizedText(lang, 'Mesaj boş olamaz', 'Message cannot be empty'));
-                        return;
-                      }
-                      closeEd();
-                      try {
-                        const upd = await editDmMessage(conv, msg, nextTxt);
-                        messages = messages.map((x) => (x.msgId === upd.msgId ? upd : x));
-                        renderMessages(false);
-                      } catch (err) {
-                        showToast(sanitizeErrorMessage(err));
-                      }
-                    });
-                  }
-                });
-              });
-              actEl.querySelector('#dmActDeleteBtn')?.addEventListener('click', async () => {
-                closeAct();
-                try {
-                  const tomb = await softDeleteDmMessage(conv, msg);
-                  messages = messages.map((x) => (x.msgId === tomb.msgId ? tomb : x));
-                  renderMessages(false);
-                } catch (err) {
-                  showToast(sanitizeErrorMessage(err));
-                }
-              });
-            }
-          });
-        };
+        // Mount safe textContent reaction pills for all messages
+        messages.forEach((m) => {
+          if (!m.isDeleted) updateBubbleReactionPill(m.msgId);
+        });
 
-        // Short tap toggles clock side timestamp; long press / right-click on own non-deleted bubble opens Message Actions modal (1:1 Android)
+        // Desktop hover reaction icon
+        scrollEl.querySelectorAll('[data-dm-hover-react]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const mid = btn.dataset.dmHoverReact;
+            const target = messages.find((x) => x.msgId === mid && !x.isDeleted);
+            const bubbleEl = scrollEl.querySelector(`[data-dm-bubble="${CSS.escape(mid)}"]`);
+            if (target && bubbleEl) openFloatingReactionMenu(target, bubbleEl, { includeActions: true });
+          });
+        });
+
+        // Unified single-tap / double-tap / long-press / right-click on active bubbles (1:1 Android)
         scrollEl.querySelectorAll('[data-dm-bubble]').forEach((b) => {
           const msgId = b.dataset.dmBubble;
-          const isOwnActive = b.dataset.dmMine === '1';
-          const toggleClock = (e) => {
-            if (e?.target?.closest?.('button, a, input, audio, video, [data-dm-open-post]')) return;
-            expandedTimeId = expandedTimeId === msgId ? null : msgId;
-            renderMessages(false);
-          };
-          if (isOwnActive) {
-            bindLongPressElement(
-              b,
-              () => {
-                const target = messages.find((x) => x.msgId === msgId);
-                if (target) openDmMessageActionsModal(target);
-              },
-              toggleClock
-            );
-            b.addEventListener('contextmenu', (e) => {
-              e.preventDefault();
-              const target = messages.find((x) => x.msgId === msgId);
-              if (target) openDmMessageActionsModal(target);
+          const targetMsg = messages.find((x) => x.msgId === msgId);
+          if (!targetMsg) return;
+
+          if (targetMsg.isDeleted) {
+            b.addEventListener('click', () => {
+              expandedTimeId = expandedTimeId === msgId ? null : msgId;
+              renderMessages(false);
             });
-          } else {
-            b.addEventListener('click', toggleClock);
+            return;
           }
+
+          let holdTimer = null;
+          let tapTimer = null;
+          let lastTapAt = 0;
+          let longPressed = false;
+          let moved = false;
+          let pointerActive = false;
+          let startX = 0;
+          let startY = 0;
+
+          const clearHold = () => {
+            if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+          };
+          const clearPendingTap = () => {
+            if (tapTimer) {
+              clearTimeout(tapTimer);
+              activeTapTimers.delete(tapTimer);
+              tapTimer = null;
+            }
+          };
+
+          b.addEventListener('pointerdown', (e) => {
+            if (e.button !== undefined && e.button !== 0) return;
+            if (e.target?.closest?.('.dm-voice-player, [data-dm-play-vid], [data-dm-vid-mount], input, audio, video, a')) return;
+            pointerActive = true;
+            longPressed = false;
+            moved = false;
+            startX = e.clientX || 0;
+            startY = e.clientY || 0;
+            clearHold();
+            holdTimer = setTimeout(() => {
+              if (!pointerActive || moved || !b.isConnected) return;
+              longPressed = true;
+              holdTimer = null;
+              clearPendingTap();
+              lastTapAt = 0;
+              openFloatingReactionMenu(targetMsg, b, { includeActions: true });
+            }, 460);
+          });
+
+          b.addEventListener('pointermove', (e) => {
+            if (!pointerActive) return;
+            if (Math.abs((e.clientX || 0) - startX) > 10 || Math.abs((e.clientY || 0) - startY) > 10) {
+              moved = true;
+              clearHold();
+            }
+          });
+
+          const cancelPointer = () => {
+            pointerActive = false;
+            clearHold();
+          };
+          b.addEventListener('pointercancel', cancelPointer);
+          b.addEventListener('pointerleave', (e) => {
+            if (e.pointerType === 'mouse') cancelPointer();
+          });
+
+          b.addEventListener('pointerup', (e) => {
+            clearHold();
+            const wasActive = pointerActive;
+            pointerActive = false;
+            if (longPressed) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+            if (!wasActive || moved) return;
+            if (e.target?.closest?.('.dm-voice-player, [data-dm-play-vid], [data-dm-vid-mount], input, audio, video, a')) return;
+
+            const photoBtn = e.target?.closest?.('[data-dm-zoom-img]');
+            const postCard = e.target?.closest?.('[data-dm-open-post]');
+            const now = performance.now();
+            const canReact = canReactToMessage(conv, targetMsg, isBlockedByMe, hasBlockedMe);
+
+            if (canReact && lastTapAt && (now - lastTapAt) <= 270) {
+              clearPendingTap();
+              lastTapAt = 0;
+              handleToggleReaction(targetMsg, DM_DOUBLE_TAP_EMOJI, { playHeartAnim: true });
+              return;
+            }
+
+            lastTapAt = now;
+            clearPendingTap();
+            const runSingleTap = () => {
+              if (!b.isConnected || closed) return;
+              if (photoBtn) {
+                const img = photoBtn.querySelector('img');
+                if (img?.src) openDmPhotoPreview(openModal, img.src, targetMsg.msgId, lang, photoBtn);
+              } else if (postCard) {
+                origClose();
+                onOpenSinglePost?.(postCard.dataset.dmOpenPost, postCard.dataset.dmOpenOwner || '');
+              } else {
+                expandedTimeId = expandedTimeId === msgId ? null : msgId;
+                renderMessages(false);
+              }
+            };
+            if (canReact) {
+              tapTimer = setTimeout(() => {
+                activeTapTimers.delete(tapTimer);
+                tapTimer = null;
+                lastTapAt = 0;
+                runSingleTap();
+              }, 295);
+              activeTapTimers.add(tapTimer);
+            } else {
+              lastTapAt = 0;
+              runSingleTap();
+            }
+          });
+
+          b.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            clearHold();
+            clearPendingTap();
+            openFloatingReactionMenu(targetMsg, b, { includeActions: true });
+          });
         });
-        scrollEl.querySelectorAll('[data-dm-open-post]').forEach((el) => el.addEventListener('click', (e) => {
-          e.stopPropagation();
-          origClose();
-          onOpenSinglePost?.(el.dataset.dmOpenPost, el.dataset.dmOpenOwner || '');
-        }));
+
+        scrollEl.querySelectorAll('[data-dm-open-post]').forEach((el) => {
+          el.addEventListener('click', (e) => {
+            // Pointer taps are handled by unified gesture recognizer; keep keyboard click working
+            if (e.detail !== 0) {
+              e.stopPropagation();
+              return;
+            }
+            e.stopPropagation();
+            origClose();
+            onOpenSinglePost?.(el.dataset.dmOpenPost, el.dataset.dmOpenOwner || '');
+          });
+        });
+
         scrollEl.querySelectorAll('[data-dm-zoom-img]').forEach((button) => {
           const message = messages.find((m) => m.msgId === button.dataset.dmZoomImg);
           const image = button.querySelector('img');
@@ -839,14 +1760,16 @@ export function openDmChatModal(ctx) {
           };
           if (image.complete) setRatio();
           else image.addEventListener('load', setRatio, { once: true });
-          if (message.senderUid === myUid) {
-            bindLongPressElement(button, () => openDmMessageActionsModal(message));
-          }
-          button.addEventListener('pointerdown', (event) => event.stopPropagation());
-          button.addEventListener('contextmenu', (event) => event.stopPropagation());
           button.addEventListener('click', (event) => {
+            // Pointer taps are handled by unified gesture recognizer; keep keyboard activation working
+            if (event.detail !== 0) {
+              event.stopPropagation();
+              return;
+            }
             event.stopPropagation();
-            if (!event.defaultPrevented) openDmPhotoPreview(openModal, image.src, message.msgId, lang, button);
+            if (!event.defaultPrevented && message) {
+              openDmPhotoPreview(openModal, image.src, message.msgId, lang, button);
+            }
           });
         });
         scrollEl.querySelectorAll('[data-dm-play-vid]').forEach((btn) => btn.addEventListener('click', async (e) => {
@@ -881,6 +1804,7 @@ export function openDmChatModal(ctx) {
           if (playback?.id === id) updateVoiceControls(id);
         });
         if (scrollBottom) scrollEl.scrollTop = scrollEl.scrollHeight;
+        else scrollEl.scrollTop = prevScrollTop;
       };
 
       const renderGifDrawer = () => {
@@ -1170,33 +2094,74 @@ export function openDmChatModal(ctx) {
       const pollOnce = async (scrollBottom = false) => {
         if (!conv || closed || polling || document.hidden) return;
         polling = true;
+        pollCycleCount += 1;
+        const shouldCheckBlock = !scrollBottom && (pollCycleCount % 4 === 0);
         const previousConv = conv;
+        const prevBlocked = isBlockedByMe || hasBlockedMe;
         const snapshot = messages;
+        const prevReactionsFp = reactionsFingerprint(reactionsByMsgId);
+        const prevPinsFp = pinsFingerprint(getActiveDmPins());
         try {
-          const [latestConv, msgs, pPres, pAct] = await Promise.all([
+          const [latestConv, msgs, fetchedReactions, fetchedPins, pPres, pAct, pairBlocked] = await Promise.all([
             refreshConversation(previousConv.convId),
             fetchMessages(previousConv.convId).catch((err) => { if (scrollBottom) throw err; return snapshot; }),
+            fetchReactions(previousConv.convId).catch(() => null),
+            fetchDmPins(previousConv.convId).catch(() => null),
             fetchUserPresence(partnerUid),
-            fetchPartnerActivityState(previousConv.convId, partnerUid)
+            fetchPartnerActivityState(previousConv.convId, partnerUid),
+            shouldCheckBlock ? fetchPairBlockStatus(partnerUid).catch(() => null) : Promise.resolve(null)
           ]);
           if (closed) return;
           if (latestConv && conv === previousConv) conv = latestConv;
           presence = pPres;
           partnerActivity = pAct;
+          if (pairBlocked) {
+            isBlockedByMe = Boolean(pairBlocked.isBlockedByMe);
+            hasBlockedMe = Boolean(pairBlocked.hasBlockedMe);
+          }
+          const nowBlocked = isBlockedByMe || hasBlockedMe;
           const grew = messages === snapshot && msgs.length > snapshot.length;
           const changed = messages === snapshot && (msgs.length !== snapshot.length || msgs.some((next, index) => {
             const previous = snapshot[index];
             return next.msgId !== previous.msgId || next.editedAtMs !== previous.editedAtMs || next.isDeleted !== previous.isDeleted;
           }));
           if (changed) messages = msgs;
+          if (activeOverlayMsgId && (nowBlocked || messages.some((m) => m.msgId === activeOverlayMsgId && m.isDeleted))) {
+            dismissReactionOverlay();
+          }
+          let reactionsChanged = false;
+          if (Array.isArray(fetchedReactions)) {
+            const nextReactions = mergeServerReactions(
+              fetchedReactions,
+              reactionsByMsgId,
+              reactionTracker.pendingMsgIds(),
+              myUid
+            );
+            reactionsChanged = reactionsFingerprint(nextReactions) !== prevReactionsFp;
+            reactionsByMsgId = nextReactions;
+          }
+          let pinsChanged = false;
+          if (Array.isArray(fetchedPins) && !pinMutationBusy && !unpinningMsgId) {
+            dmPins = fetchedPins;
+            pinClockMs = Date.now();
+            pinsChanged = pinsFingerprint(getActiveDmPins()) !== prevPinsFp;
+          }
           const conversationToMark = conv;
           const marked = await markConversationRead(conversationToMark);
           if (closed) return;
           if (conv === conversationToMark) conv = marked;
           renderHeader();
-          if (scrollBottom || changed || previousConv.status !== conv.status ||
+          if (pinsChanged || prevBlocked !== nowBlocked || previousConv.status !== conv.status || scrollBottom) {
+            renderPinnedBanner();
+          }
+          if (prevBlocked !== nowBlocked) {
+            renderComposer();
+          }
+          if (scrollBottom || changed || pinsChanged || prevBlocked !== nowBlocked || previousConv.status !== conv.status ||
               convPartnerLastRead(previousConv, myUid) !== convPartnerLastRead(conv, myUid)) {
             renderMessages(scrollBottom || grew);
+          } else if (reactionsChanged) {
+            messages.forEach((m) => updateBubbleReactionPill(m.msgId));
           }
           if (convHasUnread(conversationToMark, myUid)) onUnreadChanged?.();
         } finally {
@@ -1224,12 +2189,13 @@ export function openDmChatModal(ctx) {
         try {
           if (isBlockedByMe) { await unblockUser(partnerUid); isBlockedByMe = false; }
           else { await blockUser(partnerUid); isBlockedByMe = true; }
-          renderHeader(); renderMessages(false); renderComposer();
+          renderHeader(); renderPinnedBanner(); renderMessages(false); renderComposer();
         } catch (err) { showToast(sanitizeErrorMessage(err)); }
       });
 
       getOrCreateConversation(partnerUid).then(async (summary) => {
         if (closed) return;
+        myUid = getStoredUid() || myUid;
         conv = summary.conversation;
         partner = summary.partner;
         presence = summary.partnerPresence;

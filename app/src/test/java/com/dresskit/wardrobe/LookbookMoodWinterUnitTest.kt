@@ -149,26 +149,33 @@ class LookbookMoodWinterUnitTest {
     )
 
     @Test
-    fun lookbookCatalog_hasRestoredOutfitsBalancedSixStylesAndNoUnisex() {
+    fun lookbookCatalog_hasRestoredOutfitsBalancedSixStylesAndUnisexSupport() {
         val men = LookbookCatalog.MEN_LOOKS
         val women = LookbookCatalog.WOMEN_LOOKS
+        val unisex = LookbookCatalog.UNISEX_LOOKS
         val all = LookbookCatalog.ALL_LOOKS
 
-        // Only MEN and WOMEN gender tabs exist (Unisex removed)
+        // Only MEN and WOMEN gender tabs exist (Unisex items surface in both tabs via isUnisex)
         assertEquals(listOf(LookbookGender.MEN, LookbookGender.WOMEN), LookbookGender.entries)
 
-        // All 82 original outfits (41 men + 41 women) restored + 30 verified new outfits = 112
-        assertEquals(56, men.size)
-        assertEquals(56, women.size)
-        assertEquals(112, all.size)
+        // 112 base outfits + 36 modern street outfits + 72 modern urban/street outfits + 100 trendy street/city outfits (145 men + 145 women + 30 unisex) = 320
+        assertEquals(145, men.size)
+        assertEquals(145, women.size)
+        assertEquals(30, unisex.size)
+        assertTrue(unisex.all { it.isUnisex })
+        assertEquals(320, all.size)
 
-        // Unique IDs across the whole catalog
-        assertEquals(112, all.map { it.id }.toSet().size)
+        // Unique IDs and unique image URLs across the whole catalog
+        assertEquals(320, all.map { it.id }.toSet().size)
+        assertEquals(320, all.map { it.imageUrl }.toSet().size)
 
-        // Verify original restored look IDs are present
+        // Verify original restored look IDs and new trendy look IDs are present
         val idSet = all.map { it.id }.toSet()
         assertTrue(idSet.contains("ys_1") && idSet.contains("ys_46"))
         assertTrue(idSet.contains("ys_w1") && idSet.contains("ys_w41"))
+        assertTrue(idSet.contains("tr_m1") && idSet.contains("tr_m15") && idSet.contains("tr_m16") && idSet.contains("tr_m45") && idSet.contains("tr_m46") && idSet.contains("tr_m89"))
+        assertTrue(idSet.contains("tr_w1") && idSet.contains("tr_w15") && idSet.contains("tr_w16") && idSet.contains("tr_w45") && idSet.contains("tr_w46") && idSet.contains("tr_w89"))
+        assertTrue(idSet.contains("tr_u1") && idSet.contains("tr_u6") && idSet.contains("tr_u7") && idSet.contains("tr_u18") && idSet.contains("tr_u19") && idSet.contains("tr_u30"))
 
         // All 6 non-ALL styles well populated for both Men and Women
         val styles = InspirationCategory.entries.filter { it != InspirationCategory.ALL }
@@ -208,8 +215,8 @@ class LookbookMoodWinterUnitTest {
         assertTrue(menWinter.isNotEmpty())
         assertTrue(menWinter.all { it.season == Season.WINTER || it.season == Season.ALL })
 
-        assertEquals(men, LookbookCatalog.looksForGender(LookbookGender.MEN))
-        assertEquals(women, LookbookCatalog.looksForGender(LookbookGender.WOMEN))
+        assertEquals(men + unisex, LookbookCatalog.looksForGender(LookbookGender.MEN))
+        assertEquals(women + unisex, LookbookCatalog.looksForGender(LookbookGender.WOMEN))
     }
 
     @Test

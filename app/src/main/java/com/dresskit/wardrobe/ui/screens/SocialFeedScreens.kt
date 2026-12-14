@@ -46,6 +46,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,7 +98,10 @@ import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -155,6 +160,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 import androidx.compose.ui.layout.ContentScale
@@ -193,9 +199,13 @@ import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingCategory
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.CommentLikeState
+import com.dresskit.wardrobe.model.CommentPinData
 import com.dresskit.wardrobe.model.CommentReplyTarget
+import com.dresskit.wardrobe.model.CommentSortMode
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.Outfit
+import com.dresskit.wardrobe.model.PinDurationOption
+import com.dresskit.wardrobe.model.PinTimeUtils
 import com.dresskit.wardrobe.model.PostCommentData
 import com.dresskit.wardrobe.model.PostLiker
 import com.dresskit.wardrobe.model.PublicProfileHeader
@@ -203,7 +213,10 @@ import com.dresskit.wardrobe.model.SocialNotificationData
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.SocialPostKind
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.CommentSortSegmentedBar
 import com.dresskit.wardrobe.ui.components.FilterChipPill
+import com.dresskit.wardrobe.ui.components.PinDurationPickerDialog
+import com.dresskit.wardrobe.ui.components.PinnedCommentRibbon
 import com.dresskit.wardrobe.ui.components.WinterTitleWithSantaHat
 import com.dresskit.wardrobe.ui.components.bouncyOverscroll
 import com.dresskit.wardrobe.ui.components.consumeRemainingHorizontalScroll
@@ -2614,6 +2627,13 @@ fun PostCommentsDialog(
     var postLiked by remember(post.postId) { mutableStateOf(initialLiked) }
     var displayedCommentCount by remember(post.postId) { mutableIntStateOf(initialCommentCount.coerceAtLeast(0)) }
     var togglingLike by remember { mutableStateOf(false) }
+    var sortMode by remember(post.postId) { mutableStateOf(CommentSortMode.NEWEST) }
+    var commentPin by remember(post.postId) { mutableStateOf<CommentPinData?>(null) }
+    var pinPickerTarget by remember(post.postId) { mutableStateOf<PostCommentData?>(null) }
+    var pinningBusy by remember(post.postId) { mutableStateOf(false) }
+    var pinClockMs by remember(post.postId) { mutableStateOf(System.currentTimeMillis()) }
+    var freshTopCommentIds by remember(post.postId) { mutableStateOf<List<String>>(emptyList()) }
+    val isPostOwner = myUid.isNotBlank() && post.ownerUid == myUid
 
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -2790,12 +2810,20 @@ fun PostCommentsDialog(
     }
 
     LaunchedEffect(post.postId) {
+        while (true) {
+            delay(30_000L)
+            pinClockMs = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(post.postId) {
         loading = true
         val fetchGen = SocialFeedService.getCommentLikeSessionGeneration()
         coroutineScope {
             val commentsDef = async { SocialFeedService.fetchComments(context, post) }
             val postLikeDef = async { SocialFeedService.fetchPostLikeState(context, post.postId) }
             val commentLikesDef = async { SocialFeedService.fetchPostCommentLikes(context, post.postId) }
+            val commentPinDef = async { SocialFeedService.fetchCommentPin(context, post) }
 
             commentsDef.await().onSuccess {
                 comments = it
@@ -2806,6 +2834,10 @@ fun PostCommentsDialog(
                 postLikeCount = cnt
                 postLiked = liked
                 onLikeStateChanged(cnt, liked)
+            }
+            commentPinDef.await().onSuccess { fetchedPin ->
+                commentPin = fetchedPin
+                pinClockMs = System.currentTimeMillis()
             }
             commentLikesDef.await().onSuccess { fetchedMap ->
                 if (fetchGen != SocialFeedService.getCommentLikeSessionGeneration()) return@onSuccess
@@ -2832,7 +2864,20 @@ fun PostCommentsDialog(
         }
     }
 
-    val commentThreads = remember(comments) { SocialFeedService.buildCommentThreads(comments) }
+    val activeCommentPin = remember(commentPin, comments, pinClockMs) {
+        val pin = commentPin ?: return@remember null
+        if (!PinTimeUtils.isPinActive(pin, pinClockMs)) return@remember null
+        if (comments.none { it.commentId == pin.commentId }) return@remember null
+        pin
+    }
+    val likeCountsMap = commentLikes.mapValues { it.value.count }
+    val commentThreads = SocialFeedService.buildSortedCommentThreads(
+        comments = comments,
+        sortMode = sortMode,
+        likeCountsByCommentId = likeCountsMap,
+        activePinnedCommentId = activeCommentPin?.commentId,
+        freshTopCommentIds = freshTopCommentIds
+    )
     val resolveMentionUid: (String) -> String? = { mention ->
         val clean = mention.removePrefix("@").trim()
         if (clean.isBlank()) {
@@ -2871,9 +2916,15 @@ fun PostCommentsDialog(
     val deleteCommentItem: (PostCommentData) -> Unit = { targetComment ->
         scope.launch {
             SocialFeedService.deleteComment(context, post, targetComment.commentId).onSuccess {
+                val wasPinnedByOwner = isPostOwner && commentPin?.commentId == targetComment.commentId
                 comments = comments.filterNot { it.commentId == targetComment.commentId }
+                freshTopCommentIds = freshTopCommentIds.filterNot { it == targetComment.commentId }
                 commentLikes.remove(targetComment.commentId)
                 likePopTriggers.remove(targetComment.commentId)
+                if (wasPinnedByOwner) {
+                    commentPin = null
+                    launch { SocialFeedService.unpinComment(context, post) }
+                }
                 if (replyTarget?.commentId == targetComment.commentId || replyTarget?.rootCommentId == targetComment.commentId) {
                     replyTarget = null
                 }
@@ -2881,6 +2932,81 @@ fun PostCommentsDialog(
                 onCommentCountChanged(displayedCommentCount)
             }
         }
+    }
+
+    val unpinCommentAction: () -> Unit = {
+        if (isPostOwner && !pinningBusy) {
+            pinningBusy = true
+            scope.launch {
+                SocialFeedService.unpinComment(context, post).onSuccess {
+                    commentPin = null
+                    Toast.makeText(
+                        context,
+                        localizedText(lang, "Sabitleme kaldırıldı", "Comment unpinned"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.message ?: localizedText(lang, "Sabitleme kaldırılamadı", "Could not unpin"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                pinningBusy = false
+            }
+        }
+    }
+
+    pinPickerTarget?.let { target ->
+        val previewAuthor = target.authorUsername.takeIf { it.isNotBlank() }?.let { "@$it" }
+            ?: target.authorDisplayName.ifBlank { localizedText(lang, "Kullanıcı", "User") }
+        val previewBody = target.text.trim().ifBlank {
+            SocialFeedService.formatReplyPreviewSnippet(target, lang == AppLanguage.TR)
+        }
+        val replacingExisting = activeCommentPin != null && activeCommentPin.commentId != target.commentId
+        val initialDurKey = if (activeCommentPin?.commentId == target.commentId) {
+            activeCommentPin.durationKey
+        } else {
+            PinDurationOption.PERMANENT.key
+        }
+        PinDurationPickerDialog(
+            title = localizedText(lang, "Yorumu Sabitle", "Pin Comment"),
+            previewAuthor = previewAuthor,
+            previewText = previewBody,
+            infoNote = if (replacingExisting) {
+                localizedText(lang, "Mevcut sabitlenmiş yorumun yerini alacak.", "This will replace the currently pinned comment.")
+            } else null,
+            initialDurationKey = initialDurKey,
+            busy = pinningBusy,
+            lang = lang,
+            onConfirm = { durKey ->
+                if (pinningBusy) return@PinDurationPickerDialog
+                pinningBusy = true
+                scope.launch {
+                    SocialFeedService.pinComment(context, post, target.commentId, durKey)
+                        .onSuccess { savedPin ->
+                            commentPin = savedPin
+                            pinClockMs = System.currentTimeMillis()
+                            pinPickerTarget = null
+                            Toast.makeText(
+                                context,
+                                localizedText(lang, "Yorum sabitlendi", "Comment pinned"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            runCatching { commentsListState.animateScrollToItem(0) }
+                        }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                err.message ?: localizedText(lang, "Yorum sabitlenemedi", "Could not pin comment"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    pinningBusy = false
+                }
+            },
+            onDismiss = { if (!pinningBusy) pinPickerTarget = null }
+        )
     }
 
     Dialog(
@@ -3382,7 +3508,7 @@ fun PostCommentsDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                                    .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -3395,6 +3521,22 @@ fun PostCommentsDialog(
                                     Icon(Icons.Outlined.Close, contentDescription = localizedText(lang, "Kapat", "Close"), tint = primaryInk)
                                 }
                             }
+                            CommentSortSegmentedBar(
+                                sortMode = sortMode,
+                                lang = lang,
+                                onSelectMode = { nextMode ->
+                                    if (sortMode != nextMode) {
+                                        sortMode = nextMode
+                                        if (nextMode == CommentSortMode.POPULAR) {
+                                            freshTopCommentIds = emptyList()
+                                        }
+                                        scope.launch {
+                                            runCatching { commentsListState.animateScrollToItem(0) }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                            )
                         }
 
                         HorizontalDivider(thickness = 1.dp, color = DressKitStyle.borderColor())
@@ -3428,6 +3570,7 @@ fun PostCommentsDialog(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
+                                            val isParentPinned = activeCommentPin?.commentId == parent.commentId
                                             CommentItemCard(
                                                 comment = parent,
                                                 postOwnerUid = post.ownerUid,
@@ -3435,6 +3578,9 @@ fun PostCommentsDialog(
                                                 lang = lang,
                                                 isReply = false,
                                                 isHighlighted = highlightedCommentId == parent.commentId,
+                                                pinnedInfo = if (isParentPinned) activeCommentPin else null,
+                                                pinNowMs = pinClockMs,
+                                                canPin = isPostOwner,
                                                 likeState = commentLikes[parent.commentId] ?: CommentLikeState(),
                                                 likePopTrigger = likePopTriggers[parent.commentId] ?: 0,
                                                 onToggleLike = { toggleCommentLikeItem(parent) },
@@ -3443,6 +3589,8 @@ fun PostCommentsDialog(
                                                 onZoomAvatar = { zoomAvatarTarget = it },
                                                 onZoomPhoto = { inspectLightbox = PhotoLightboxRequest(photos = listOf(it), initialIndex = 0) },
                                                 onReply = { selectReplyTarget(parent) },
+                                                onPin = { pinPickerTarget = parent },
+                                                onUnpin = unpinCommentAction,
                                                 onDelete = { deleteCommentItem(parent) }
                                             )
 
@@ -3469,6 +3617,7 @@ fun PostCommentsDialog(
                                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
                                                         replies.forEach { reply ->
+                                                            val isReplyPinned = activeCommentPin?.commentId == reply.commentId
                                                             CommentItemCard(
                                                                 comment = reply,
                                                                 postOwnerUid = post.ownerUid,
@@ -3476,6 +3625,9 @@ fun PostCommentsDialog(
                                                                 lang = lang,
                                                                 isReply = true,
                                                                 isHighlighted = highlightedCommentId == reply.commentId,
+                                                                pinnedInfo = if (isReplyPinned) activeCommentPin else null,
+                                                                pinNowMs = pinClockMs,
+                                                                canPin = isPostOwner,
                                                                 likeState = commentLikes[reply.commentId] ?: CommentLikeState(),
                                                                 likePopTrigger = likePopTriggers[reply.commentId] ?: 0,
                                                                 onToggleLike = { toggleCommentLikeItem(reply) },
@@ -3484,6 +3636,8 @@ fun PostCommentsDialog(
                                                                 onZoomAvatar = { zoomAvatarTarget = it },
                                                                 onZoomPhoto = { inspectLightbox = PhotoLightboxRequest(photos = listOf(it), initialIndex = 0) },
                                                                 onReply = { selectReplyTarget(reply) },
+                                                                onPin = { pinPickerTarget = reply },
+                                                                onUnpin = unpinCommentAction,
                                                                 onDelete = { deleteCommentItem(reply) }
                                                             )
                                                         }
@@ -3813,6 +3967,12 @@ fun PostCommentsDialog(
                                                     val nextComments = comments + created
                                                     comments = nextComments
                                                     commentLikes[created.commentId] = CommentLikeState()
+                                                    val nextFreshIds = if (created.parentCommentId.isBlank() && sortMode == CommentSortMode.POPULAR) {
+                                                        freshTopCommentIds + created.commentId
+                                                    } else {
+                                                        freshTopCommentIds
+                                                    }
+                                                    freshTopCommentIds = nextFreshIds
                                                     if (created.parentCommentId.isNotBlank()) {
                                                         expandedThreads[created.parentCommentId] = true
                                                     }
@@ -3824,14 +3984,22 @@ fun PostCommentsDialog(
                                                     mediaType = "none"
                                                     mediaBase64 = ""
                                                     mediaUrl = ""
-                                                    val nextThreads = SocialFeedService.buildCommentThreads(nextComments)
+                                                    val nextActivePinId = activeCommentPin?.commentId
+                                                    val nextThreads = SocialFeedService.buildSortedCommentThreads(
+                                                        comments = nextComments,
+                                                        sortMode = sortMode,
+                                                        likeCountsByCommentId = commentLikes.mapValues { it.value.count },
+                                                        activePinnedCommentId = nextActivePinId,
+                                                        freshTopCommentIds = nextFreshIds
+                                                    )
                                                     val targetIdx = if (created.parentCommentId.isNotBlank()) {
                                                         nextThreads.indexOfFirst { it.parent.commentId == created.parentCommentId }
-                                                            .takeIf { it >= 0 } ?: nextThreads.lastIndex
+                                                            .takeIf { it >= 0 } ?: 0
                                                     } else {
-                                                        nextThreads.lastIndex
+                                                        nextThreads.indexOfFirst { it.parent.commentId == created.commentId }
+                                                            .takeIf { it >= 0 } ?: 0
                                                     }
-                                                    if (targetIdx >= 0) {
+                                                    if (targetIdx >= 0 && nextThreads.isNotEmpty()) {
                                                         commentsListState.animateScrollToItem(targetIdx)
                                                     }
                                                 }.onFailure { err ->
@@ -3860,7 +4028,7 @@ fun PostCommentsDialog(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun CommentItemCard(
     comment: PostCommentData,
@@ -3869,6 +4037,9 @@ private fun CommentItemCard(
     lang: AppLanguage,
     isReply: Boolean,
     isHighlighted: Boolean,
+    pinnedInfo: CommentPinData? = null,
+    pinNowMs: Long = System.currentTimeMillis(),
+    canPin: Boolean = false,
     likeState: CommentLikeState = CommentLikeState(),
     likePopTrigger: Int = 0,
     onToggleLike: () -> Unit = {},
@@ -3877,6 +4048,8 @@ private fun CommentItemCard(
     onZoomAvatar: (AvatarZoomRequest) -> Unit,
     onZoomPhoto: (String) -> Unit,
     onReply: () -> Unit,
+    onPin: () -> Unit = {},
+    onUnpin: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val primaryInk = DressKitStyle.primaryInk()
@@ -3918,12 +4091,26 @@ private fun CommentItemCard(
         SocialFeedService.extractLeadingReplyMention(comment.text, isReply)
     }
 
+    val isPinned = pinnedInfo != null
+    val cardBgColor = when {
+        isPinned -> DressKitStyle.accentSoft()
+            .copy(alpha = if (DressKitStyle.isDark()) 0.34f else 0.46f)
+            .compositeOver(DressKitStyle.cardSurface())
+        isReply -> DressKitStyle.secondarySurface().copy(alpha = 0.72f)
+        else -> DressKitStyle.secondarySurface()
+    }
+    val cardBorderColor = when {
+        isHighlighted -> accent
+        isPinned -> accent.copy(alpha = 0.48f)
+        else -> DressKitStyle.borderColor()
+    }
+
     Surface(
         shape = RoundedCornerShape(if (isReply) 12.dp else 14.dp),
-        color = if (isReply) DressKitStyle.secondarySurface().copy(alpha = 0.72f) else DressKitStyle.secondarySurface(),
+        color = cardBgColor,
         border = BorderStroke(
-            width = if (isHighlighted) 1.5.dp else 1.dp,
-            color = if (isHighlighted) accent else DressKitStyle.borderColor()
+            width = if (isHighlighted || isPinned) 1.35.dp else 1.dp,
+            color = cardBorderColor
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -3959,6 +4146,14 @@ private fun CommentItemCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(if (isReply) 3.dp else 4.dp)
             ) {
+                if (pinnedInfo != null) {
+                    PinnedCommentRibbon(
+                        pin = pinnedInfo,
+                        lang = lang,
+                        nowMs = pinNowMs,
+                        modifier = Modifier.padding(bottom = 1.dp)
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -4096,9 +4291,9 @@ private fun CommentItemCard(
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.padding(top = 1.dp)
                 ) {
                     Row(
@@ -4160,6 +4355,83 @@ private fun CommentItemCard(
                             maxLines = 1,
                             softWrap = false
                         )
+                    }
+                    if (canPin) {
+                        if (isPinned) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 28.dp)
+                                    .clickable(onClick = onPin)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = localizedText(lang, "Süreyi Değiştir", "Change Duration"),
+                                    color = accent,
+                                    fontSize = if (isReply) 11.sp else 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 28.dp)
+                                    .clickable(onClick = onUnpin)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PushPin,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = localizedText(lang, "Sabitlemeyi Kaldır", "Unpin"),
+                                    color = accent,
+                                    fontSize = if (isReply) 11.sp else 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 28.dp)
+                                    .clickable(onClick = onPin)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PushPin,
+                                    contentDescription = null,
+                                    tint = secondaryInk,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = localizedText(lang, "Sabitle", "Pin"),
+                                    color = secondaryInk,
+                                    fontSize = if (isReply) 11.sp else 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }

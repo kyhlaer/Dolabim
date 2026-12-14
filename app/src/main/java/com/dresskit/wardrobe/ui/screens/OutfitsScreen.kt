@@ -703,19 +703,37 @@ fun OutfitsScreen(
                                 }
 
                                 if (moodSuggestion == null) {
-                                    Text(
-                                        text = localizedText(
-                                            lang,
-                                            "Moduna göre akıllı öneri için dolabına en az 2 parça ekle.",
-                                            "Add at least 2 items to your closet to get mood-based picks.",
-                                            "Füge mindestens 2 Teile hinzu, um Mood-Outfits zu erhalten.",
-                                            "Ajoutez au moins 2 pièces pour des tenues selon votre humeur.",
-                                            "Añade al menos 2 prendas para recomendaciones por estado de ánimo.",
-                                            "添加至少 2 件衣物即可获取心情穿搭推荐。"
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = secondaryInk
-                                    )
+                                    val moodDiag = remember(closetItems, selectedMood, activeCondition, lang, genderPref) {
+                                        OutfitRecommendationEngine.diagnoseMissingPieces(
+                                            items = closetItems.filter { !it.excludeFromOutfits },
+                                            weather = activeCondition,
+                                            mood = selectedMood,
+                                            lang = lang,
+                                            genderPref = genderPref
+                                        )
+                                    }
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = DressKitStyle.secondarySurface(),
+                                        border = BorderStroke(1.dp, DressKitStyle.borderColor())
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = moodDiag.title,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = primaryInk
+                                            )
+                                            Text(
+                                                text = moodDiag.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = secondaryInk
+                                            )
+                                        }
+                                    }
                                 } else {
                                     // Interactive outfit panel matching regular outfit suggestion cards 1:1
                                     Surface(
@@ -1148,7 +1166,7 @@ fun OutfitsScreen(
                                     onRequireFeature(AppFeatureKey.SURPRISE_OUTFIT) {
                                         val pick = suggestions.randomOrNull() ?: OutfitRecommendationEngine.suggestOutfits(
                                             items = closetItems.filter { !it.excludeFromOutfits },
-                                            weather = WeatherCondition.entries.random(),
+                                            weather = activeCondition,
                                             targetDayLabel = activeDayForecast.label,
                                             recentSignatures = recentSignatures,
                                             lastUsedPrimaryIds = lastPrimaryIds,
@@ -1159,6 +1177,14 @@ fun OutfitsScreen(
                                         ).randomOrNull()
                                         if (pick != null) {
                                             onOpenOutfitDetail(pick.title, pick.items, null)
+                                        } else {
+                                            val diag = OutfitRecommendationEngine.diagnoseMissingPieces(
+                                                items = closetItems.filter { !it.excludeFromOutfits },
+                                                weather = activeCondition,
+                                                lang = lang,
+                                                genderPref = genderPref
+                                            )
+                                            android.widget.Toast.makeText(context, diag.title, android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },
@@ -1201,6 +1227,15 @@ fun OutfitsScreen(
 
                 if (closetItems.size < 2 || suggestions.isEmpty()) {
                     item {
+                        val missingDiag = remember(closetItems, activeCondition, lang, genderPref) {
+                            OutfitRecommendationEngine.diagnoseMissingPieces(
+                                items = closetItems.filter { !it.excludeFromOutfits },
+                                weather = activeCondition,
+                                mood = null,
+                                lang = lang,
+                                genderPref = genderPref
+                            )
+                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(DressKitStyle.cardCorner()),
@@ -1212,12 +1247,12 @@ fun OutfitsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = strings.needTwoItemsTitle,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = missingDiag.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = primaryInk
                                 )
                                 Text(
-                                    text = strings.needTwoItemsBody,
+                                    text = missingDiag.message,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = secondaryInk
                                 )

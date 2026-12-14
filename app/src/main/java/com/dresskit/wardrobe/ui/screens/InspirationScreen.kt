@@ -2,13 +2,19 @@ package com.dresskit.wardrobe.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.positionChanged
 import com.dresskit.wardrobe.ui.components.SwipeAxis
 import com.dresskit.wardrobe.ui.components.SwipeAxisLock
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,15 +49,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FaceRetouchingNatural
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Female
 import androidx.compose.material.icons.outlined.Male
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,8 +71,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,31 +87,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.animation.animateContentSize
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.dresskit.wardrobe.data.AppFeatureKey
 import com.dresskit.wardrobe.data.ColorSeason
+import com.dresskit.wardrobe.data.CuratedLookbookService
 import com.dresskit.wardrobe.data.FacialContrast
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.InspirationCategory
 import com.dresskit.wardrobe.data.LookbookCatalog
+import com.dresskit.wardrobe.data.LookbookCatalogOrigin
 import com.dresskit.wardrobe.data.LookbookGender
 import com.dresskit.wardrobe.data.LookbookItem
 import com.dresskit.wardrobe.data.PersonalColorAnalyzer
+import com.dresskit.wardrobe.data.ResolvedLookbookCatalog
 import com.dresskit.wardrobe.data.StoreSearchLinks
 import com.dresskit.wardrobe.data.PersonalColorProfile
 import com.dresskit.wardrobe.data.RemoteConfigState
@@ -128,6 +147,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspirationScreen(
+    isActiveTab: Boolean = true,
     onOpenSettings: () -> Unit,
     onOpenProfile: () -> Unit = {},
     profileAvatarBase64: String = "",
@@ -281,13 +301,42 @@ fun InspirationScreen(
         )
     }
 
-    val shuffledGenderLooks = remember(selectedGender, visitNonce) {
-        val baseLooks = LookbookCatalog.looksForGender(selectedGender)
+    var activeCatalog by remember {
+        val memCache = CuratedLookbookService.peekMemoryCache()
+        mutableStateOf(
+            CuratedLookbookService.resolveCatalogSource(
+                liveResult = null,
+                cached = memCache,
+                fallbackItems = LookbookCatalog.ALL_LOOKS
+            )
+        )
+    }
+
+    LaunchedEffect(isActiveTab) {
+        if (!isActiveTab) return@LaunchedEffect
+        if (activeCatalog.origin == LookbookCatalogOrigin.BUILTIN_FALLBACK) {
+            val diskCached = withContext(Dispatchers.IO) { CuratedLookbookService.readDiskCache(context) }
+            if (diskCached != null && diskCached.hasLiveSync) {
+                activeCatalog = CuratedLookbookService.resolveCatalogSource(
+                    liveResult = null,
+                    cached = diskCached,
+                    fallbackItems = LookbookCatalog.ALL_LOOKS
+                )
+            }
+        }
+        val resolved = CuratedLookbookService.loadCatalog(context)
+        if (resolved != activeCatalog) {
+            activeCatalog = resolved
+        }
+    }
+
+    val genderLooks = remember(activeCatalog, selectedGender, visitNonce) {
+        val baseLooks = LookbookCatalog.looksForGender(activeCatalog.items, selectedGender)
         val seed = (System.nanoTime() xor (visitNonce.toLong() * 0x5DEECE66DL))
         baseLooks.shuffled(kotlin.random.Random(seed))
     }
-    val filtered = remember(shuffledGenderLooks, selectedCategory, selectedSeason) {
-        LookbookCatalog.filterLooks(shuffledGenderLooks, selectedCategory, selectedSeason)
+    val filtered = remember(genderLooks, selectedCategory, selectedSeason) {
+        LookbookCatalog.filterLooks(genderLooks, selectedCategory, selectedSeason)
     }
 
     Column(
@@ -322,20 +371,28 @@ fun InspirationScreen(
                         style = MaterialTheme.typography.displaySmall,
                         color = primaryInk
                     )
+                    val totalCatalogCount = activeCatalog.items.size
+                    val totalCountLabel = localizedText(
+                        lang,
+                        "$totalCatalogCount+ Kombin",
+                        "$totalCatalogCount+ Outfits",
+                        "$totalCatalogCount+ Outfits",
+                        "$totalCatalogCount+ Tenues",
+                        "$totalCatalogCount+ Outfits",
+                        "$totalCatalogCount+ 穿搭"
+                    )
                     Text(
-                        text = "${strings.inspirationSubtitle} · ${filtered.size}",
+                        text = "${strings.inspirationSubtitle} · $totalCountLabel",
                         style = MaterialTheme.typography.bodyMedium,
                         color = secondaryInk
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = strings.settingsTitle,
-                            tint = primaryInk
-                        )
-                    }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = strings.settingsTitle,
+                        tint = primaryInk
+                    )
                 }
             }
 
@@ -354,7 +411,7 @@ fun InspirationScreen(
                 ) {
                     LookbookGender.entries.forEach { gender ->
                         val isSelected = selectedGender == gender
-                        val count = LookbookCatalog.looksForGender(gender).size
+                        val count = LookbookCatalog.looksForGender(activeCatalog.items, gender).size
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
@@ -739,6 +796,13 @@ fun InspirationScreen(
                         }
 
                         // 4. Stil Keşfi · Kaydır & Beğen kartı
+                        val launcherPalette = rememberDiscoveryPalette()
+                        val activeLikedCount = remember(activeCatalog.items, likedLookIds) {
+                            CuratedLookbookService.filterLooksMatchingIds(activeCatalog.items, likedLookIds).size
+                        }
+                        val activeDislikedCount = remember(activeCatalog.items, dislikedLookIds) {
+                            CuratedLookbookService.filterLooksMatchingIds(activeCatalog.items, dislikedLookIds).size
+                        }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -764,7 +828,7 @@ fun InspirationScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
                                         tint = DressKitStyle.accentColor(),
                                         modifier = Modifier.size(18.dp)
@@ -786,23 +850,45 @@ fun InspirationScreen(
                                     )
                                 }
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "❤️ ${likedLookIds.size}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = primaryInk,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Text(
-                                        text = "✕ ${dislikedLookIds.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = secondaryInk,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = null,
+                                            tint = launcherPalette.likeIcon,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "$activeLikedCount",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = primaryInk,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = null,
+                                            tint = launcherPalette.passIcon,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "$activeDislikedCount",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = secondaryInk,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -948,6 +1034,7 @@ fun InspirationScreen(
 
     if (showSwipeDiscovery) {
         LookbookSwipeDiscoveryDialog(
+            allCatalogLooks = activeCatalog.items,
             selectedGender = selectedGender,
             visitNonce = visitNonce,
             onGenderChange = { updateSelectedGender(it) },
@@ -1007,38 +1094,49 @@ fun InspirationScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(320.dp)
                                 .background(DressKitStyle.photoBoxSurface())
                         ) {
-                            AsyncImage(
-                                model = look.imageUrl,
-                                contentDescription = lookTitle,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            HarmonyScoreBadge(
-                                score = look.harmonyPercent,
+                            Row(
                                 modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(12.dp)
-                            )
-                            Surface(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(12.dp),
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.55f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = { zoomedLook = null }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = strings.close,
-                                        tint = Color.White
-                                    )
+                                HarmonyScoreBadge(score = look.harmonyPercent)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f)
+                                ) {
+                                    IconButton(onClick = { zoomedLook = null }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = strings.close,
+                                            tint = Color.White
+                                        )
+                                    }
                                 }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 240.dp, max = 420.dp)
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LookbookPhotoImage(
+                                    lookId = look.id,
+                                    source = look.imageUrl,
+                                    contentDescription = lookTitle,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 240.dp, max = 408.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
                             }
                         }
 
@@ -1076,6 +1174,13 @@ fun InspirationScreen(
                                             )
                                         }
                                     }
+                                }
+                                if (look.minTempC != null && look.maxTempC != null) {
+                                    Text(
+                                        text = "${look.season.display(lang)} · ${look.minTempC}°C – ${look.maxTempC}°C${if (look.isUnisex) " · Unisex" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = secondaryInk
+                                    )
                                 }
                                 if (lookTip.isNotBlank()) {
                                     Text(
@@ -1233,8 +1338,304 @@ fun InspirationScreen(
     }
 }
 
+private data class DiscoveryPalette(
+    val passBg: Color,
+    val passBorder: Color,
+    val passIcon: Color,
+    val likeBg: Color,
+    val likeBorder: Color,
+    val likeIcon: Color,
+    val likeText: Color,
+    val segmentTrackBg: Color,
+    val segmentActiveBg: Color,
+    val segmentActiveBorder: Color,
+    val stampLikeBg: Color,
+    val stampPassBg: Color
+)
+
+@Composable
+private fun rememberDiscoveryPalette(): DiscoveryPalette {
+    val isDark = DressKitStyle.isDark()
+    val isStreet = DressKitStyle.isStreet()
+    val secondary = DressKitStyle.secondarySurface()
+    val card = DressKitStyle.cardSurface()
+    val border = DressKitStyle.borderColor()
+    return if (isDark) {
+        DiscoveryPalette(
+            passBg = secondary,
+            passBorder = border,
+            passIcon = Color(0xFFE38A83),
+            likeBg = Color(0xFF3B2228),
+            likeBorder = Color(0xFF6A3945),
+            likeIcon = Color(0xFFF48597),
+            likeText = Color(0xFFFCEEF1),
+            segmentTrackBg = card,
+            segmentActiveBg = if (isStreet) Color(0xFF2C323D) else Color(0xFF32322E),
+            segmentActiveBorder = if (isStreet) Color(0xFF3B4352) else Color(0xFF44443E),
+            stampLikeBg = Color(0xFFD44B63).copy(alpha = 0.94f),
+            stampPassBg = Color(0xFF342E2E).copy(alpha = 0.92f)
+        )
+    } else {
+        DiscoveryPalette(
+            passBg = secondary,
+            passBorder = border,
+            passIcon = Color(0xFFC0554F),
+            likeBg = Color(0xFFF9E5E8),
+            likeBorder = Color(0xFFE7BDC5),
+            likeIcon = Color(0xFFC63D55),
+            likeText = Color(0xFF8F2237),
+            segmentTrackBg = secondary,
+            segmentActiveBg = card,
+            segmentActiveBorder = Color(0xFFE2E2DE),
+            stampLikeBg = Color(0xFFC63D55).copy(alpha = 0.94f),
+            stampPassBg = Color(0xFF2D2A2A).copy(alpha = 0.90f)
+        )
+    }
+}
+
+@Composable
+private fun DiscoverySegmentTab(
+    icon: ImageVector,
+    label: String,
+    count: Int,
+    selected: Boolean,
+    activeIconTint: Color,
+    palette: DiscoveryPalette,
+    primaryInk: Color,
+    secondaryInk: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = DressKitStyle.isDark()
+    Surface(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) palette.segmentActiveBg else Color.Transparent,
+        border = if (selected) BorderStroke(0.85.dp, palette.segmentActiveBorder) else null,
+        shadowElevation = if (selected && !isDark) 1.dp else 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) activeIconTint else secondaryInk,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) primaryInk else secondaryInk,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (selected) primaryInk.copy(alpha = 0.72f) else secondaryInk.copy(alpha = 0.72f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryActionPill(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    borderColor: Color,
+    iconTint: Color,
+    labelColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.965f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "discoveryActionPillScale"
+    )
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        modifier = modifier
+            .height(50.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            ),
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = labelColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryUndoCircle(
+    enabled: Boolean,
+    contentDescription: String,
+    containerColor: Color,
+    borderColor: Color,
+    iconTint: Color,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.93f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "discoveryUndoScale"
+    )
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        modifier = Modifier
+            .size(44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.45f
+            }
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            ),
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                imageVector = Icons.Rounded.Replay,
+                contentDescription = contentDescription,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryMiniChip(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    borderColor: Color,
+    iconTint: Color,
+    textColor: Color,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "discoveryMiniChipScale"
+    )
+    Surface(
+        modifier = Modifier
+            .height(34.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = textColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @Composable
 private fun LookbookSwipeDiscoveryDialog(
+    allCatalogLooks: List<LookbookItem>,
     selectedGender: LookbookGender,
     visitNonce: Int = 1,
     onGenderChange: (LookbookGender) -> Unit,
@@ -1248,27 +1649,33 @@ private fun LookbookSwipeDiscoveryDialog(
     val strings = appStrings()
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
+    val palette = rememberDiscoveryPalette()
 
     var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0=Explore, 1=Liked, 2=Disliked
     var deckVersion by remember { mutableIntStateOf(0) }
-    val allLooks = remember { LookbookCatalog.ALL_LOOKS }
-    val basePool = remember(selectedGender) {
-        LookbookCatalog.looksForGender(selectedGender)
+    val allLooks = allCatalogLooks
+    val basePool = remember(allCatalogLooks, selectedGender) {
+        LookbookCatalog.looksForGender(allCatalogLooks, selectedGender)
     }
-    val sessionDeck = remember(selectedGender, deckVersion, visitNonce) {
-        val unseen = basePool.filter { it.id !in likedLookIds && it.id !in dislikedLookIds }
+    val baseDeck = remember(basePool, selectedGender, deckVersion, visitNonce) {
         val seed = System.nanoTime() xor ((visitNonce.toLong() + deckVersion.toLong() + 1L) * 0x5DEECE66DL)
-        unseen.shuffled(kotlin.random.Random(seed))
+        basePool.shuffled(kotlin.random.Random(seed))
     }
-    var currentIndex by remember(selectedGender, deckVersion, visitNonce) { mutableIntStateOf(0) }
-    val undoStack = remember(selectedGender, deckVersion, visitNonce) { mutableStateListOf<Pair<String, Boolean>>() }
+    val remainingDeck = remember(baseDeck, likedLookIds, dislikedLookIds) {
+        baseDeck.filter {
+            !CuratedLookbookService.isLookInIdSet(it, likedLookIds) &&
+                !CuratedLookbookService.isLookInIdSet(it, dislikedLookIds)
+        }
+    }
+    val undoStack = remember(basePool, selectedGender, deckVersion, visitNonce) { mutableStateListOf<Pair<String, Boolean>>() }
 
-    val likedLooks = remember(likedLookIds) {
-        allLooks.filter { it.id in likedLookIds }
+    val likedLooks = remember(allLooks, likedLookIds) {
+        CuratedLookbookService.filterLooksMatchingIds(allLooks, likedLookIds)
     }
-    val dislikedLooks = remember(dislikedLookIds) {
-        allLooks.filter { it.id in dislikedLookIds }
+    val dislikedLooks = remember(allLooks, dislikedLookIds) {
+        CuratedLookbookService.filterLooksMatchingIds(allLooks, dislikedLookIds)
     }
+    val remainingCount = remainingDeck.size
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1290,39 +1697,116 @@ private fun LookbookSwipeDiscoveryDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = localizedText(
-                                lang,
-                                "✨ Stil Keşfi",
-                                "✨ Style Discovery",
-                                "✨ Style Discovery",
-                                "✨ Découverte Style",
-                                "✨ Descubre Estilo",
-                                "✨ 风格发现"
-                            ),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryInk
-                        )
-                        Text(
-                            text = localizedText(
-                                lang,
-                                "Sağa kaydır beğen ❤️ · Sola kaydır geç ✕",
-                                "Swipe right to like ❤️ · Left to pass ✕",
-                                "Rechts wischen: Like ❤️ · Links: Nein ✕",
-                                "Droite : J'aime ❤️ · Gauche : Passer ✕",
-                                "Derecha: Me gusta ❤️ · Izquierda: Pasar ✕",
-                                "右滑喜欢 ❤️ · 左滑跳过 ✕"
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = secondaryInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = DressKitStyle.accentSoft(),
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = DressKitStyle.accentColor(),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = localizedText(
+                                    lang,
+                                    "Stil Keşfi",
+                                    "Style Discovery",
+                                    "Style Discovery",
+                                    "Découverte Style",
+                                    "Descubre Estilo",
+                                    "风格发现"
+                                ),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = palette.likeIcon,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = localizedText(
+                                    lang,
+                                    "Sağa beğen",
+                                    "Swipe right: like",
+                                    "Rechts: Like",
+                                    "Droite : J'aime",
+                                    "Derecha: Gustar",
+                                    "右滑喜欢"
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = secondaryInk.copy(alpha = 0.65f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = palette.passIcon,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = localizedText(
+                                    lang,
+                                    "Sola geç",
+                                    "Left: pass",
+                                    "Links: Nein",
+                                    "Gauche : Passer",
+                                    "Izquierda: Pasar",
+                                    "左滑跳过"
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = strings.close, tint = primaryInk)
+                    Surface(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss),
+                        shape = CircleShape,
+                        color = DressKitStyle.secondarySurface(),
+                        border = BorderStroke(1.dp, DressKitStyle.borderColor())
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = strings.close,
+                                tint = primaryInk,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
@@ -1337,37 +1821,62 @@ private fun LookbookSwipeDiscoveryDialog(
                     }
                 }
 
-                // 3 Tabs: Explore / Liked / Passed
-                LazyRow(
-                    modifier = Modifier.consumeRemainingHorizontalScroll(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Single-row Segmented Control: Discover / Liked / Passed
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.segmentTrackBg,
+                    border = BorderStroke(1.dp, DressKitStyle.borderColor())
                 ) {
-                    item {
-                        FilterChipPill(
-                            label = localizedText(lang, "Keşfet (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Discover (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Entdecken (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Découvrir (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "Explorar (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})", "发现 (${(sessionDeck.size - currentIndex).coerceAtLeast(0)})"),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DiscoverySegmentTab(
+                            icon = Icons.Rounded.Explore,
+                            label = localizedText(lang, "Keşfet", "Discover", "Entdecken", "Découvrir", "Explorar", "发现"),
+                            count = remainingCount,
                             selected = activeTab == 0,
-                            onClick = { activeTab = 0 }
+                            activeIconTint = DressKitStyle.accentColor(),
+                            palette = palette,
+                            primaryInk = primaryInk,
+                            secondaryInk = secondaryInk,
+                            onClick = { activeTab = 0 },
+                            modifier = Modifier.weight(0.90f)
                         )
-                    }
-                    item {
-                        FilterChipPill(
-                            label = "❤️ ${localizedText(lang, "Beğendiklerim", "Liked", "Favoriten", "Aimés", "Me gusta", "喜欢")} (${likedLooks.size})",
+                        DiscoverySegmentTab(
+                            icon = if (activeTab == 1) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            label = localizedText(lang, "Beğendiklerim", "Liked", "Favoriten", "Aimés", "Me gusta", "喜欢"),
+                            count = likedLooks.size,
                             selected = activeTab == 1,
-                            onClick = { activeTab = 1 }
+                            activeIconTint = palette.likeIcon,
+                            palette = palette,
+                            primaryInk = primaryInk,
+                            secondaryInk = secondaryInk,
+                            onClick = { activeTab = 1 },
+                            modifier = Modifier.weight(1.14f)
                         )
-                    }
-                    item {
-                        FilterChipPill(
-                            label = "✕ ${localizedText(lang, "Geçtiklerim", "Passed", "Übersprungen", "Passés", "Pasados", "跳过")} (${dislikedLooks.size})",
+                        DiscoverySegmentTab(
+                            icon = Icons.Rounded.Close,
+                            label = localizedText(lang, "Geçtiklerim", "Passed", "Übersprungen", "Passés", "Pasados", "跳过"),
+                            count = dislikedLooks.size,
                             selected = activeTab == 2,
-                            onClick = { activeTab = 2 }
+                            activeIconTint = palette.passIcon,
+                            palette = palette,
+                            primaryInk = primaryInk,
+                            secondaryInk = secondaryInk,
+                            onClick = { activeTab = 2 },
+                            modifier = Modifier.weight(0.96f)
                         )
                     }
                 }
 
                 when (activeTab) {
                     0 -> {
-                        val activeLook = sessionDeck.getOrNull(currentIndex)
+                        val activeLook = remainingDeck.firstOrNull()
                         if (activeLook == null) {
                             Surface(
                                 modifier = Modifier
@@ -1385,7 +1894,7 @@ private fun LookbookSwipeDiscoveryDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
                                         tint = DressKitStyle.accentColor(),
                                         modifier = Modifier.size(40.dp)
@@ -1401,7 +1910,8 @@ private fun LookbookSwipeDiscoveryDialog(
                                             "已浏览完当前分类的所有穿搭！"
                                         ),
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = primaryInk
+                                        color = primaryInk,
+                                        textAlign = TextAlign.Center
                                     )
                                     Text(
                                         text = localizedText(
@@ -1414,27 +1924,33 @@ private fun LookbookSwipeDiscoveryDialog(
                                             "可查看已喜欢的穿搭，或重置列表重新随机探索。"
                                         ),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = secondaryInk
+                                        color = secondaryInk,
+                                        textAlign = TextAlign.Center
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        OutlinedButton(
-                                            onClick = { activeTab = 1 },
-                                            shape = RoundedCornerShape(DressKitStyle.buttonCorner())
-                                        ) {
-                                            Text("❤️ ${likedLooks.size}")
-                                        }
+                                        DiscoveryMiniChip(
+                                            icon = Icons.Rounded.Favorite,
+                                            label = "${likedLooks.size}",
+                                            containerColor = palette.likeBg,
+                                            borderColor = palette.likeBorder,
+                                            iconTint = palette.likeIcon,
+                                            textColor = palette.likeText,
+                                            onClick = { activeTab = 1 }
+                                        )
                                         Button(
                                             onClick = {
                                                 basePool.forEach { onRecordLookSwipe(it.id, null) }
+                                                undoStack.clear()
                                                 deckVersion++
                                             },
-                                            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                                            shape = RoundedCornerShape(999.dp),
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = DressKitStyle.buttonBg(),
                                                 contentColor = DressKitStyle.buttonFg()
-                                            )
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                                         ) {
-                                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(localizedText(lang, "Yeniden Karıştır", "Shuffle Again", "Neu mischen", "Remélanger", "Reintentar", "重新洗牌"))
                                         }
@@ -1443,7 +1959,7 @@ private fun LookbookSwipeDiscoveryDialog(
                             }
                         } else {
                             val title = if (lang == AppLanguage.TR) activeLook.trTitle else activeLook.enTitle
-                            val palette = if (lang == AppLanguage.TR) activeLook.trPalette else activeLook.enPalette
+                            val paletteText = if (lang == AppLanguage.TR) activeLook.trPalette else activeLook.enPalette
                             var dragX by remember(activeLook.id) { mutableFloatStateOf(0f) }
                             val animatedX by animateFloatAsState(targetValue = dragX, label = "cardSwipeX")
                             val swipeThresholdPx = androidx.compose.ui.platform.LocalDensity.current.run { 95.dp.toPx() }
@@ -1452,7 +1968,6 @@ private fun LookbookSwipeDiscoveryDialog(
                                 undoStack.add(activeLook.id to liked)
                                 onRecordLookSwipe(activeLook.id, liked)
                                 dragX = 0f
-                                currentIndex++
                             }
 
                             Box(
@@ -1520,8 +2035,9 @@ private fun LookbookSwipeDiscoveryDialog(
                                     shadowElevation = 4.dp
                                 ) {
                                     Box(modifier = Modifier.fillMaxSize()) {
-                                        AsyncImage(
-                                            model = activeLook.imageUrl,
+                                        LookbookPhotoImage(
+                                            lookId = activeLook.id,
+                                            source = activeLook.imageUrl,
                                             contentDescription = title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1532,30 +2048,52 @@ private fun LookbookSwipeDiscoveryDialog(
                                                 modifier = Modifier
                                                     .align(Alignment.TopStart)
                                                     .padding(18.dp),
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = Color(0xFF16A34A).copy(alpha = 0.92f)
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = palette.stampLikeBg
                                             ) {
-                                                Text(
-                                                    text = localizedText(lang, "BEĞENDİM ❤️", "LIKED ❤️", "GEFÄLLT ❤️", "J'AIME ❤️", "ME GUSTA ❤️", "喜欢 ❤️"),
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Favorite,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = localizedText(lang, "BEĞENDİM", "LIKED", "GEFÄLLT", "J'AIME", "ME GUSTA", "喜欢"),
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = Color.White
+                                                    )
+                                                }
                                             }
                                         } else if (animatedX < -36f) {
                                             Surface(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
                                                     .padding(18.dp),
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = Color(0xFFDC2626).copy(alpha = 0.92f)
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = palette.stampPassBg
                                             ) {
-                                                Text(
-                                                    text = localizedText(lang, "GEÇ ✕", "PASS ✕", "NEIN ✕", "PASSER ✕", "PASAR ✕", "跳过 ✕"),
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = localizedText(lang, "GEÇ", "PASS", "NEIN", "PASSER", "PASAR", "跳过"),
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = Color.White
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -1594,7 +2132,7 @@ private fun LookbookSwipeDiscoveryDialog(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = palette,
+                                                    text = paletteText,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = secondaryInk,
                                                     maxLines = 1,
@@ -1606,60 +2144,47 @@ private fun LookbookSwipeDiscoveryDialog(
                                 }
                             }
 
-                            // Explicit Action Buttons: Pass / Undo / Like
+                            // Refined Minimal Action Bar: Pass / Undo / Like
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedButton(
+                                DiscoveryActionPill(
+                                    icon = Icons.Rounded.Close,
+                                    label = localizedText(lang, "Geç", "Pass", "Nein", "Passer", "Pasar", "跳过"),
+                                    containerColor = palette.passBg,
+                                    borderColor = palette.passBorder,
+                                    iconTint = palette.passIcon,
+                                    labelColor = primaryInk,
                                     onClick = { swipeCurrent(false) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.55f)),
-                                    contentPadding = PaddingValues(vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = "✕ ${localizedText(lang, "Geç", "Pass", "Nein", "Passer", "Pasar", "跳过")}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = Color(0xFFDC2626),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                IconButton(
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DiscoveryUndoCircle(
+                                    enabled = undoStack.isNotEmpty(),
+                                    contentDescription = localizedText(lang, "Geri Al", "Undo", "Zurück", "Annuler", "Deshacer", "撤销"),
+                                    containerColor = palette.passBg,
+                                    borderColor = palette.passBorder,
+                                    iconTint = if (undoStack.isNotEmpty()) primaryInk else secondaryInk,
                                     onClick = {
-                                        if (currentIndex > 0 && undoStack.isNotEmpty()) {
+                                        if (undoStack.isNotEmpty()) {
                                             val (prevId, _) = undoStack.removeAt(undoStack.lastIndex)
                                             onRecordLookSwipe(prevId, null)
-                                            currentIndex--
                                         }
-                                    },
-                                    enabled = currentIndex > 0 && undoStack.isNotEmpty()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Refresh,
-                                        contentDescription = localizedText(lang, "Geri Al", "Undo", "Zurück", "Annuler", "Deshacer", "撤销"),
-                                        tint = if (currentIndex > 0 && undoStack.isNotEmpty()) primaryInk else secondaryInk.copy(alpha = 0.4f)
-                                    )
-                                }
-                                Button(
+                                    }
+                                )
+                                DiscoveryActionPill(
+                                    icon = Icons.Rounded.Favorite,
+                                    label = localizedText(lang, "Beğen", "Like", "Like", "J'aime", "Gustar", "喜欢"),
+                                    containerColor = palette.likeBg,
+                                    borderColor = palette.likeBorder,
+                                    iconTint = palette.likeIcon,
+                                    labelColor = palette.likeText,
                                     onClick = { swipeCurrent(true) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF16A34A),
-                                        contentColor = Color.White
-                                    ),
-                                    contentPadding = PaddingValues(vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = "❤️ ${localizedText(lang, "Beğen", "Like", "Like", "J'aime", "Gustar", "喜欢")}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -1669,6 +2194,7 @@ private fun LookbookSwipeDiscoveryDialog(
                             looks = likedLooks,
                             isLikedList = true,
                             lang = lang,
+                            palette = palette,
                             primaryInk = primaryInk,
                             secondaryInk = secondaryInk,
                             onInspect = onInspectLook,
@@ -1691,6 +2217,7 @@ private fun LookbookSwipeDiscoveryDialog(
                             looks = dislikedLooks,
                             isLikedList = false,
                             lang = lang,
+                            palette = palette,
                             primaryInk = primaryInk,
                             secondaryInk = secondaryInk,
                             onInspect = onInspectLook,
@@ -1718,6 +2245,7 @@ private fun SwipeHistoryList(
     looks: List<LookbookItem>,
     isLikedList: Boolean,
     lang: AppLanguage,
+    palette: DiscoveryPalette,
     primaryInk: Color,
     secondaryInk: Color,
     onInspect: (LookbookItem) -> Unit,
@@ -1725,86 +2253,148 @@ private fun SwipeHistoryList(
     emptyMessage: String,
     modifier: Modifier = Modifier
 ) {
+    val isDark = DressKitStyle.isDark()
     if (looks.isEmpty()) {
-        Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text(
-                text = emptyMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = secondaryInk
-            )
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = DressKitStyle.cardSurface(),
+            border = BorderStroke(1.dp, DressKitStyle.borderColor())
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isLikedList) palette.likeBg else palette.passBg,
+                    border = BorderStroke(1.dp, if (isLikedList) palette.likeBorder else palette.passBorder),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isLikedList) Icons.Rounded.FavoriteBorder else Icons.Rounded.Explore,
+                            contentDescription = null,
+                            tint = if (isLikedList) palette.likeIcon else secondaryInk,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = emptyMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondaryInk,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
         return
     }
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(vertical = 2.dp)
     ) {
         items(looks, key = { it.id }) { look ->
             val title = if (lang == AppLanguage.TR) look.trTitle else look.enTitle
-            val palette = if (lang == AppLanguage.TR) look.trPalette else look.enPalette
+            val lookPalette = if (lang == AppLanguage.TR) look.trPalette else look.enPalette
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onInspect(look) },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = DressKitStyle.cardSurface(),
-                border = BorderStroke(DressKitStyle.borderWidth(), DressKitStyle.borderColor())
+                border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                shadowElevation = if (isDark) 0.dp else 1.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AsyncImage(
-                        model = look.imageUrl,
+                    LookbookPhotoImage(
+                        lookId = look.id,
+                        source = look.imageUrl,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(72.dp, 92.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .size(76.dp, 98.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(0.8.dp, DressKitStyle.borderColor(), RoundedCornerShape(14.dp))
                     )
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = primaryInk,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = palette,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = secondaryInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                onClick = { onToggle(look.id, !isLikedList) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (isLikedList) {
-                                        "✕ ${localizedText(lang, "Çıkar", "Move to Pass", "Entfernen", "Retirer", "Quitar", "移除")}"
-                                    } else {
-                                        "❤️ ${localizedText(lang, "Beğen", "Move to Liked", "Gefällt", "Aimer", "Gustar", "移至喜欢")}"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = DressKitStyle.accentColor()
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = primaryInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = lookPalette,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp
+                                ),
+                                color = secondaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isLikedList) {
+                                DiscoveryMiniChip(
+                                    icon = Icons.Rounded.Close,
+                                    label = localizedText(lang, "Çıkar", "Remove", "Entfernen", "Retirer", "Quitar", "移除"),
+                                    containerColor = palette.passBg,
+                                    borderColor = palette.passBorder,
+                                    iconTint = palette.passIcon,
+                                    textColor = primaryInk,
+                                    onClick = { onToggle(look.id, false) }
                                 )
-                            }
-                            TextButton(
-                                onClick = { onToggle(look.id, null) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = localizedText(lang, "Sıfırla", "Reset", "Reset", "Reset", "Reset", "重置"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = secondaryInk
+                                DiscoveryMiniChip(
+                                    icon = Icons.Rounded.Replay,
+                                    label = localizedText(lang, "Sıfırla", "Reset", "Reset", "Reset", "Reset", "重置"),
+                                    containerColor = palette.passBg,
+                                    borderColor = palette.passBorder,
+                                    iconTint = secondaryInk,
+                                    textColor = primaryInk,
+                                    onClick = { onToggle(look.id, null) }
+                                )
+                            } else {
+                                DiscoveryMiniChip(
+                                    icon = Icons.Rounded.Favorite,
+                                    label = localizedText(lang, "Beğen", "Like", "Gefällt", "Aimer", "Gustar", "喜欢"),
+                                    containerColor = palette.likeBg,
+                                    borderColor = palette.likeBorder,
+                                    iconTint = palette.likeIcon,
+                                    textColor = palette.likeText,
+                                    onClick = { onToggle(look.id, true) }
+                                )
+                                DiscoveryMiniChip(
+                                    icon = Icons.Rounded.Replay,
+                                    label = localizedText(lang, "Sıfırla", "Reset", "Reset", "Reset", "Reset", "重置"),
+                                    containerColor = palette.passBg,
+                                    borderColor = palette.passBorder,
+                                    iconTint = secondaryInk,
+                                    textColor = primaryInk,
+                                    onClick = { onToggle(look.id, null) }
                                 )
                             }
                         }
@@ -1855,8 +2445,9 @@ private fun InspirationLookCard(
                     )
                     .background(DressKitStyle.photoBoxSurface())
             ) {
-                AsyncImage(
-                    model = look.imageUrl,
+                LookbookPhotoImage(
+                    lookId = look.id,
+                    source = look.imageUrl,
                     contentDescription = if (lang == AppLanguage.TR) look.trTitle else look.enTitle,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1931,7 +2522,16 @@ private fun InspirationLookCard(
                 }
 
                 Text(
-                    text = if (lang == AppLanguage.TR) look.trPalette else look.enPalette,
+                    text = buildString {
+                        append(if (lang == AppLanguage.TR) look.trPalette else look.enPalette)
+                        if (look.minTempC != null && look.maxTempC != null) {
+                            append(" · ")
+                            append(look.minTempC)
+                            append("°–")
+                            append(look.maxTempC)
+                            append("°C")
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = DressKitStyle.accentColor(),
                     maxLines = if (compact) 1 else 2,
@@ -1973,5 +2573,45 @@ private fun InspirationLookCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LookbookPhotoImage(
+    lookId: String,
+    source: String,
+    contentDescription: String,
+    contentScale: ContentScale,
+    modifier: Modifier = Modifier
+) {
+    val isSafe = remember(source) { CuratedLookbookService.isSafeLookbookImageSource(source) }
+    if (!isSafe) {
+        Box(modifier = modifier.background(DressKitStyle.photoBoxSurface()))
+        return
+    }
+    if (source.startsWith("data:image/", ignoreCase = true)) {
+        val decoded by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = lookId, key2 = source) {
+            value = withContext(Dispatchers.IO) {
+                CuratedLookbookService.decodeDataUrlBitmapCached(lookId, source)
+            }
+        }
+        val bmp = decoded
+        if (bmp != null && !bmp.isRecycled) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = modifier
+            )
+        } else {
+            Box(modifier = modifier.background(DressKitStyle.photoBoxSurface()))
+        }
+    } else {
+        AsyncImage(
+            model = source,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier
+        )
     }
 }

@@ -110,13 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Sosyal akıştaki yorumları ve yanıtları beğenme, beğeni sayacı ve yorum beğenisi bildirimleri eklendi.",
-        "Kullanıcı adıyla giriş ve parola sıfırlama doğrulaması sunucu tarafına taşınarak hesap güvenliği artırıldı."
+        "İlham kataloğu 320 kombinlik canlı koleksiyonla güncellendi; tam boy kombin detay görünümü, dinamik sayaç ve karıştırma eklendi.",
+        "Sosyal akış yorumlarına En Yeni / Popüler sıralama ile süreli veya kalıcı yorum sabitleme eklendi.",
+        "Direkt mesajlara (DM) emoji tepkileri ve süreli/kalıcı mesaj sabitleme desteği eklendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Added liking for comments and replies in the social feed, along with like counters and comment-like notifications.",
-        "Moved username sign-in and password reset verification to the server side for stronger account security."
+        "Updated Inspiration with a live 320-outfit catalog, full-length outfit detail view, dynamic counter, and shuffle.",
+        "Added Newest / Popular comment sorting and timed or permanent comment pinning in the social feed.",
+        "Added emoji reactions and timed or permanent message pinning to Direct Messages (DM)."
     )
 
     /**
