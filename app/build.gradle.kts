@@ -14,8 +14,8 @@ android {
         applicationId = "com.dresskit.wardrobe"
         minSdk = 26
         targetSdk = 35
-        versionCode = 51
-        versionName = "1.43.301"
+        versionCode = 52
+        versionName = "1.43.302"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
