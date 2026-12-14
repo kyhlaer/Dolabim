@@ -17,7 +17,7 @@ Gardırobunu dijitalleştir, hava durumuna ve moduna göre kombinler oluştur, 3
 - 🏷️ **İstek Listesi & Fiyat Takibi:** Ürün linkinden fiyatı otomatik çeker, indirim olduğunda bildirim verir ve satın aldığında tek dokunuşla dolabına taşır.
 
 ### 🌤️ Hava Durumu & Moduna Göre Akıllı Kombin
-- 🌦️ **Günlük & Saatlik Hava Uyumlu Öneriler:** Konumuna göre 7 günlük ve 24 saatlik hava tahminiyle katmanlı kombinler önerir.
+- 🌦️ **Günlük & Saatlik Hava ve Renk Uyumlu Öneriler:** Konumuna göre 7 günlük ve 24 saatlik hava tahminiyle katmanlı kombinler önerir.
 - 🎭 **Moduna Göre Kombin:** Günün moduna göre (Rahat, Şık, Ofis, Akşam vb.) anında kombin çıkarır ve her parçayı tek dokunuşla değiştirmene imkân tanır.
 
 ### 💡 112+ Kombin İlhamı & Yüz / Ten Rengi Analizi
