@@ -2,6 +2,8 @@ package com.dresskit.wardrobe.data
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.View
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -20,7 +22,7 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 /**
- * Android Tier-2 offscreen WebView fallback for JS-rendered storefronts.
+ * Android Tier-2 offscreen WebView fallback for JS-rendered storefronts & anti-bot HTTP fallback.
  *
  * Security & Lifecycle guarantees:
  * - Never attached to any visible window or layout.
@@ -30,13 +32,30 @@ import kotlin.coroutines.resume
  * - Heavy media/video/font/image/tracker requests intercepted with empty 204 responses.
  * - NEVER attempts to solve, click through, or wait out CAPTCHAs or Turnstile gates;
  *   if a CAPTCHA/human-verification page is detected, aborts immediately and returns botBlocked.
+ * - Extracts live DOM, __NEXT_DATA__, productDetailModel, Trendyol state, JSON-LD, meta,
+ *   and computed-style active vs strikethrough prices within 11s timeout.
  * - Always destroyed on Dispatchers.Main via stopLoading() -> loadUrl("about:blank") -> destroy().
  */
 object HiddenWebViewProductFetcher {
 
-    private const val TOTAL_TIMEOUT_MS = 7_500L
-    private const val POLL_INTERVAL_MS = 500L
-    private const val MAX_POLLS = 14
+    private const val TOTAL_TIMEOUT_MS = 14_500L
+    private const val POLL_INTERVAL_MS = 750L
+    private const val MAX_POLLS = 18
+
+    internal fun cleanWebViewUserAgent(rawUa: String?): String {
+        val base = rawUa?.trim().orEmpty()
+        if (base.isEmpty()) return PriceTrackerService.MOBILE_CHROME_UA
+        val cleaned = base
+            .replace(Regex(""";\s*wv\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\bVersion/\d+(?:\.\d+)*\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        return if (cleaned.contains("Chrome/", ignoreCase = true) && !cleaned.contains("; wv", ignoreCase = true)) {
+            cleaned
+        } else {
+            PriceTrackerService.MOBILE_CHROME_UA
+        }
+    }
 
     private val BLOCKED_RESOURCE_EXT_RX = Regex(
         """\.(?:mp4|webm|m3u8|mp3|ogg|wav|woff2?|ttf|otf|eot|png|jpe?g|webp|gif|svg|ico|avif)(?:[?#]|$)""",
@@ -52,18 +71,20 @@ object HiddenWebViewProductFetcher {
           try {
             var href = String(location.href || '');
             var title = String(document.title || '');
-            var bodyText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '';
+            var bodyText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 14000) : '';
             var lowerSample = (title + ' ' + bodyText.slice(0, 4000)).toLowerCase();
             var hasCaptchaEl = Boolean(
-              document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], .cf-turnstile, .g-recaptcha, .h-captcha, #px-captcha, iframe[src*="captcha-delivery.com"]')
+              document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], .cf-turnstile, .h-captcha, #px-captcha, iframe[src*="captcha-delivery.com"]')
             );
-            var hasCaptchaText = /(just a moment\.\.\.|verify you are human|robot olmad[ıi][ğg][ıi]n[ıi]z[ıi]|attention required!\s*\|\s*cloudflare|access denied.*reference\s*#)/i.test(lowerSample);
+            var hasCaptchaText = /(just a moment\.\.\.|verify you are human|verifying your connection|robot olmad[ıi][ğg][ıi]n[ıi]z[ıi]|attention required!\s*\|\s*cloudflare|access denied.*reference\s*#|bm-verify)/i.test(lowerSample);
+
             var jsonLd = [];
             var scripts = document.querySelectorAll('script[type*="ld+json"]');
-            for (var i = 0; i < scripts.length && i < 6; i++) {
+            for (var i = 0; i < scripts.length && i < 8; i++) {
               var txt = (scripts[i].textContent || '').trim();
-              if (txt) jsonLd.push(txt.slice(0, 40000));
+              if (txt) jsonLd.push(txt.slice(0, 60000));
             }
+
             var meta = {};
             var metas = document.querySelectorAll('meta[property], meta[name], meta[itemprop]');
             for (var j = 0; j < metas.length; j++) {
@@ -71,9 +92,39 @@ object HiddenWebViewProductFetcher {
               var c = metas[j].getAttribute('content') || '';
               if (k && c && !meta[k]) meta[k] = c;
             }
+
+            var nextData = '';
+            var ndEl = document.getElementById('__NEXT_DATA__');
+            if (ndEl && ndEl.textContent) {
+              var rawNd = ndEl.textContent.trim();
+              if (rawNd.length <= 280000) {
+                nextData = rawNd;
+              } else {
+                var slugPart = (location.pathname || '').replace(/^\/+|\/+$/g, '').split('/').pop() || '';
+                var sIdx = slugPart.length >= 3 ? rawNd.indexOf('"slug":"' + slugPart + '"') : -1;
+                if (sIdx > 0) {
+                  var fromIdx = Math.max(0, sIdx - 12000);
+                  nextData = rawNd.slice(fromIdx, Math.min(rawNd.length, sIdx + 120000));
+                }
+              }
+            }
+
+            var ticimaxModel = null;
+            if (window.productDetailModel && window.productDetailModel.products) {
+              var pm = window.productDetailModel;
+              var firstP = Array.isArray(pm.products) ? (pm.products.find(function(x){ return x && x.anaUrun; }) || pm.products[0]) : null;
+              if (firstP) {
+                ticimaxModel = {
+                  productName: pm.productName || firstP.urunAdi || '',
+                  products: [firstP]
+                };
+              }
+            }
+
             var trendyolState = null;
-            if (window.__PRODUCT_DETAIL_APP_INITIAL_STATE__ && window.__PRODUCT_DETAIL_APP_INITIAL_STATE__.product) {
-              var tp = window.__PRODUCT_DETAIL_APP_INITIAL_STATE__.product;
+            var tyRoot = window.__PRODUCT_DETAIL_APP_INITIAL_STATE__ || window['__envoy_product-detail__PROPS'] || window.__envoy_product_detail__PROPS;
+            if (tyRoot && tyRoot.product) {
+              var tp = tyRoot.product;
               trendyolState = {
                 name: tp.name || '',
                 brand: tp.brand && tp.brand.name ? tp.brand.name : '',
@@ -82,27 +133,90 @@ object HiddenWebViewProductFetcher {
                 images: Array.isArray(tp.images) ? tp.images.slice(0, 5) : []
               };
             }
+
+            var shopifyMeta = null;
+            if (window.ShopifyAnalytics && window.ShopifyAnalytics.meta && window.ShopifyAnalytics.meta.product) {
+              shopifyMeta = window.ShopifyAnalytics.meta.product;
+            } else if (window.meta && window.meta.product) {
+              shopifyMeta = window.meta.product;
+            }
+
+            var noiseAncestor = 'header, footer, nav, [class*="related"], [class*="similar"], [class*="benzer"], [class*="recommend"], [class*="upsell"], [class*="mini-cart"], [class*="cart-drawer"]';
             var priceSelectors = [
               '[itemprop="price"]',
+              '[data-product-price]',
+              '[data-price]',
               '[data-testid*="price"]',
+              '.shopier-store--product-price-current',
+              '.woocommerce-Price-amount',
+              '.spanFiyat',
               '[class*="prc-dsc"]',
               '[class*="prc-slg"]',
               '[class*="product-price"]',
               '[class*="money-amount__main"]',
+              '.current-price-elem',
+              '[data-qa-qualifier="price-amount-current"]',
               '[class*="price-current"]',
               '[class*="sale-price"]',
-              '[class*="discounted-price"]'
+              '[class*="discounted-price"]',
+              '[class*="discount"]'
             ];
+            var oldPriceSelectors = [
+              'del',
+              's',
+              'strike',
+              '.line-through',
+              '.old-price-elem',
+              '[data-qa-qualifier="price-amount-old"]',
+              '.shopier-store--product-price-old',
+              '[class*="old-price"]',
+              '[class*="oldPrice"]',
+              '[class*="compare-at"]',
+              '[class*="original-price"]',
+              '[class*="was-price"]',
+              '[class*="price-old"]',
+              '[class*="regular-price"]',
+              '[class*="prc-org"]'
+            ];
+
+            function isStrikethrough(el) {
+              if (!el) return false;
+              if (el.closest('del, s, strike, .line-through')) return true;
+              try {
+                var cs = window.getComputedStyle(el);
+                if (cs && ((cs.textDecorationLine || cs.textDecoration || '').indexOf('line-through') >= 0)) return true;
+              } catch (e) {}
+              return false;
+            }
+
             var visiblePrices = [];
+            var originalPrices = [];
             for (var s = 0; s < priceSelectors.length; s++) {
               var els = document.querySelectorAll(priceSelectors[s]);
-              for (var e = 0; e < els.length && visiblePrices.length < 6; e++) {
+              for (var e = 0; e < els.length && visiblePrices.length < 8; e++) {
                 var el = els[e];
-                if (el.closest('del, s, strike')) continue;
-                var val = el.getAttribute('content') || (el.textContent || '').trim();
-                if (val && val.length <= 40) visiblePrices.push(val);
+                if (el.closest(noiseAncestor)) continue;
+                var val = el.getAttribute('content') || el.getAttribute('data-price') || el.getAttribute('data-product-price') || (el.textContent || '').trim();
+                if (!val || val.length > 48) continue;
+                if (isStrikethrough(el)) {
+                  if (originalPrices.indexOf(val) < 0 && originalPrices.length < 6) originalPrices.push(val);
+                } else {
+                  if (visiblePrices.indexOf(val) < 0) visiblePrices.push(val);
+                }
               }
             }
+            for (var o = 0; o < oldPriceSelectors.length; o++) {
+              var oels = document.querySelectorAll(oldPriceSelectors[o]);
+              for (var oe = 0; oe < oels.length && originalPrices.length < 6; oe++) {
+                var oel = oels[oe];
+                if (oel.closest(noiseAncestor)) continue;
+                var oval = oel.getAttribute('data-price') || (oel.textContent || '').trim();
+                if (oval && oval.length <= 48 && /[0-9]/.test(oval) && originalPrices.indexOf(oval) < 0) {
+                  originalPrices.push(oval);
+                }
+              }
+            }
+
             var imgs = [];
             var ogImg = meta['og:image:secure_url'] || meta['og:image'] || meta['twitter:image'] || '';
             if (ogImg) imgs.push(ogImg);
@@ -113,15 +227,20 @@ object HiddenWebViewProductFetcher {
                 imgs.push(u);
               }
             }
-            var hasProductSignals = jsonLd.length > 0 || Boolean(trendyolState) || Boolean(meta['product:price:amount'] || meta['og:price:amount']) || visiblePrices.length > 0;
+
+            var hasProductSignals = jsonLd.length > 0 || Boolean(trendyolState) || Boolean(ticimaxModel) || Boolean(shopifyMeta) || Boolean(nextData) || Boolean(meta['product:price:amount'] || meta['og:price:amount']) || visiblePrices.length > 0;
             return JSON.stringify({
               url: href,
               title: title,
               isCaptcha: (hasCaptchaEl || hasCaptchaText) && !hasProductSignals,
               jsonLd: jsonLd,
               meta: meta,
+              nextData: nextData,
+              ticimaxModel: ticimaxModel,
               trendyolState: trendyolState,
+              shopifyMeta: shopifyMeta,
               visiblePrices: visiblePrices,
+              originalPrices: originalPrices,
               imgs: imgs,
               textSnippet: bodyText.slice(0, 6000)
             });
@@ -133,7 +252,7 @@ object HiddenWebViewProductFetcher {
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun fetch(context: Context, initialUrl: String): ProductMetadataResult? {
-        val safeStartUrl = ProductMetadataParser.upgradeHttpToHttps(initialUrl)
+        val safeStartUrl = PriceExtractionEngine.upgradeHttpToHttps(initialUrl)
         if (!SecurityGuards.isSafePublicHttpsUrl(safeStartUrl, maxLen = 1500)) return null
 
         val appCtx = context.applicationContext
@@ -142,6 +261,9 @@ object HiddenWebViewProductFetcher {
             withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
                 val created = withContext(Dispatchers.Main) {
                     WebView(appCtx).apply {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.javaScriptCanOpenWindowsAutomatically = false
                         settings.setSupportMultipleWindows(false)
@@ -152,15 +274,22 @@ object HiddenWebViewProductFetcher {
                         settings.loadsImagesAutomatically = false
                         settings.blockNetworkImage = true
                         settings.mediaPlaybackRequiresUserGesture = true
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                        settings.userAgentString = PriceTrackerService.MOBILE_CHROME_UA
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.userAgentString = cleanWebViewUserAgent(settings.userAgentString)
+                        // Give offscreen WebView realistic phone dimensions so responsive & lazy JS hydrate normally
+                        measure(
+                            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+                        )
+                        layout(0, 0, 1080, 1920)
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val target = request?.url?.toString().orEmpty()
-                                // Block any non-http(s) or SSRF/private target navigation
                                 return !SecurityGuards.isSafePublicHttpOrHttpsUrl(target, maxLen = 1500)
                             }
 
@@ -264,19 +393,19 @@ object HiddenWebViewProductFetcher {
         val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
         if (obj.has("error")) return null
 
-        val resolvedUrl = ProductMetadataParser.upgradeHttpToHttps(obj.optString("url", ""))
+        val resolvedUrl = PriceExtractionEngine.upgradeHttpToHttps(obj.optString("url", ""))
             .ifEmpty { fallbackUrl }
         val isCaptcha = obj.optBoolean("isCaptcha", false)
         if (isCaptcha) {
-            return ProductMetadataParser.buildSlugOnlyResult(
+            return PriceExtractionEngine.buildSlugOnlyResult(
                 inputUrl = fallbackUrl,
                 resolvedUrl = resolvedUrl,
                 botBlocked = true
             )
         }
 
-        // Synthesize lightweight HTML document from extracted DOM fragments so the exact 1:1 parser runs on it
-        val sb = StringBuilder(8192)
+        // Synthesize lightweight HTML document from live DOM fragments so the exact 1:1 PriceExtractionEngine runs on it
+        val sb = StringBuilder(16_384)
         sb.append("<html><head>")
         val docTitle = obj.optString("title", "")
         if (docTitle.isNotBlank()) {
@@ -302,13 +431,34 @@ object HiddenWebViewProductFetcher {
                 }
             }
         }
+        val nextDataStr = obj.optString("nextData", "")
+        if (nextDataStr.isNotBlank()) {
+            sb.append("<script id=\"__NEXT_DATA__\" type=\"application/json\">").append(nextDataStr).append("</script>")
+        }
+        val ticimaxObj = obj.optJSONObject("ticimaxModel")
+        if (ticimaxObj != null) {
+            sb.append("<script>var productDetailModel = ").append(ticimaxObj.toString()).append(";</script>")
+        }
         val trendyolObj = obj.optJSONObject("trendyolState")
         if (trendyolObj != null) {
             sb.append("<script>window.__PRODUCT_DETAIL_APP_INITIAL_STATE__={\"product\":")
                 .append(trendyolObj.toString())
                 .append("};</script>")
         }
+        val shopifyObj = obj.optJSONObject("shopifyMeta")
+        if (shopifyObj != null) {
+            sb.append("<script>var meta = {\"product\":").append(shopifyObj.toString()).append("};</script>")
+        }
         sb.append("</head><body>")
+        val origArr = obj.optJSONArray("originalPrices")
+        if (origArr != null) {
+            for (i in 0 until origArr.length()) {
+                val p = origArr.optString(i, "")
+                if (p.isNotBlank()) {
+                    sb.append("<del class=\"old-price\">").append(p).append("</del>\n")
+                }
+            }
+        }
         val visArr = obj.optJSONArray("visiblePrices")
         if (visArr != null) {
             for (i in 0 until visArr.length()) {
@@ -321,13 +471,25 @@ object HiddenWebViewProductFetcher {
         sb.append(obj.optString("textSnippet", ""))
         sb.append("</body></html>")
 
-        var parsed = ProductMetadataParser.extractMetadataFromHtml(sb.toString(), resolvedUrl)
+        var parsed = PriceExtractionEngine.extractMetadataFromHtml(sb.toString(), resolvedUrl)
+
+        // If DOM captured explicit strikethrough originalPrice and parser didn't already get one, attach it cleanly
+        if (parsed.price != null && parsed.originalPrice == null && origArr != null) {
+            for (i in 0 until origArr.length()) {
+                val rawOrig = origArr.optString(i, "")
+                val p = PriceExtractionEngine.parseNormalizedPrice(rawOrig, currencyHint = parsed.currency)?.value
+                if (p != null && p > parsed.price!! + 0.5 && p <= parsed.price!! * 5.0) {
+                    parsed = parsed.copy(originalPrice = p)
+                    break
+                }
+            }
+        }
 
         val domImgs = mutableListOf<String>()
         val imgArr = obj.optJSONArray("imgs")
         if (imgArr != null) {
             for (i in 0 until imgArr.length()) {
-                val resolved = ProductMetadataParser.resolveAbsoluteImageUrl(imgArr.optString(i, ""), resolvedUrl)
+                val resolved = PriceExtractionEngine.resolveAbsoluteImageUrl(imgArr.optString(i, ""), resolvedUrl)
                 if (resolved.isNotEmpty() && resolved !in domImgs) domImgs.add(resolved)
             }
         }
@@ -335,10 +497,10 @@ object HiddenWebViewProductFetcher {
             val mergedImgs = (parsed.imageUrls + domImgs).distinct().take(5)
             parsed = parsed.copy(
                 imageUrls = mergedImgs,
-                source = if (parsed.price != null) "webview" else parsed.source
+                source = if (parsed.price != null) "webview_${parsed.source}" else parsed.source
             )
         } else if (parsed.price != null) {
-            parsed = parsed.copy(source = "webview")
+            parsed = parsed.copy(source = "webview_${parsed.source}")
         }
         return parsed
     }

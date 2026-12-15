@@ -893,6 +893,15 @@ textarea.input-field {
   font-weight: 700;
 }
 
+.price-badge.old {
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  text-decoration: line-through;
+  font-weight: 600;
+  font-size: 9.5px;
+}
+
 .price-badge.drop {
   background: #1D6B42;
   color: #FFFFFF;
@@ -1780,6 +1789,61 @@ body[data-theme="STREET"] .progress-fill {
 
 .wish-check-bar {
   padding: 10px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wish-sale-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wish-sale-chip.selected {
+  background: #1D6B42;
+  border-color: #1D6B42;
+  color: #FFFFFF;
+}
+
+.wish-sale-count-note {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1D6B42;
+}
+
+body[data-theme="MODERN_DARK"] .wish-sale-count-note,
+body[data-theme="STREET"] .wish-sale-count-note,
+body[data-theme="MODERN_DARK"] .wish-meta-status.sale,
+body[data-theme="STREET"] .wish-meta-status.sale {
+  color: #52D68A;
+}
+
+.wish-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  overflow: hidden;
+}
+
+.wish-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.wish-meta-status {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.wish-meta-status.sale {
+  color: #1D6B42;
+  font-weight: 600;
 }
 
 .wish-check-btn {

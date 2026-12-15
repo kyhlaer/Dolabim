@@ -51,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -95,6 +96,7 @@ import com.dresskit.wardrobe.ui.components.GarmentCard
 import com.dresskit.wardrobe.ui.components.WinterTitleWithSantaHat
 import com.dresskit.wardrobe.ui.components.bouncyOverscroll
 import com.dresskit.wardrobe.ui.components.consumeRemainingHorizontalScroll
+import com.dresskit.wardrobe.ui.navigation.WardrobeViewState
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import com.dresskit.wardrobe.ui.theme.appStrings
@@ -113,7 +115,10 @@ fun WardrobeScreen(
     onCheckAllWishlistPrices: () -> Unit = {},
     onWishlistOpened: () -> Unit = {},
     isCheckingPrices: Boolean = false,
-    gridState: LazyGridState = rememberLazyGridState()
+    priceCheckProgress: Pair<Int, Int>? = null,
+    gridState: LazyGridState = rememberLazyGridState(),
+    viewState: WardrobeViewState? = null,
+    onViewStateChange: ((WardrobeViewState) -> Unit)? = null
 ) {
     val lang = LocalAppLanguage.current
     val strings = appStrings()
@@ -122,23 +127,36 @@ fun WardrobeScreen(
     val responsive = DressKitStyle.responsive()
     val isEn = lang != AppLanguage.TR
 
-    var selectedCategory by rememberSaveable { mutableStateOf<ClothingCategory?>(null) }
-    var selectedSubCategory by rememberSaveable { mutableStateOf<ClothingSubCategory?>(null) }
-    var selectedColor by rememberSaveable { mutableStateOf<GarmentColor?>(null) }
-    var selectedSeason by rememberSaveable { mutableStateOf<Season?>(null) }
-    var selectedStyle by rememberSaveable { mutableStateOf<StyleTag?>(null) }
-    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
-    var wishlistOnly by rememberSaveable { mutableStateOf(false) }
+    var internalState by remember { mutableStateOf(WardrobeViewState()) }
+    val activeState = viewState ?: internalState
+    val latestState by rememberUpdatedState(activeState)
+    fun updateViewState(transform: WardrobeViewState.() -> WardrobeViewState) {
+        val next = latestState.transform()
+        if (onViewStateChange != null) {
+            onViewStateChange(next)
+        } else {
+            internalState = next
+        }
+    }
 
-    var showSearch by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showFilterSheet by remember { mutableStateOf(false) }
+    val selectedCategory = activeState.selectedCategory
+    val selectedSubCategory = activeState.selectedSubCategory
+    val selectedColor = activeState.selectedColor
+    val selectedSeason = activeState.selectedSeason
+    val selectedStyle = activeState.selectedStyle
+    val favoritesOnly = activeState.favoritesOnly
+    val wishlistOnly = activeState.wishlistOnly
+    val onSaleOnly = activeState.onSaleOnly
+    val showSearch = activeState.showSearch
+    val searchQuery = activeState.searchQuery
+    val showFilterSheet = activeState.showFilterSheet
 
     val activeFilterCount = remember(selectedColor, selectedSeason, selectedStyle, selectedSubCategory) {
         listOfNotNull(selectedColor, selectedSeason, selectedStyle, selectedSubCategory).size
     }
 
     val wishlistCount = remember(items) { items.count { it.isWishlist } }
+    val onSaleWishlistCount = remember(items) { items.count { it.isOnSale } }
 
     val availableSubCategories = remember(items, selectedCategory, wishlistOnly) {
         val base = items.filter { if (wishlistOnly) it.isWishlist else !it.isWishlist }
@@ -179,11 +197,13 @@ fun WardrobeScreen(
         selectedStyle,
         favoritesOnly,
         wishlistOnly,
+        onSaleOnly,
         searchQuery
     ) {
         val q = searchQuery.trim().lowercase()
         items.filter { item ->
             val matchBucket = if (wishlistOnly) item.isWishlist else !item.isWishlist
+            val matchOnSale = !wishlistOnly || !onSaleOnly || item.isOnSale
             val matchCat = selectedCategory == null || item.category == selectedCategory
             val matchSub = selectedSubCategory == null || item.subCategory == selectedSubCategory
             val matchFav = !favoritesOnly || item.isFavorite
@@ -196,7 +216,7 @@ fun WardrobeScreen(
                 item.category.display(lang).lowercase().contains(q) ||
                 item.colors.any { it.display(lang).lowercase().contains(q) } ||
                 item.styleTag.display(lang).lowercase().contains(q)
-            matchBucket && matchCat && matchSub && matchFav && matchColor && matchSeason && matchStyle && matchQuery
+            matchBucket && matchOnSale && matchCat && matchSub && matchFav && matchColor && matchSeason && matchStyle && matchQuery
         }
     }
 
@@ -224,7 +244,7 @@ fun WardrobeScreen(
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showSearch = !showSearch }) {
+                    IconButton(onClick = { updateViewState { copy(showSearch = !showSearch) } }) {
                         Icon(
                             imageVector = Icons.Outlined.Search,
                             contentDescription = strings.searchPlaceholder,
@@ -233,7 +253,7 @@ fun WardrobeScreen(
                     }
 
                     Box {
-                        IconButton(onClick = { showFilterSheet = true }) {
+                        IconButton(onClick = { updateViewState { copy(showFilterSheet = true) } }) {
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = "Filter",
@@ -292,7 +312,7 @@ fun WardrobeScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        onValueChange = { updateViewState { copy(searchQuery = it) } },
                         placeholder = {
                             Text(
                                 text = strings.searchPlaceholder,
@@ -309,7 +329,7 @@ fun WardrobeScreen(
                         },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
+                                IconButton(onClick = { updateViewState { copy(searchQuery = "") } }) {
                                     Icon(
                                         imageVector = Icons.Outlined.Close,
                                         contentDescription = strings.close,
@@ -345,10 +365,15 @@ fun WardrobeScreen(
                         label = strings.all,
                         selected = selectedCategory == null && !favoritesOnly && !wishlistOnly,
                         onClick = {
-                            selectedCategory = null
-                            selectedSubCategory = null
-                            favoritesOnly = false
-                            wishlistOnly = false
+                            updateViewState {
+                                copy(
+                                    selectedCategory = null,
+                                    selectedSubCategory = null,
+                                    favoritesOnly = false,
+                                    wishlistOnly = false,
+                                    onSaleOnly = false
+                                )
+                            }
                         }
                     )
                 }
@@ -358,8 +383,13 @@ fun WardrobeScreen(
                         selected = favoritesOnly,
                         onClick = {
                             val next = !favoritesOnly
-                            favoritesOnly = next
-                            if (next) wishlistOnly = false
+                            updateViewState {
+                                copy(
+                                    favoritesOnly = next,
+                                    wishlistOnly = if (next) false else wishlistOnly,
+                                    onSaleOnly = if (next) false else onSaleOnly
+                                )
+                            }
                         }
                     )
                 }
@@ -375,9 +405,14 @@ fun WardrobeScreen(
                         leadingDotColor = if (wishlistOnly) DressKitStyle.accentColor() else null,
                         onClick = {
                             val next = !wishlistOnly
-                            wishlistOnly = next
+                            updateViewState {
+                                copy(
+                                    wishlistOnly = next,
+                                    favoritesOnly = if (next) false else favoritesOnly,
+                                    onSaleOnly = if (next) onSaleOnly else false
+                                )
+                            }
                             if (next) {
-                                favoritesOnly = false
                                 onWishlistOpened()
                             }
                         }
@@ -388,8 +423,12 @@ fun WardrobeScreen(
                         label = cat.display(lang),
                         selected = selectedCategory == cat,
                         onClick = {
-                            selectedCategory = if (selectedCategory == cat) null else cat
-                            selectedSubCategory = null
+                            updateViewState {
+                                copy(
+                                    selectedCategory = if (selectedCategory == cat) null else cat,
+                                    selectedSubCategory = null
+                                )
+                            }
                         }
                     )
                 }
@@ -408,7 +447,9 @@ fun WardrobeScreen(
                         label = sub.display(lang),
                         selected = selectedSubCategory == sub,
                         onClick = {
-                            selectedSubCategory = if (selectedSubCategory == sub) null else sub
+                            updateViewState {
+                                copy(selectedSubCategory = if (selectedSubCategory == sub) null else sub)
+                            }
                         }
                     )
                 }
@@ -417,43 +458,97 @@ fun WardrobeScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             val trackedWishlistCount = remember(items) {
-                items.count { it.isWishlist && it.productUrl.trim().startsWith("https://", ignoreCase = true) }
+                items.count { it.isWishlist && com.dresskit.wardrobe.data.PriceTrackerService.isSafeProductUrl(it.productUrl) }
             }
-            if (wishlistOnly && trackedWishlistCount > 0) {
-                OutlinedButton(
-                    onClick = onCheckAllWishlistPrices,
-                    enabled = !isCheckingPrices,
+            if (wishlistOnly && (trackedWishlistCount > 0 || onSaleWishlistCount > 0)) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
-                    shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
-                    border = BorderStroke(1.dp, DressKitStyle.accentColor()),
-                    contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isCheckingPrices) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp,
-                            color = DressKitStyle.accentColor()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.NotificationsActive,
-                            contentDescription = null,
-                            tint = DressKitStyle.accentColor(),
-                            modifier = Modifier.size(16.dp)
-                        )
+                    if (onSaleWishlistCount > 0 || onSaleOnly) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChipPill(
+                                label = if (isEn) "🔥 On Sale ($onSaleWishlistCount)" else "🔥 İndirimdekiler ($onSaleWishlistCount)",
+                                selected = onSaleOnly,
+                                leadingDotColor = if (onSaleOnly) Color(0xFF1D6B42) else null,
+                                onClick = { updateViewState { copy(onSaleOnly = !onSaleOnly) } }
+                            )
+                            if (onSaleWishlistCount > 0) {
+                                Text(
+                                    text = if (isEn) {
+                                        "$onSaleWishlistCount item(s) discounted"
+                                    } else {
+                                        "$onSaleWishlistCount üründe indirim var"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (DressKitStyle.isDark()) Color(0xFF52D68A) else Color(0xFF1D6B42),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isEn) {
-                            "Check Price Drops Now ($trackedWishlistCount tracked)"
-                        } else {
-                            "Fiyat Düşüşlerini Şimdi Kontrol Et ($trackedWishlistCount link)"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = DressKitStyle.accentColor()
-                    )
+                    if (trackedWishlistCount > 0) {
+                        OutlinedButton(
+                            onClick = onCheckAllWishlistPrices,
+                            enabled = !isCheckingPrices,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                            border = BorderStroke(1.dp, DressKitStyle.accentColor()),
+                            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp)
+                        ) {
+                            if (isCheckingPrices) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = DressKitStyle.accentColor()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = DressKitStyle.accentColor(),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val checkLabel = if (isCheckingPrices) {
+                                val prog = priceCheckProgress
+                                if (prog != null && prog.second > 0) {
+                                    if (isEn) "Checking prices (${prog.first}/${prog.second})..."
+                                    else "Fiyatlar kontrol ediliyor (${prog.first}/${prog.second})..."
+                                } else {
+                                    if (isEn) "Checking all prices..." else "Tüm fiyatlar kontrol ediliyor..."
+                                }
+                            } else {
+                                if (isEn) "Check All Prices ($trackedWishlistCount tracked)"
+                                else "Tüm Fiyatları Kontrol Et ($trackedWishlistCount link)"
+                            }
+                            Text(
+                                text = checkLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = DressKitStyle.accentColor()
+                            )
+                        }
+                        if (isCheckingPrices && priceCheckProgress != null && priceCheckProgress.second > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (priceCheckProgress.first.toFloat() / priceCheckProgress.second.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = DressKitStyle.accentColor(),
+                                trackColor = DressKitStyle.accentSoft()
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -531,14 +626,19 @@ fun WardrobeScreen(
                                 )
                                 OutlinedButton(
                                     onClick = {
-                                        selectedCategory = null
-                                        selectedSubCategory = null
-                                        selectedColor = null
-                                        selectedSeason = null
-                                        selectedStyle = null
-                                        favoritesOnly = false
-                                        wishlistOnly = false
-                                        searchQuery = ""
+                                        updateViewState {
+                                            copy(
+                                                selectedCategory = null,
+                                                selectedSubCategory = null,
+                                                selectedColor = null,
+                                                selectedSeason = null,
+                                                selectedStyle = null,
+                                                favoritesOnly = false,
+                                                wishlistOnly = false,
+                                                onSaleOnly = false,
+                                                searchQuery = ""
+                                            )
+                                        }
                                     },
                                     shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                     border = BorderStroke(1.dp, DressKitStyle.borderColor())
@@ -757,7 +857,7 @@ fun WardrobeScreen(
             primaryColors
         }
         Dialog(
-            onDismissRequest = { showFilterSheet = false },
+            onDismissRequest = { updateViewState { copy(showFilterSheet = false) } },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
@@ -785,7 +885,7 @@ fun WardrobeScreen(
                             ),
                             color = primaryInk
                         )
-                        IconButton(onClick = { showFilterSheet = false }) {
+                        IconButton(onClick = { updateViewState { copy(showFilterSheet = false) } }) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = strings.close,
@@ -874,7 +974,9 @@ fun WardrobeScreen(
                                         selected = selectedColor == color,
                                         leadingDotColor = color.composeColor,
                                         onClick = {
-                                            selectedColor = if (selectedColor == color) null else color
+                                            updateViewState {
+                                                copy(selectedColor = if (selectedColor == color) null else color)
+                                            }
                                         }
                                     )
                                 }
@@ -900,7 +1002,9 @@ fun WardrobeScreen(
                                         label = style.display(lang),
                                         selected = selectedStyle == style,
                                         onClick = {
-                                            selectedStyle = if (selectedStyle == style) null else style
+                                            updateViewState {
+                                                copy(selectedStyle = if (selectedStyle == style) null else style)
+                                            }
                                         }
                                     )
                                 }
@@ -926,7 +1030,9 @@ fun WardrobeScreen(
                                         label = season.display(lang),
                                         selected = selectedSeason == season,
                                         onClick = {
-                                            selectedSeason = if (selectedSeason == season) null else season
+                                            updateViewState {
+                                                copy(selectedSeason = if (selectedSeason == season) null else season)
+                                            }
                                         }
                                     )
                                 }
@@ -944,11 +1050,15 @@ fun WardrobeScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                selectedColor = null
-                                selectedSeason = null
-                                selectedStyle = null
-                                selectedSubCategory = null
-                                showFilterSheet = false
+                                updateViewState {
+                                    copy(
+                                        selectedColor = null,
+                                        selectedSeason = null,
+                                        selectedStyle = null,
+                                        selectedSubCategory = null,
+                                        showFilterSheet = false
+                                    )
+                                }
                             },
                             modifier = Modifier.weight(1.4f),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -965,7 +1075,7 @@ fun WardrobeScreen(
                             )
                         }
                         Button(
-                            onClick = { showFilterSheet = false },
+                            onClick = { updateViewState { copy(showFilterSheet = false) } },
                             modifier = Modifier.weight(0.85f),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             shape = RoundedCornerShape(DressKitStyle.buttonCorner()),

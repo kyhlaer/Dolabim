@@ -124,6 +124,7 @@ fun ItemDetailScreen(
     onUpdateWearCount: (Int) -> Unit = {},
     onMoveToWardrobe: () -> Unit,
     onCheckWishlistPrice: () -> Unit = {},
+    isCheckingWishlistPrice: Boolean = false,
     onAddCameraPhoto: () -> Unit,
     onAddGalleryPhotos: () -> Unit,
     onEditCurrentPhoto: (Int) -> Unit = {},
@@ -647,9 +648,14 @@ fun ItemDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (item.priceDropped && item.previousPrice > 0.0) {
+                                val curPriceVal = item.lastCheckedPrice.takeIf { it > 0.0 }
+                                    ?: PriceTrackerService.parsePrice(item.priceText)
+                                    ?: 0.0
+                                val origPriceVal = item.effectiveOriginalPrice
+                                val showSale = item.isOnSale
+                                if (showSale && origPriceVal > curPriceVal + 0.5) {
                                     Text(
-                                        text = PriceTrackerService.formatPrice(item.previousPrice, item.priceText),
+                                        text = PriceTrackerService.formatPrice(origPriceVal, item.priceText),
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             textDecoration = TextDecoration.LineThrough
                                         ),
@@ -657,28 +663,23 @@ fun ItemDetailScreen(
                                     )
                                 }
                                 if (item.priceText.isNotBlank()) {
-                                    val discountPct = if (item.priceDropped) {
-                                        PriceTrackerService.calculateDiscountPercent(
-                                            item.previousPrice,
-                                            item.lastCheckedPrice.takeIf { it > 0.0 }
-                                                ?: PriceTrackerService.parsePrice(item.priceText)
-                                                ?: 0.0
-                                        )
+                                    val discountPct = if (showSale && origPriceVal > 0.0) {
+                                        PriceTrackerService.calculateDiscountPercent(origPriceVal, curPriceVal)
                                     } else 0
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
-                                        color = if (item.priceDropped) Color(0xFF1D6B42) else DressKitStyle.buttonBg()
+                                        color = if (showSale) Color(0xFF1D6B42) else DressKitStyle.buttonBg()
                                     ) {
                                         Text(
-                                            text = if (item.priceDropped) {
+                                            text = if (showSale) {
                                                 if (discountPct > 0) {
                                                     if (isEn) "🔥 ${item.priceText} (-$discountPct%)" else "🔥 ${item.priceText} (-%$discountPct)"
                                                 } else {
-                                                    "🔥 ${item.priceText}"
+                                                    if (isEn) "🔥 ${item.priceText} · On Sale!" else "🔥 ${item.priceText} · İndirimde!"
                                                 }
                                             } else item.priceText,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = if (item.priceDropped) Color.White else DressKitStyle.buttonFg(),
+                                            color = if (showSale) Color.White else DressKitStyle.buttonFg(),
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                         )
                                     }
@@ -686,7 +687,35 @@ fun ItemDetailScreen(
                             }
                         }
 
-                        if (PriceTrackerService.isSafeHttpsUrl(item.productUrl)) {
+                        if (item.lowestPrice > 0.0 || item.lastPriceCheckAtMs > 0L || item.priceCheckStatus.isNotBlank()) {
+                            val metaParts = buildList {
+                                if (item.lowestPrice > 0.0) {
+                                    val lowFmt = PriceTrackerService.formatPrice(item.lowestPrice, item.priceText.ifBlank { item.currency })
+                                    add(if (isEn) "Lowest: $lowFmt" else "En düşük: $lowFmt")
+                                }
+                                when (item.priceCheckStatus) {
+                                    "dropped" -> add(if (isEn) "On Sale!" else "İndirimde!")
+                                    "category" -> add(if (isEn) "Category page link — paste a single product URL" else "Kategori sayfası linki — tekil ürün linki yapıştır")
+                                    "blocked" -> add(if (isEn) "Store blocked last check (saved price kept)" else "Son kontrolde site engelledi (kayıtlı fiyat korundu)")
+                                    "error" -> add(if (isEn) "Could not read price on last check (saved price kept)" else "Son kontrolde fiyat okunamadı (kayıtlı fiyat korundu)")
+                                    "increased" -> add(if (isEn) "Price increased" else "Fiyat arttı")
+                                    "unchanged", "ok" -> if (item.lastPriceCheckAtMs > 0L) {
+                                        add(if (isEn) "Price verified" else "Fiyat güncel")
+                                    }
+                                }
+                            }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (item.priceCheckStatus == "dropped") {
+                                        if (DressKitStyle.isDark()) Color(0xFF52D68A) else Color(0xFF1D6B42)
+                                    } else secondaryInk
+                                )
+                            }
+                        }
+
+                        if (PriceTrackerService.isSafeProductUrl(item.productUrl)) {
                             Text(
                                 text = item.productUrl,
                                 style = MaterialTheme.typography.labelSmall,
@@ -726,20 +755,33 @@ fun ItemDetailScreen(
 
                                 OutlinedButton(
                                     onClick = onCheckWishlistPrice,
+                                    enabled = !isCheckingWishlistPrice,
                                     shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
                                     border = BorderStroke(1.dp, DressKitStyle.accentColor()),
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.NotificationsActive,
-                                        contentDescription = null,
-                                        tint = DressKitStyle.accentColor(),
-                                        modifier = Modifier.size(15.dp)
-                                    )
+                                    if (isCheckingWishlistPrice) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = DressKitStyle.accentColor()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = DressKitStyle.accentColor(),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = if (isEn) "Check Price" else "Fiyat Kontrol",
+                                        text = if (isCheckingWishlistPrice) {
+                                            if (isEn) "Checking..." else "Kontrol..."
+                                        } else {
+                                            if (isEn) "Check Price" else "Fiyatı Kontrol Et"
+                                        },
                                         color = DressKitStyle.accentColor(),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,

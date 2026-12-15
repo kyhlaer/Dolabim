@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.302`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.303`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -15,6 +15,7 @@ const APP_SHELL_URLS = [
   './js/winter-theme.js',
   './js/storage.js',
   './js/backup.js',
+  './js/price-extraction-engine.js',
   './js/price-tracker.js',
   './js/studio-processor.js',
   './js/recommendation-engine.js',

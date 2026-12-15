@@ -128,6 +128,10 @@ import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.dresskit.wardrobe.data.AccountAuthService
+import com.dresskit.wardrobe.ui.components.DesktopSidebar
+import com.dresskit.wardrobe.ui.navigation.AppBackAction
+import com.dresskit.wardrobe.ui.navigation.WardrobeViewState
+import com.dresskit.wardrobe.ui.navigation.resolveAppBackAction
 import com.dresskit.wardrobe.data.AiStudioService
 import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AppFeatureKey
@@ -465,6 +469,9 @@ private fun DressKitApp(
 
     var showSplash by remember { mutableStateOf(true) }
     var isCheckingPrices by remember { mutableStateOf(false) }
+    var priceCheckProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var draftFetchedOriginalPrice by remember { mutableStateOf(0.0) }
+    var draftFetchedCurrency by remember { mutableStateOf("TRY") }
     var isTransformingStudio by remember { mutableStateOf(false) }
     var isRemovingBg by remember { mutableStateOf(false) }
     var analyticsEnabled by remember { mutableStateOf(AnalyticsService.isEnabled(context)) }
@@ -777,6 +784,12 @@ private fun DressKitApp(
             isCheckingPrices = false
             val livePrice = meta?.price
             if (livePrice == null || livePrice <= 0.0) {
+                val errStatus = when {
+                    meta?.isCategoryPage == true -> "category"
+                    meta?.botBlocked == true -> "blocked"
+                    else -> "error"
+                }
+                repository.updateItem(PriceTrackerService.markPriceCheckError(targetItem, status = errStatus))
                 Toast.makeText(
                     context,
                     meta?.localizedMessage(isEn)
@@ -788,14 +801,17 @@ private fun DressKitApp(
             val res = PriceTrackerService.applyFetchedPriceToItem(
                 item = targetItem,
                 livePrice = livePrice,
-                formattedOverride = meta.formattedPrice
+                formattedOverride = meta.formattedPrice,
+                liveOriginalPrice = meta.originalPrice,
+                currency = meta.currency
             )
-            if (res.changed) {
-                repository.updateItem(res.updatedItem)
-            }
-            if (res.dropped) {
-                val oldText = targetItem.priceText.ifBlank {
-                    PriceTrackerService.formatPrice(res.previousPrice, res.formattedPrice)
+            repository.updateItem(res.updatedItem)
+            if (res.dropped || res.siteDiscountDetected) {
+                val oldVal = if (res.previousPrice > 0.0) res.previousPrice else res.updatedItem.effectiveOriginalPrice
+                val oldText = if (oldVal > 0.0) {
+                    PriceTrackerService.formatPrice(oldVal, res.formattedPrice)
+                } else {
+                    targetItem.priceText
                 }
                 PriceTrackerService.sendPriceDropNotification(
                     context = context,
@@ -804,9 +820,12 @@ private fun DressKitApp(
                     newPriceText = res.formattedPrice,
                     notificationId = targetItem.id.hashCode()
                 )
+                val pctSuffix = if (res.discountPercent > 0) {
+                    if (isEn) " (-${res.discountPercent}%)" else " (-%${res.discountPercent})"
+                } else ""
                 Toast.makeText(
                     context,
-                    if (isEn) "Price dropped to ${res.formattedPrice}!" else "Fiyat düştü: ${res.formattedPrice}!",
+                    if (isEn) "On Sale! ${res.formattedPrice}$pctSuffix" else "İndirimde! ${res.formattedPrice}$pctSuffix",
                     Toast.LENGTH_LONG
                 ).show()
             } else if (res.discountEnded) {
@@ -834,7 +853,7 @@ private fun DressKitApp(
 
     fun maybeRunForegroundWishlistPriceCheck() {
         if (isCheckingPrices) return
-        if (!PriceTrackerService.shouldRunForegroundAutoCheck(context)) return
+        if (!PriceTrackerService.shouldRunStartupAutoCheck(context)) return
         scope.launch(Dispatchers.IO) {
             runCatching {
                 repository.load()
@@ -858,23 +877,35 @@ private fun DressKitApp(
         ensureNotificationPermission()
         scope.launch {
             isCheckingPrices = true
-            val summary = PriceTrackerService.checkAllWishlistPrices(context, repository)
-            isCheckingPrices = false
+            val trackedTotal = items.count { it.isWishlist && PriceTrackerService.isSafeProductUrl(it.productUrl) }
+            priceCheckProgress = 0 to trackedTotal
+            val summary = try {
+                PriceTrackerService.checkAllWishlistPrices(
+                    context = context,
+                    repository = repository,
+                    onProgress = { completed, total ->
+                        priceCheckProgress = completed to total
+                    }
+                )
+            } finally {
+                isCheckingPrices = false
+                priceCheckProgress = null
+            }
             val msg = when {
                 summary.droppedCount > 0 -> if (isEn) {
-                    "${summary.droppedCount} price drop(s) found!"
+                    "${summary.droppedCount} item(s) on sale!"
                 } else {
-                    "${summary.droppedCount} üründe fiyat düşüşü bulundu!"
+                    "${summary.droppedCount} üründe indirim bulundu!"
                 }
                 summary.checkedCount > 0 -> if (isEn) {
-                    "${summary.checkedCount} link(s) checked, no drops yet"
+                    "${summary.checkedCount} link(s) checked, no new drops"
                 } else {
-                    "${summary.checkedCount} link kontrol edildi, indirim yok"
+                    "${summary.checkedCount} link kontrol edildi, yeni indirim yok"
                 }
                 else -> if (isEn) {
-                    "Could not fetch live prices from links"
+                    "Could not fetch live prices (saved prices kept)"
                 } else {
-                    "Linklerden canlı fiyat okunamadı"
+                    "Linklerden canlı fiyat okunamadı (kayıtlı fiyatlar korundu)"
                 }
             }
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -1600,13 +1631,48 @@ private fun DressKitApp(
         )
     }
 
-    // Hardware back navigation across sub-routes + confirm before closing app
+    var wardrobeViewState by remember { mutableStateOf(WardrobeViewState()) }
+    var desktopSidebarCollapsed by rememberSaveable { mutableStateOf(false) }
+    val responsive = DressKitStyle.responsive()
+
+    // Hardware back navigation across sub-routes, wishlist hierarchy + confirm before closing app
     BackHandler(enabled = true) {
-        when {
-            isAddingOrEditing -> clearUnsavedBatchAndExit()
-            selectedItem != null -> selectedItemId = null
-            activeOutfitDetail != null -> activeOutfitDetail = null
-            else -> showExitConfirmDialog = true
+        when (
+            resolveAppBackAction(
+                isAddingOrEditing = isAddingOrEditing,
+                hasSelectedItem = selectedItem != null,
+                hasActiveOutfitDetail = activeOutfitDetail != null,
+                currentTab = pagerState.currentPage,
+                wardrobeState = wardrobeViewState
+            )
+        ) {
+            AppBackAction.CloseAddEdit -> clearUnsavedBatchAndExit()
+            AppBackAction.CloseItemDetail -> selectedItemId = null
+            AppBackAction.CloseOutfitDetail -> activeOutfitDetail = null
+            AppBackAction.CloseWardrobeFilterSheet -> {
+                wardrobeViewState = wardrobeViewState.copy(showFilterSheet = false)
+            }
+            AppBackAction.CloseWardrobeSearch -> {
+                wardrobeViewState = wardrobeViewState.copy(showSearch = false, searchQuery = "")
+            }
+            AppBackAction.ClearWishlistFilters -> {
+                wardrobeViewState = wardrobeViewState.clearSubFiltersKeepingMode()
+            }
+            AppBackAction.ExitWishlistToWardrobe -> {
+                wardrobeViewState = wardrobeViewState.copy(wishlistOnly = false)
+            }
+            AppBackAction.NavigateToWardrobeTab -> {
+                scope.launch {
+                    pagerState.animateScrollToPage(
+                        page = 0,
+                        animationSpec = androidx.compose.animation.core.tween(
+                            durationMillis = 320,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                }
+            }
+            AppBackAction.ShowExitConfirm -> showExitConfirmDialog = true
         }
     }
 
@@ -1638,10 +1704,33 @@ private fun DressKitApp(
                         },
                         pendingPhotoReplacement = pendingDraftPhotoReplacement,
                         onClearPendingPhotoReplacement = { pendingDraftPhotoReplacement = null },
+                        onPriceMetaFetched = { origPrice, curr ->
+                            draftFetchedOriginalPrice = origPrice
+                            draftFetchedCurrency = curr
+                        },
                         onSave = { name, category, subCategory, styleTag, seasons, colors, hexes,
                                    studioPhotos, originalPhotos, useOrig, catalogPhotos, useCatalog, notes, isWishlist, excludeFromOutfits, priceText, productUrl, lastCheckedPrice, addAnother ->
                             scope.launch {
                                 val existing = editingItem
+                                val effOrig = if (isWishlist) {
+                                    when {
+                                        draftFetchedOriginalPrice > lastCheckedPrice + 0.5 && lastCheckedPrice > 0.0 -> draftFetchedOriginalPrice
+                                        existing != null -> existing.originalPrice
+                                        else -> 0.0
+                                    }
+                                } else 0.0
+                                val effPrev = if (isWishlist) {
+                                    maxOf(effOrig, existing?.previousPrice ?: 0.0)
+                                } else 0.0
+                                val effDropped = isWishlist && (
+                                    (lastCheckedPrice > 0.0 && effOrig > lastCheckedPrice + 0.5) ||
+                                        (existing?.priceDropped == true)
+                                    )
+                                val effLowest = if (isWishlist && lastCheckedPrice > 0.0) {
+                                    val prevLow = existing?.lowestPrice?.takeIf { it > 0.0 }
+                                    if (prevLow != null) minOf(prevLow, lastCheckedPrice) else lastCheckedPrice
+                                } else existing?.lowestPrice ?: 0.0
+                                val nowMs = System.currentTimeMillis()
                                 val itemToSave = ClothingItem(
                                     id = existing?.id ?: repository.generateId(),
                                     name = name.ifBlank { subCategory.display(lang) },
@@ -1663,13 +1752,25 @@ private fun DressKitApp(
                                     priceText = if (isWishlist) priceText else "",
                                     productUrl = if (isWishlist) productUrl else "",
                                     lastCheckedPrice = if (isWishlist) lastCheckedPrice else 0.0,
-                                    previousPrice = if (isWishlist) (existing?.previousPrice ?: 0.0) else 0.0,
-                                    priceDropped = if (isWishlist) (existing?.priceDropped ?: false) else false,
+                                    previousPrice = effPrev,
+                                    originalPrice = effOrig,
+                                    lowestPrice = effLowest,
+                                    currency = if (isWishlist) draftFetchedCurrency.ifBlank { existing?.currency ?: "TRY" } else "TRY",
+                                    lastPriceCheckAtMs = if (isWishlist && lastCheckedPrice > 0.0) nowMs else (existing?.lastPriceCheckAtMs ?: 0L),
+                                    priceCheckStatus = if (isWishlist && effDropped) "dropped" else if (isWishlist && lastCheckedPrice > 0.0) "ok" else (existing?.priceCheckStatus ?: ""),
+                                    priceDropped = effDropped,
+                                    priceHistory = if (isWishlist && existing?.priceHistory?.isNotEmpty() == true) {
+                                        existing.priceHistory
+                                    } else if (isWishlist && lastCheckedPrice > 0.0) {
+                                        listOf(com.dresskit.wardrobe.model.PriceHistoryEntry(lastCheckedPrice, nowMs))
+                                    } else emptyList(),
                                     wearCount = existing?.wearCount ?: 0,
                                     lastWornAt = existing?.lastWornAt ?: 0L,
-                                    createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                                    createdAt = existing?.createdAt ?: nowMs
                                 )
-                                if (isWishlist && PriceTrackerService.isSafeHttpsUrl(productUrl)) {
+                                draftFetchedOriginalPrice = 0.0
+                                draftFetchedCurrency = "TRY"
+                                if (isWishlist && PriceTrackerService.isSafeProductUrl(productUrl)) {
                                     ensureNotificationPermission()
                                 }
                                 if (existing != null) {
@@ -1769,6 +1870,7 @@ private fun DressKitApp(
                         AnalyticsService.trackFeature("price_check")
                         checkSingleWishlistItemPrice(item)
                     },
+                    isCheckingWishlistPrice = isCheckingPrices,
                     onAddCameraPhoto = {
                         launchCameraFor(PhotoTarget.APPEND_TO_EXISTING_ITEM, item.id)
                     },
@@ -1863,32 +1965,95 @@ private fun DressKitApp(
             }
 
             else -> {
-                // Main 4-tab pager + floating bottom dock + Wardrobe FAB
-                Box(modifier = Modifier.fillMaxSize()) {
-                    BalancedHorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = if (winterThemeEnabled) 10.dp else 0.dp),
-                        beyondViewportPageCount = 1
-                    ) { page ->
-                        when (page) {
-                            0 -> WardrobeScreen(
-                                items = items,
-                                onItemClick = { selectedItemId = it.id },
-                                onToggleFavorite = { id -> scope.launch { repository.toggleFavorite(id) } },
-                                onShareItem = { social.sharingItemTarget = it },
-                                onReorderItem = { fromId, toId ->
-                                    scope.launch { repository.reorderItem(fromId, toId) }
-                                },
-                                onAddFromCamera = { launchCameraFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
-                                onAddFromGallery = { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
-                                onOpenSettings = { showSettingsDialog = true },
-                                onCheckAllWishlistPrices = { checkAllWishlistPricesNow() },
-                                onWishlistOpened = { maybeRunForegroundWishlistPriceCheck() },
-                                isCheckingPrices = isCheckingPrices,
-                                gridState = wardrobeGridState
-                            )
+                // Main 5-tab pager: Desktop Sidebar (tablet landscape / wide) or Mobile FloatingDock
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (responsive.isDesktopLayout) {
+                        val primaryCtaLabel = when (pagerState.currentPage) {
+                            0 -> if (wardrobeViewState.wishlistOnly) {
+                                if (isEn) "Add Wishlist" else "İstek Ekle"
+                            } else {
+                                if (isEn) "Add Garment" else "Kıyafet Ekle"
+                            }
+                            1 -> if (isEn) "Add Garment" else "Kıyafet Ekle"
+                            2 -> if (isEn) "Discover" else "Keşfet"
+                            3 -> if (isEn) "Style Discovery" else "Stil Keşfi"
+                            else -> if (isEn) "Add Garment" else "Kıyafet Ekle"
+                        }
+                        val profileLabel = userProfile.displayName.ifBlank {
+                            userProfile.username.ifBlank { if (isEn) "Profile" else "Profil" }
+                        }
+                        DesktopSidebar(
+                            currentPage = pagerState.currentPage,
+                            collapsed = desktopSidebarCollapsed,
+                            onToggleCollapsed = { desktopSidebarCollapsed = !desktopSidebarCollapsed },
+                            onTabSelected = { targetPage ->
+                                scope.launch {
+                                    if (pagerState.currentPage == targetPage) {
+                                        handleSmartScrollToggle(
+                                            tabIndex = targetPage,
+                                            wardrobeGridState = wardrobeGridState,
+                                            outfitsListState = outfitsListState,
+                                            socialListState = socialListState,
+                                            inspirationListState = inspirationListState,
+                                            summaryListState = summaryListState,
+                                            savedScrollPositions = savedScrollPositions
+                                        )
+                                    } else {
+                                        pagerState.animateScrollToPage(
+                                            page = targetPage,
+                                            animationSpec = androidx.compose.animation.core.tween(
+                                                durationMillis = 380,
+                                                easing = androidx.compose.animation.core.FastOutSlowInEasing
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            onPrimaryCtaClick = {
+                                when (pagerState.currentPage) {
+                                    2 -> social.showDiscoverDialog = true
+                                    3 -> social.showDiscoverDialog = true
+                                    else -> launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME)
+                                }
+                            },
+                            primaryCtaLabel = primaryCtaLabel,
+                            onOpenDiscover = { social.showDiscoverDialog = true },
+                            onOpenProfile = { social.showProfileHub = true },
+                            onOpenSettings = { showSettingsDialog = true },
+                            profileLabel = profileLabel,
+                            profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
+                            unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount
+                        )
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        BalancedHorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = if (winterThemeEnabled) 10.dp else 0.dp),
+                            beyondViewportPageCount = 1
+                        ) { page ->
+                            when (page) {
+                                0 -> WardrobeScreen(
+                                    items = items,
+                                    onItemClick = { selectedItemId = it.id },
+                                    onToggleFavorite = { id -> scope.launch { repository.toggleFavorite(id) } },
+                                    onShareItem = { social.sharingItemTarget = it },
+                                    onReorderItem = { fromId, toId ->
+                                        scope.launch { repository.reorderItem(fromId, toId) }
+                                    },
+                                    onAddFromCamera = { launchCameraFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
+                                    onAddFromGallery = { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
+                                    onOpenSettings = { showSettingsDialog = true },
+                                    onCheckAllWishlistPrices = { checkAllWishlistPricesNow() },
+                                    onWishlistOpened = { maybeRunForegroundWishlistPriceCheck() },
+                                    isCheckingPrices = isCheckingPrices,
+                                    priceCheckProgress = priceCheckProgress,
+                                    gridState = wardrobeGridState,
+                                    viewState = wardrobeViewState,
+                                    onViewStateChange = { wardrobeViewState = it }
+                                )
 
                             1 -> OutfitsScreen(
                                 items = items,
@@ -2036,8 +2201,8 @@ private fun DressKitApp(
                         }
                     }
 
-                    // Gallery Add FAB on Wardrobe tab
-                    if (pagerState.currentPage == 0) {
+                    // Gallery Add FAB on Wardrobe tab (hidden on Desktop layout where sidebar holds CTA)
+                    if (pagerState.currentPage == 0 && !responsive.isDesktopLayout) {
                         Surface(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -2062,6 +2227,7 @@ private fun DressKitApp(
                     MainDockAndWinterOverlays(
                         pagerState = pagerState,
                         winterThemeEnabled = winterThemeEnabled,
+                        showBottomDock = !responsive.isDesktopLayout,
                         wardrobeGridState = wardrobeGridState,
                         outfitsListState = outfitsListState,
                         socialListState = socialListState,
@@ -2069,6 +2235,7 @@ private fun DressKitApp(
                         summaryListState = summaryListState,
                         savedScrollPositions = savedScrollPositions
                     )
+                    }
                 }
             }
         }
@@ -2397,6 +2564,7 @@ private fun SocialAndShareModals(
 private fun androidx.compose.foundation.layout.BoxScope.MainDockAndWinterOverlays(
     pagerState: androidx.compose.foundation.pager.PagerState,
     winterThemeEnabled: Boolean,
+    showBottomDock: Boolean,
     wardrobeGridState: LazyGridState,
     outfitsListState: LazyListState,
     socialListState: LazyListState,
@@ -2416,37 +2584,39 @@ private fun androidx.compose.foundation.layout.BoxScope.MainDockAndWinterOverlay
         }
     }
 
-    // Floating Bottom Dock with Smart Scroll-to-Top, Position Restore & Winter Snow Physics
-    FloatingDock(
-        currentPage = pagerState.currentPage,
-        dockBridge = dockSnowBridge,
-        onTabSelected = { targetPage ->
-            scope.launch {
-                if (pagerState.currentPage == targetPage) {
-                    handleSmartScrollToggle(
-                        tabIndex = targetPage,
-                        wardrobeGridState = wardrobeGridState,
-                        outfitsListState = outfitsListState,
-                        socialListState = socialListState,
-                        inspirationListState = inspirationListState,
-                        summaryListState = summaryListState,
-                        savedScrollPositions = savedScrollPositions
-                    )
-                } else {
-                    pagerState.animateScrollToPage(
-                        page = targetPage,
-                        animationSpec = androidx.compose.animation.core.tween(
-                            durationMillis = 380,
-                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+    if (showBottomDock) {
+        // Floating Bottom Dock with Smart Scroll-to-Top, Position Restore & Winter Snow Physics
+        FloatingDock(
+            currentPage = pagerState.currentPage,
+            dockBridge = dockSnowBridge,
+            onTabSelected = { targetPage ->
+                scope.launch {
+                    if (pagerState.currentPage == targetPage) {
+                        handleSmartScrollToggle(
+                            tabIndex = targetPage,
+                            wardrobeGridState = wardrobeGridState,
+                            outfitsListState = outfitsListState,
+                            socialListState = socialListState,
+                            inspirationListState = inspirationListState,
+                            summaryListState = summaryListState,
+                            savedScrollPositions = savedScrollPositions
                         )
-                    )
+                    } else {
+                        pagerState.animateScrollToPage(
+                            page = targetPage,
+                            animationSpec = androidx.compose.animation.core.tween(
+                                durationMillis = 380,
+                                easing = androidx.compose.animation.core.FastOutSlowInEasing
+                            )
+                        )
+                    }
                 }
-            }
-        },
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(horizontal = 16.dp, vertical = 16.dp)
-    )
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+        )
+    }
 
     WinterSnowfallOverlay(
         dockBridge = dockSnowBridge,
@@ -3643,11 +3813,22 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.302",
+        version = "v1.43.303",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.302",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Ana Ekran & Masaüstü Logo Kalınlığı Eşitlendi: Android ana ekran ikonu, Web/PWA ana ekran ikonları ve PC web sol üst kenar çubuğu logosu birebir aynı dengeli orta kalınlıkta ve tam ortalanmış Dolabım askı logosuyla güncellendi."
+        ),
+        bulletsEn = listOf(
+            "Unified Home & Desktop Logo Stroke: Android home screen icon, Web/PWA icons, and PC sidebar logo were updated to the exact same balanced Dolabım hanger icon."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.300",

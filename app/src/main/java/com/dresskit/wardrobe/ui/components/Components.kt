@@ -81,6 +81,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -164,13 +165,40 @@ fun GarmentCard(
                 }
 
                 // Multi-photo badge or Wishlist Price / Drop Tag on top-left
-                if (item.isWishlist && (item.priceText.isNotBlank() || item.priceDropped)) {
+                if (item.isWishlist && (item.priceText.isNotBlank() || item.isOnSale)) {
+                    val curPriceVal = item.lastCheckedPrice.takeIf { it > 0.0 }
+                        ?: com.dresskit.wardrobe.data.PriceTrackerService.parsePrice(item.priceText)
+                        ?: 0.0
+                    val origPriceVal = item.effectiveOriginalPrice
+                    val hasStrikeOrig = item.isOnSale && origPriceVal > curPriceVal + 0.5
+                    val pct = if (item.isOnSale && origPriceVal > 0.0) {
+                        com.dresskit.wardrobe.data.PriceTrackerService.calculateDiscountPercent(origPriceVal, curPriceVal)
+                    } else 0
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (hasStrikeOrig) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = DressKitStyle.cardSurface().copy(alpha = 0.90f),
+                                border = BorderStroke(0.75.dp, DressKitStyle.borderColor())
+                            ) {
+                                Text(
+                                    text = com.dresskit.wardrobe.data.PriceTrackerService.formatPrice(origPriceVal, item.priceText),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (item.priceText.isNotBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -180,17 +208,13 @@ fun GarmentCard(
                                     text = item.priceText,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = DressKitStyle.buttonFg(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                         }
-                        if (item.priceDropped) {
-                            val pct = com.dresskit.wardrobe.data.PriceTrackerService.calculateDiscountPercent(
-                                item.previousPrice,
-                                item.lastCheckedPrice.takeIf { it > 0.0 }
-                                    ?: com.dresskit.wardrobe.data.PriceTrackerService.parsePrice(item.priceText)
-                                    ?: 0.0
-                            )
+                        if (item.isOnSale) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = Color(0xFF1D6B42)
@@ -203,9 +227,9 @@ fun GarmentCard(
                                             "🔥 -%$pct"
                                         }
                                     } else if (lang == com.dresskit.wardrobe.model.AppLanguage.EN) {
-                                        "🔥 Price Drop"
+                                        "🔥 On Sale!"
                                     } else {
-                                        "🔥 İndirim"
+                                        "🔥 İndirimde!"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,

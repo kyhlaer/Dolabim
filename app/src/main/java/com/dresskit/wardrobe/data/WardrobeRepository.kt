@@ -469,13 +469,18 @@ class WardrobeRepository(private val context: Context) {
         put("isWishlist", item.isWishlist)
         put("excludeFromOutfits", item.excludeFromOutfits)
         put("priceText", item.priceText.take(40))
-        val safeUrl = item.productUrl.trim().take(500).takeIf { SecurityGuards.isSafePublicHttpsUrl(it) } ?: ""
+        val safeUrl = item.productUrl.trim().take(1500).takeIf { SecurityGuards.isSafePublicHttpOrHttpsUrl(it, maxLen = 1500) } ?: ""
         put("productUrl", safeUrl)
         put("lastCheckedPrice", item.lastCheckedPrice.coerceAtLeast(0.0))
         put("previousPrice", item.previousPrice.coerceAtLeast(0.0))
+        put("originalPrice", item.originalPrice.coerceAtLeast(0.0))
+        put("lowestPrice", item.lowestPrice.coerceAtLeast(0.0))
+        put("currency", item.currency.ifBlank { "TRY" }.take(8))
+        put("lastPriceCheckAtMs", item.lastPriceCheckAtMs.coerceAtLeast(0L))
+        put("priceCheckStatus", item.priceCheckStatus.take(24))
         put("priceDropped", item.priceDropped)
         put("priceHistory", JSONArray().apply {
-            item.priceHistory.takeLast(20).forEach { entry ->
+            item.priceHistory.takeLast(30).forEach { entry ->
                 put(JSONObject().apply {
                     put("price", entry.price.coerceAtLeast(0.0))
                     put("checkedAtMs", entry.checkedAtMs.coerceAtLeast(0L))
@@ -566,11 +571,16 @@ class WardrobeRepository(private val context: Context) {
             isWishlist = obj.optBoolean("isWishlist", false),
             excludeFromOutfits = obj.optBoolean("excludeFromOutfits", false),
             priceText = obj.optString("priceText").take(40),
-            productUrl = obj.optString("productUrl").trim().take(500).let { url ->
-                if (SecurityGuards.isSafePublicHttpsUrl(url)) url else ""
+            productUrl = obj.optString("productUrl").trim().take(1500).let { url ->
+                if (SecurityGuards.isSafePublicHttpOrHttpsUrl(url, maxLen = 1500)) url else ""
             },
             lastCheckedPrice = obj.optDouble("lastCheckedPrice", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) },
             previousPrice = obj.optDouble("previousPrice", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) },
+            originalPrice = obj.optDouble("originalPrice", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) },
+            lowestPrice = obj.optDouble("lowestPrice", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) },
+            currency = obj.optString("currency", "TRY").ifBlank { "TRY" }.take(8),
+            lastPriceCheckAtMs = obj.optLong("lastPriceCheckAtMs", 0L).coerceAtLeast(0L),
+            priceCheckStatus = obj.optString("priceCheckStatus", "").take(24),
             priceDropped = obj.optBoolean("priceDropped", false),
             priceHistory = buildList {
                 val histArr = obj.optJSONArray("priceHistory")
@@ -583,7 +593,7 @@ class WardrobeRepository(private val context: Context) {
                         }
                     }
                 }
-            }.takeLast(20),
+            }.takeLast(30),
             wearCount = obj.optInt("wearCount", 0).coerceAtLeast(0),
             lastWornAt = obj.optLong("lastWornAt", 0L).coerceAtLeast(0L),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()).coerceAtLeast(0L)

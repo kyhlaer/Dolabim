@@ -311,12 +311,28 @@ data class ClothingItem(
     val productUrl: String = "",
     val lastCheckedPrice: Double = 0.0,
     val previousPrice: Double = 0.0,
+    val originalPrice: Double = 0.0,
+    val lowestPrice: Double = 0.0,
+    val currency: String = "TRY",
+    val lastPriceCheckAtMs: Long = 0L,
+    val priceCheckStatus: String = "",
     val priceDropped: Boolean = false,
     val priceHistory: List<PriceHistoryEntry> = emptyList(),
     val wearCount: Int = 0,
     val lastWornAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    val currentPrice: Double
+        get() = lastCheckedPrice
+
+    val effectiveOriginalPrice: Double
+        get() = maxOf(originalPrice, previousPrice)
+
+    val isOnSale: Boolean
+        get() = isWishlist && (
+            priceDropped ||
+                (lastCheckedPrice > 0.0 && effectiveOriginalPrice > lastCheckedPrice + 0.5)
+            )
     val activePhotos: List<String>
         get() = when {
             useOriginalPhotos && originalPhotoFileNames.size == photoFileNames.size && originalPhotoFileNames.isNotEmpty() ->

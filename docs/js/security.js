@@ -540,7 +540,7 @@ export function sanitizeAppState(raw, enums) {
       : [];
 
     const rawUrl = typeof it.productUrl === 'string' ? it.productUrl.trim() : '';
-    const productUrl = rawUrl && isSafePublicHttpsUrl(rawUrl, 1000) ? rawUrl : '';
+    const productUrl = rawUrl && isSafePublicHttpOrHttpsUrl(rawUrl, 1500) ? rawUrl : '';
     const wearCount = Number.isFinite(Number(it.wearCount))
       ? Math.max(0, Math.min(99999, Math.trunc(Number(it.wearCount))))
       : 0;
@@ -550,10 +550,24 @@ export function sanitizeAppState(raw, enums) {
     const previousPrice = Number.isFinite(Number(it.previousPrice))
       ? Math.max(0, Math.min(1_000_000_000, Number(it.previousPrice)))
       : 0;
+    const originalPrice = Number.isFinite(Number(it.originalPrice))
+      ? Math.max(0, Math.min(1_000_000_000, Number(it.originalPrice)))
+      : 0;
+    const lowestPrice = Number.isFinite(Number(it.lowestPrice))
+      ? Math.max(0, Math.min(1_000_000_000, Number(it.lowestPrice)))
+      : 0;
+    const currency = typeof it.currency === 'string' && /^(?:TRY|USD|EUR|GBP)$/i.test(it.currency.trim())
+      ? it.currency.trim().toUpperCase()
+      : 'TRY';
+    const lastPriceCheckAtMs = Number.isFinite(Number(it.lastPriceCheckAtMs))
+      ? Math.max(0, Math.trunc(Number(it.lastPriceCheckAtMs)))
+      : 0;
+    const rawStatus = typeof it.priceCheckStatus === 'string' ? it.priceCheckStatus.trim().toLowerCase() : '';
+    const priceCheckStatus = ['ok', 'error', 'unchanged', 'dropped', 'increased'].includes(rawStatus) ? rawStatus : '';
     const priceHistory = Array.isArray(it.priceHistory)
       ? it.priceHistory
           .filter((entry) => entry && typeof entry === 'object' && Number.isFinite(Number(entry.price)) && Number(entry.price) > 0)
-          .slice(-20)
+          .slice(-30)
           .map((entry) => ({
             price: Math.max(0, Math.min(1_000_000_000, Number(entry.price))),
             checkedAtMs: Number.isFinite(Number(entry.checkedAtMs)) && Number(entry.checkedAtMs) > 0
@@ -588,6 +602,11 @@ export function sanitizeAppState(raw, enums) {
       productUrl: Boolean(it.isWishlist) ? productUrl : '',
       lastCheckedPrice,
       previousPrice,
+      originalPrice: Boolean(it.isWishlist) ? originalPrice : 0,
+      lowestPrice: Boolean(it.isWishlist) ? lowestPrice : 0,
+      currency: Boolean(it.isWishlist) ? currency : 'TRY',
+      lastPriceCheckAtMs: Boolean(it.isWishlist) ? lastPriceCheckAtMs : 0,
+      priceCheckStatus: Boolean(it.isWishlist) ? priceCheckStatus : '',
       priceDropped: Boolean(it.priceDropped),
       priceHistory: Boolean(it.isWishlist) ? priceHistory : [],
       wearCount,

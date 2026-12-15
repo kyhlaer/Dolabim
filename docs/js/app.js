@@ -62,6 +62,7 @@ import {
   isPriceReminderEnabled,
   isSafeProductUrl,
   markAutoPriceCheckDone,
+  markPriceCheckError,
   requestPriceNotificationPermission,
   resolveFetchedBrandNote,
   setPriceReminderEnabled,
@@ -304,9 +305,18 @@ let wFilterSeason = null;
 let wFilterStyle = null;
 let wFavOnly = false;
 let wWishOnly = false;
+let wOnSaleOnly = false;
 let wShowSearch = false;
 let wSearchQuery = '';
 let isCheckingWishlistPrices = false;
+let wishlistCheckProgress = null;
+
+function isWishlistItemOnSale(it) {
+  if (!it?.isWishlist) return false;
+  const cur = Number(it.lastCheckedPrice) > 0 ? Number(it.lastCheckedPrice) : (parsePrice(it.priceText) || 0);
+  const orig = Math.max(Number(it.originalPrice) || 0, Number(it.previousPrice) || 0);
+  return Boolean(it.priceDropped) || (cur > 0 && orig > cur + 0.5);
+}
 
 async function checkSingleWishlistItemPrice(targetItemId) {
   const lang = getLang();
@@ -318,15 +328,26 @@ async function checkSingleWishlistItemPrice(targetItemId) {
   const meta = await fetchProductMetadata(target.productUrl);
   const fetched = meta?.price;
   if (fetched && fetched > 0) {
-    const res = applyFetchedPriceToItem(target, fetched, lang);
+    const res = applyFetchedPriceToItem(target, fetched, lang, Date.now(), {
+      originalPrice: meta.originalPrice ?? null,
+      currency: meta.currency || '',
+      formattedOverride: meta.formattedPrice || ''
+    });
     appState.items = (appState.items || []).map((x) => (x.id === targetItemId ? res.updatedItem : x));
     commitState();
     renderCurrentTab();
-    if (res.dropped) {
+    if (res.dropped || res.siteDiscountDetected) {
+      const oldPriceVal = res.previousPrice > 0
+        ? res.previousPrice
+        : Math.max(Number(res.updatedItem.originalPrice) || 0, Number(res.updatedItem.previousPrice) || 0);
+      const oldFmt = oldPriceVal > 0 ? formatPrice(oldPriceVal, res.formatted || target.priceText || '') : (target.priceText || '');
+      const pctSuffix = res.discountPercent > 0
+        ? (lang === 'EN' ? ` (-${res.discountPercent}%)` : ` (-%${res.discountPercent})`)
+        : '';
       const msg = localizedText(
         lang,
-        `🔥 İndirim! ${target.name}: ${formatPrice(res.previousPrice, target.priceText || '')} → ${res.formatted}`,
-        `🔥 Price Drop! ${target.name}: ${formatPrice(res.previousPrice, target.priceText || '')} → ${res.formatted}`
+        `🔥 İndirimde! ${target.name}: ${oldFmt} → ${res.formatted}${pctSuffix}`,
+        `🔥 On Sale! ${target.name}: ${oldFmt} → ${res.formatted}${pctSuffix}`
       );
       showToast(msg);
       showPriceDropBrowserNotification(localizedText(lang, '🔥 İndirim Yakalandı!', '🔥 Price Drop Alert!'), msg);
@@ -338,9 +359,13 @@ async function checkSingleWishlistItemPrice(targetItemId) {
       showToast(localizedText(lang, `Güncel fiyat: ${res.formatted}`, `Current price: ${res.formatted}`));
     }
   } else {
+    const errStatus = meta?.isCategoryPage ? 'category' : (meta?.botBlocked ? 'blocked' : 'error');
+    appState.items = (appState.items || []).map((x) => (x.id === targetItemId ? markPriceCheckError(x, Date.now(), errStatus) : x));
+    commitState();
+    renderCurrentTab();
     showToast(meta
       ? (lang === 'TR' ? meta.userMessageTr : meta.userMessageEn)
-      : localizedText(lang, 'Bu mağazadan fiyat otomatik okunamadı. Fiyatı elle güncelleyebilirsin.', 'Could not auto-read price from this store. You can update it manually.'));
+      : localizedText(lang, 'Bu mağazadan fiyat otomatik okunamadı (kayıtlı fiyat korundu).', 'Could not auto-read price from this store (saved price kept).'));
   }
 }
 
@@ -353,40 +378,58 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
     return;
   }
   isCheckingWishlistPrices = true;
+  wishlistCheckProgress = { completed: 0, total: tracked.length };
   if (!silent && currentTab === 0) renderWardrobeTab();
   let checked = 0;
   let droppedCount = 0;
+  let failedCount = 0;
   const dropSummaries = [];
   try {
-    for (const item of tracked) {
-      const fetched = await fetchProductPrice(item.productUrl, { bulkMode: true });
+    for (let i = 0; i < tracked.length; i++) {
+      const item = tracked[i];
+      const meta = await fetchProductMetadata(item.productUrl, { bulkMode: true });
+      const fetched = meta?.price;
+      const latest = (appState.items || []).find((x) => x.id === item.id) || item;
       if (fetched && fetched > 0) {
         checked += 1;
-        const latest = (appState.items || []).find((x) => x.id === item.id) || item;
-        const res = applyFetchedPriceToItem(latest, fetched, lang);
+        const res = applyFetchedPriceToItem(latest, fetched, lang, Date.now(), {
+          originalPrice: meta.originalPrice ?? null,
+          currency: meta.currency || '',
+          formattedOverride: meta.formattedPrice || ''
+        });
         appState.items = (appState.items || []).map((x) => (x.id === item.id ? res.updatedItem : x));
-        if (res.dropped) {
+        if (res.dropped || res.siteDiscountDetected) {
           droppedCount += 1;
-          dropSummaries.push(`${latest.name}: ${formatPrice(res.previousPrice, latest.priceText || '')} → ${res.formatted}`);
+          const oldVal = res.previousPrice > 0
+            ? res.previousPrice
+            : Math.max(Number(res.updatedItem.originalPrice) || 0, Number(res.updatedItem.previousPrice) || 0);
+          dropSummaries.push(`${latest.name}: ${formatPrice(oldVal, res.formatted || latest.priceText || '')} → ${res.formatted}`);
         }
+      } else {
+        failedCount += 1;
+        const errStatus = meta?.isCategoryPage ? 'category' : (meta?.botBlocked ? 'blocked' : 'error');
+        appState.items = (appState.items || []).map((x) => (x.id === item.id ? markPriceCheckError(x, Date.now(), errStatus) : x));
       }
+      wishlistCheckProgress = { completed: i + 1, total: tracked.length };
+      if (!silent && currentTab === 0) renderWardrobeTab();
     }
-    if (checked > 0) {
+    if (checked > 0 || failedCount > 0) {
       commitState();
     }
     markAutoPriceCheckDone();
     if (droppedCount > 0) {
-      const title = localizedText(lang, `🔥 ${droppedCount} üründe indirim!`, `🔥 ${droppedCount} price drop(s)!`);
+      const title = localizedText(lang, `🔥 ${droppedCount} üründe indirim!`, `🔥 ${droppedCount} item(s) on sale!`);
       const body = dropSummaries.slice(0, 3).join(' · ');
       showToast(`${title} ${body}`);
       showPriceDropBrowserNotification(title, body);
     } else if (!silent) {
       showToast(checked > 0
         ? localizedText(lang, `${checked} ürün kontrol edildi, yeni indirim yok.`, `${checked} item(s) checked, no new price drops.`)
-        : localizedText(lang, 'Mağaza sitelerinden fiyat okunamadı.', 'Could not read prices from store sites.'));
+        : localizedText(lang, 'Mağaza sitelerinden fiyat okunamadı (kayıtlı fiyatlar korundu).', 'Could not read prices from store sites (saved prices kept).'));
     }
   } finally {
     isCheckingWishlistPrices = false;
+    wishlistCheckProgress = null;
     if (currentTab === 0) renderWardrobeTab();
   }
 }
@@ -924,6 +967,26 @@ function installBackNavigationHandler() {
       pushSentinelHistory(0);
       return;
     }
+    if (currentTab === 0 && wWishOnly) {
+      const hasWishlistSubFilters = Boolean(
+        wFilterCat || wFilterSub || wFilterColor || wFilterSeason || wFilterStyle || wFavOnly
+      );
+      if (hasWishlistSubFilters) {
+        wFilterCat = null;
+        wFilterSub = null;
+        wFilterColor = null;
+        wFilterSeason = null;
+        wFilterStyle = null;
+        wFavOnly = false;
+        renderWardrobeTab();
+        pushSentinelHistory(0);
+        return;
+      }
+      wWishOnly = false;
+      renderWardrobeTab();
+      pushSentinelHistory(0);
+      return;
+    }
     if (tabBackStack.length > 0) {
       const prevTab = tabBackStack.pop();
       switchTab(prevTab, { fromHistory: true });
@@ -1442,6 +1505,7 @@ function renderWardrobeTab() {
   const q = wSearchQuery.trim().toLowerCase();
   const filtered = items.filter((it) => {
     if ((wWishOnly && !it.isWishlist) || (!wWishOnly && it.isWishlist)) return false;
+    if (wWishOnly && wOnSaleOnly && !isWishlistItemOnSale(it)) return false;
     if (wFilterCat && it.category !== wFilterCat) return false;
     if (wFilterSub && it.subCategory !== wFilterSub) return false;
     if (wFavOnly && !it.isFavorite) return false;
@@ -1499,16 +1563,37 @@ function renderWardrobeTab() {
     </div>
 
     ${(() => {
-      const trackedWishCount = (appState.items || []).filter((it) => it.isWishlist && isSafePublicHttpsUrl(it.productUrl)).length;
-      if (!wWishOnly || trackedWishCount === 0) return '';
+      const trackedWishCount = (appState.items || []).filter((it) => it.isWishlist && isSafeProductUrl(it.productUrl)).length;
+      const onSaleWishCount = (appState.items || []).filter((it) => isWishlistItemOnSale(it)).length;
+      if (!wWishOnly || (trackedWishCount === 0 && onSaleWishCount === 0 && !wOnSaleOnly)) return '';
+      const prog = wishlistCheckProgress;
+      const progPct = (prog && prog.total > 0) ? Math.min(100, Math.round((prog.completed / prog.total) * 100)) : 0;
+      const checkLabel = isCheckingWishlistPrices
+        ? (prog && prog.total > 0
+          ? localizedText(lang, `Fiyatlar kontrol ediliyor (${prog.completed}/${prog.total})...`, `Checking prices (${prog.completed}/${prog.total})...`)
+          : localizedText(lang, 'Tüm fiyatlar kontrol ediliyor...', 'Checking all prices...'))
+        : localizedText(lang, `Tüm Fiyatları Kontrol Et (${trackedWishCount} link)`, `Check All Prices (${trackedWishCount} tracked)`);
       return `
         <div class="wish-check-bar">
-          <button type="button" class="btn-accent-outline wish-check-btn" id="wCheckAllPricesBtn" ${isCheckingWishlistPrices ? 'disabled' : ''}>
-            ${isCheckingWishlistPrices ? '<span class="spinner"></span>' : svgIcon('ringingBellOutline', 17)}
-            ${isCheckingWishlistPrices
-              ? localizedText(lang, 'Fiyatlar kontrol ediliyor...', 'Checking prices...')
-              : localizedText(lang, `Fiyat Düşüşlerini Şimdi Kontrol Et (${trackedWishCount} link)`, `Check Price Drops Now (${trackedWishCount} tracked)`)}
-          </button>
+          ${(onSaleWishCount > 0 || wOnSaleOnly) ? `
+            <div class="wish-sale-summary-row">
+              <button type="button" class="chip-pill wish-sale-chip ${wOnSaleOnly ? 'selected' : ''}" id="wOnSaleToggleBtn">
+                🔥 ${localizedText(lang, `İndirimdekiler (${onSaleWishCount})`, `On Sale (${onSaleWishCount})`)}
+              </button>
+              ${onSaleWishCount > 0 ? `<span class="wish-sale-count-note">${localizedText(lang, `${onSaleWishCount} üründe indirim var`, `${onSaleWishCount} item(s) on sale`)}</span>` : ''}
+            </div>
+          ` : ''}
+          ${trackedWishCount > 0 ? `
+            <button type="button" class="btn-accent-outline wish-check-btn" id="wCheckAllPricesBtn" ${isCheckingWishlistPrices ? 'disabled' : ''}>
+              ${isCheckingWishlistPrices ? '<span class="spinner"></span>' : svgIcon('ringingBellOutline', 17)}
+              <span>${checkLabel}</span>
+            </button>
+            ${isCheckingWishlistPrices && prog && prog.total > 0 ? `
+              <div class="wish-progress-track" role="progressbar" aria-valuenow="${progPct}" aria-valuemin="0" aria-valuemax="100">
+                <div class="wish-progress-fill" style="width:${progPct}%;"></div>
+              </div>
+            ` : ''}
+          ` : ''}
         </div>
       `;
     })()}
@@ -1535,16 +1620,21 @@ function renderWardrobeTab() {
           const url = coverUrlOf(it);
           const photosCount = activePhotoIds(it).length;
           const dots = (it.colors || []).slice(0, 3).map((cid) => `<span class="color-dot" style="background:${sanitizeHexColor(getColorHex(cid))};"></span>`).join('');
-          const dropPct = it.priceDropped
-            ? calculateDiscountPercent(it.previousPrice, it.lastCheckedPrice > 0 ? it.lastCheckedPrice : (parsePrice(it.priceText) || 0))
+          const onSale = isWishlistItemOnSale(it);
+          const curPriceVal = Number(it.lastCheckedPrice) > 0 ? Number(it.lastCheckedPrice) : (parsePrice(it.priceText) || 0);
+          const origPriceVal = Math.max(Number(it.originalPrice) || 0, Number(it.previousPrice) || 0);
+          const hasStrikeOrig = onSale && origPriceVal > curPriceVal + 0.5;
+          const dropPct = onSale && origPriceVal > 0
+            ? calculateDiscountPercent(origPriceVal, curPriceVal)
             : 0;
           const dropBadgeLabel = dropPct > 0
             ? (lang === 'EN' ? `🔥 -${dropPct}%` : `🔥 -%${dropPct}`)
-            : (lang === 'EN' ? '🔥 Price Drop' : '🔥 İndirim');
-          const topLeft = (it.isWishlist && (it.priceText || it.priceDropped))
+            : (lang === 'EN' ? '🔥 On Sale!' : '🔥 İndirimde!');
+          const topLeft = (it.isWishlist && (it.priceText || onSale))
             ? `<div class="price-badge-stack">
+                ${hasStrikeOrig ? `<span class="price-badge old">${esc(formatPrice(origPriceVal, it.priceText || ''))}</span>` : ''}
                 ${it.priceText ? `<span class="price-badge">${esc(it.priceText)}</span>` : ''}
-                ${it.priceDropped ? `<span class="price-badge drop">${dropBadgeLabel}</span>` : ''}
+                ${onSale ? `<span class="price-badge drop">${dropBadgeLabel}</span>` : ''}
               </div>`
             : (photosCount > 1 ? `<span class="multi-photo-badge">${svgIcon('collections', 11)} ${photosCount}</span>` : '');
           return `
@@ -1594,7 +1684,11 @@ function renderWardrobeTab() {
   document.getElementById('wEmptyGalBtn')?.addEventListener('click', () => triggerNewGarmentPick('gallery'));
   document.getElementById('wClearFiltersBtn')?.addEventListener('click', () => {
     wFilterCat = null; wFilterSub = null; wFilterColor = null; wFilterSeason = null; wFilterStyle = null;
-    wFavOnly = false; wWishOnly = false; wSearchQuery = '';
+    wFavOnly = false; wWishOnly = false; wOnSaleOnly = false; wSearchQuery = '';
+    renderWardrobeTab();
+  });
+  document.getElementById('wOnSaleToggleBtn')?.addEventListener('click', () => {
+    wOnSaleOnly = !wOnSaleOnly;
     renderWardrobeTab();
   });
   document.getElementById('wCheckAllPricesBtn')?.addEventListener('click', () => {
@@ -1617,13 +1711,15 @@ function renderWardrobeTab() {
   document.querySelectorAll('#wMainFilters [data-m]').forEach((b) => {
     b.addEventListener('click', () => {
       const m = b.dataset.m;
-      if (m === 'all') { wFilterCat = null; wFilterSub = null; wFavOnly = false; wWishOnly = false; }
-      if (m === 'fav') { wFavOnly = !wFavOnly; if (wFavOnly) wWishOnly = false; }
+      if (m === 'all') { wFilterCat = null; wFilterSub = null; wFavOnly = false; wWishOnly = false; wOnSaleOnly = false; }
+      if (m === 'fav') { wFavOnly = !wFavOnly; if (wFavOnly) { wWishOnly = false; wOnSaleOnly = false; } }
       if (m === 'wish') {
         wWishOnly = !wWishOnly;
         if (wWishOnly) {
           wFavOnly = false;
           maybeRunBackgroundWishlistPriceCheck(800);
+        } else {
+          wOnSaleOnly = false;
         }
       }
       renderWardrobeTab();
@@ -2481,6 +2577,8 @@ async function openAddEditItemModal({
           }
         }, 0);
       });
+      let fetchedOriginalPrice = Number(existingItem?.originalPrice) || 0;
+      let fetchedCurrency = existingItem?.currency || 'TRY';
       modalEl.querySelector('#aeFetchPriceBtn')?.addEventListener('click', async () => {
         const urlInp = modalEl.querySelector('#aeUrlInput');
         const priceInp = modalEl.querySelector('#aePriceInput');
@@ -2508,11 +2606,15 @@ async function openAddEditItemModal({
             if (meta.price && meta.price > 0) {
               const formatted = meta.formattedPrice || formatPrice(meta.price, priceInp?.value || 'TL');
               if (priceInp) priceInp.value = formatted;
+              fetchedOriginalPrice = Number(meta.originalPrice) || 0;
+              fetchedCurrency = meta.currency || 'TRY';
             }
             const cleanBrand = cleanBrandForNotes(meta.brand);
-            const displayTitle = (meta.title && cleanBrand && !meta.title.toLocaleLowerCase('tr-TR').includes(cleanBrand.toLocaleLowerCase('tr-TR')))
-              ? `${cleanBrand} ${meta.title}`.slice(0, 120)
-              : (meta.title || '').slice(0, 120);
+            const displayTitle = meta.isCategoryPage
+              ? ''
+              : ((meta.title && cleanBrand && !meta.title.toLocaleLowerCase('tr-TR').includes(cleanBrand.toLocaleLowerCase('tr-TR')))
+                ? `${cleanBrand} ${meta.title}`.slice(0, 120)
+                : (meta.title || '').slice(0, 120));
             const curNameNow = (nameInp ? nameInp.value : nameVal).trim();
             if (displayTitle && (
               !userEditedName ||
@@ -2526,20 +2628,22 @@ async function openAddEditItemModal({
               autoPredictedBadge = false;
               syncAutoBadge();
             }
-            if (meta.categoryHint && meta.subCategoryHint && (!isEditing || studioPhotos.length === 0)) {
-              cat = meta.categoryHint;
-              subCat = meta.subCategoryHint;
-              renderTaxonomies();
-            }
-            if (meta.colorHint && colors.length === 0) {
-              colors.push(meta.colorHint);
-              colorStripEl.querySelector(`[data-col="${escapeCssAttr(meta.colorHint)}"]`)?.classList.add('selected');
-            }
-            if (notesInp) {
-              const nextNote = resolveFetchedBrandNote(notesInp.value, meta.brand);
-              if (nextNote && !notesInp.value.trim()) {
-                notes = nextNote;
-                notesInp.value = nextNote;
+            if (!meta.isCategoryPage) {
+              if (meta.categoryHint && meta.subCategoryHint && (!isEditing || studioPhotos.length === 0)) {
+                cat = meta.categoryHint;
+                subCat = meta.subCategoryHint;
+                renderTaxonomies();
+              }
+              if (meta.colorHint && colors.length === 0) {
+                colors.push(meta.colorHint);
+                colorStripEl.querySelector(`[data-col="${escapeCssAttr(meta.colorHint)}"]`)?.classList.add('selected');
+              }
+              if (notesInp) {
+                const nextNote = resolveFetchedBrandNote(notesInp.value, meta.brand);
+                if (nextNote && !notesInp.value.trim()) {
+                  notes = nextNote;
+                  notesInp.value = nextNote;
+                }
               }
             }
             const msg = lang === 'TR' ? meta.userMessageTr : meta.userMessageEn;
@@ -2714,6 +2818,16 @@ async function openAddEditItemModal({
         }
         const finalNotes = modalEl.querySelector('#aeNotesInput').value.trim();
 
+        const parsedFinalPrice = isWish ? (parsePrice(finalPrice) || existingItem?.lastCheckedPrice || 0) : 0;
+        const effOrig = isWish && parsedFinalPrice > 0 && fetchedOriginalPrice > parsedFinalPrice + 0.5
+          ? fetchedOriginalPrice
+          : (isWish ? (Number(existingItem?.originalPrice) || 0) : 0);
+        const effPrev = isWish ? Math.max(effOrig, Number(existingItem?.previousPrice) || 0) : 0;
+        const effDropped = isWish && ((parsedFinalPrice > 0 && effOrig > parsedFinalPrice + 0.5) || Boolean(existingItem?.priceDropped));
+        const effLowest = isWish && parsedFinalPrice > 0
+          ? (Number(existingItem?.lowestPrice) > 0 ? Math.min(Number(existingItem.lowestPrice), parsedFinalPrice) : parsedFinalPrice)
+          : (Number(existingItem?.lowestPrice) || 0);
+        const nowSaveMs = Date.now();
         const obj = {
           id: existingItem?.id || createId('item'),
           name: finalName,
@@ -2734,12 +2848,22 @@ async function openAddEditItemModal({
           excludeFromOutfits,
           priceText: isWish ? finalPrice : '',
           productUrl: isWish ? finalUrl : '',
-          lastCheckedPrice: isWish ? (parsePrice(finalPrice) || existingItem?.lastCheckedPrice || 0) : 0,
-          previousPrice: existingItem?.previousPrice || 0,
-          priceDropped: existingItem?.priceDropped || false,
+          lastCheckedPrice: parsedFinalPrice,
+          previousPrice: effPrev,
+          originalPrice: effOrig,
+          lowestPrice: effLowest,
+          currency: isWish ? (fetchedCurrency || existingItem?.currency || 'TRY') : 'TRY',
+          lastPriceCheckAtMs: isWish && parsedFinalPrice > 0 ? nowSaveMs : (existingItem?.lastPriceCheckAtMs || 0),
+          priceCheckStatus: isWish && effDropped ? 'dropped' : (isWish && parsedFinalPrice > 0 ? 'ok' : (existingItem?.priceCheckStatus || '')),
+          priceDropped: effDropped,
+          priceHistory: isWish
+            ? (Array.isArray(existingItem?.priceHistory) && existingItem.priceHistory.length > 0
+              ? existingItem.priceHistory
+              : (parsedFinalPrice > 0 ? [{ price: parsedFinalPrice, checkedAtMs: nowSaveMs }] : []))
+            : [],
           wearCount: existingItem?.wearCount || 0,
           lastWornAt: existingItem?.lastWornAt || 0,
-          createdAt: existingItem?.createdAt || Date.now()
+          createdAt: existingItem?.createdAt || nowSaveMs
         };
 
         if (isEditing) {
@@ -2887,33 +3011,58 @@ function openItemDetailModal(itemId) {
           return;
         }
         mount.style.display = 'block';
-        const hasUrl = isSafePublicHttpsUrl(cur.productUrl);
-        const wishDropPct = cur.priceDropped
-          ? calculateDiscountPercent(cur.previousPrice, cur.lastCheckedPrice > 0 ? cur.lastCheckedPrice : (parsePrice(cur.priceText) || 0))
+        const hasUrl = isSafeProductUrl(cur.productUrl);
+        const curPriceVal = Number(cur.lastCheckedPrice) > 0 ? Number(cur.lastCheckedPrice) : (parsePrice(cur.priceText) || 0);
+        const origPriceVal = Math.max(Number(cur.originalPrice) || 0, Number(cur.previousPrice) || 0);
+        const onSale = isWishlistItemOnSale(cur);
+        const wishDropPct = onSale && origPriceVal > 0
+          ? calculateDiscountPercent(origPriceVal, curPriceVal)
           : 0;
         const wishDropPillText = wishDropPct > 0
           ? (lang === 'EN' ? `🔥 ${cur.priceText} (-${wishDropPct}%)` : `🔥 ${cur.priceText} (-%${wishDropPct})`)
-          : `🔥 ${cur.priceText}`;
+          : (lang === 'EN' ? `🔥 ${cur.priceText} · On Sale!` : `🔥 ${cur.priceText} · İndirimde!`);
+        const metaParts = [];
+        if (Number(cur.lowestPrice) > 0) {
+          metaParts.push(localizedText(
+            lang,
+            `En düşük: ${formatPrice(Number(cur.lowestPrice), cur.priceText || cur.currency || 'TL')}`,
+            `Lowest: ${formatPrice(Number(cur.lowestPrice), cur.priceText || cur.currency || 'TL')}`
+          ));
+        }
+        if (cur.priceCheckStatus === 'dropped') {
+          metaParts.push(localizedText(lang, 'İndirimde!', 'On Sale!'));
+        } else if (cur.priceCheckStatus === 'category') {
+          metaParts.push(localizedText(lang, 'Kategori sayfası linki — tekil ürün linki yapıştır', 'Category page link — paste a single product URL'));
+        } else if (cur.priceCheckStatus === 'blocked') {
+          metaParts.push(localizedText(lang, 'Son kontrolde site engelledi (kayıtlı fiyat korundu)', 'Store blocked last check (saved price kept)'));
+        } else if (cur.priceCheckStatus === 'error') {
+          metaParts.push(localizedText(lang, 'Son kontrolde fiyat okunamadı (kayıtlı fiyat korundu)', 'Could not read price on last check (saved price kept)'));
+        } else if (cur.priceCheckStatus === 'increased') {
+          metaParts.push(localizedText(lang, 'Fiyat arttı', 'Price increased'));
+        } else if ((cur.priceCheckStatus === 'ok' || cur.priceCheckStatus === 'unchanged') && Number(cur.lastPriceCheckAtMs) > 0) {
+          metaParts.push(localizedText(lang, 'Fiyat güncel', 'Price verified'));
+        }
         mount.innerHTML = `
           <div class="card" style="background:var(--accent-soft); border-color:var(--accent); display:flex; flex-direction:column; gap:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <strong style="display:inline-flex; align-items:center; gap:6px; font-size:15px;">${svgIcon('bookmarkBorder', 16)} ${esc(st.wishlist)}</strong>
               <div style="display:inline-flex; align-items:center; gap:8px;">
-                ${cur.priceDropped && cur.previousPrice > 0 ? `<span class="price-old-strike">${esc(formatPrice(cur.previousPrice, cur.priceText || ''))}</span>` : ''}
+                ${onSale && origPriceVal > curPriceVal + 0.5 ? `<span class="price-old-strike">${esc(formatPrice(origPriceVal, cur.priceText || ''))}</span>` : ''}
                 ${cur.priceText
-                  ? (cur.priceDropped
+                  ? (onSale
                     ? `<span class="price-drop-pill">${esc(wishDropPillText)}</span>`
                     : `<span class="chip-pill compact selected">${esc(cur.priceText)}</span>`)
                   : ''}
               </div>
             </div>
+            ${metaParts.length > 0 ? `<div class="wish-meta-status ${cur.priceCheckStatus === 'dropped' ? 'sale' : ''}">${esc(metaParts.join(' · '))}</div>` : ''}
             ${hasUrl ? `
               <div class="muted-note" style="font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(cur.productUrl)}</div>
               <div class="wishlist-action-row">
                 <button type="button" class="btn-secondary btn-sm wishlist-action-btn" id="idOpenStore">${svgIcon('openInNew', 15)} <span>${localizedText(lang, 'Mağazada Aç', 'Open Store')}</span></button>
                 <button type="button" class="btn-accent-outline btn-sm wishlist-action-btn" id="idCheckPriceBtn" ${isCheckingSinglePrice ? 'disabled' : ''}>
                   ${isCheckingSinglePrice ? '<span class="spinner"></span>' : svgIcon('notificationsActive', 15)}
-                  <span>${isCheckingSinglePrice ? localizedText(lang, 'Kontrol...', 'Checking...') : localizedText(lang, 'Fiyat Kontrol', 'Check Price')}</span>
+                  <span>${isCheckingSinglePrice ? localizedText(lang, 'Kontrol...', 'Checking...') : localizedText(lang, 'Fiyatı Kontrol Et', 'Check Price')}</span>
                 </button>
               </div>
             ` : ''}

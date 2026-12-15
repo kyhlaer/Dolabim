@@ -81,6 +81,7 @@ enum class AppWindowSizeClass {
 @Immutable
 data class ResponsiveMetrics(
     val sizeClass: AppWindowSizeClass,
+    val isDesktopLayout: Boolean = false,
     val gridColumns: Int,
     val inspirationColumns: Int,
     val singleColumnMaxWidth: Dp,
@@ -92,11 +93,13 @@ data class ResponsiveMetrics(
     val bottomClearanceNoFab: Dp
 )
 
-fun computeResponsiveMetrics(screenWidthDp: Int): ResponsiveMetrics {
+fun computeResponsiveMetrics(screenWidthDp: Int, isLandscape: Boolean = false): ResponsiveMetrics {
     val w = screenWidthDp.coerceAtLeast(240)
+    val isDesktop = w >= 840 || (w >= 768 && isLandscape)
     return when {
         w < 600 -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.COMPACT,
+            isDesktopLayout = false,
             gridColumns = 2,
             inspirationColumns = 1,
             singleColumnMaxWidth = Dp.Unspecified,
@@ -107,26 +110,28 @@ fun computeResponsiveMetrics(screenWidthDp: Int): ResponsiveMetrics {
             bottomClearanceWithFab = 168.dp,
             bottomClearanceNoFab = 124.dp
         )
-        w <= 840 -> ResponsiveMetrics(
+        w < 840 -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.MEDIUM,
+            isDesktopLayout = isDesktop,
             gridColumns = 3,
             inspirationColumns = 3,
             singleColumnMaxWidth = 700.dp,
             dockMaxWidth = 480.dp,
-            modalMaxWidth = 640.dp,
-            horizontalPadding = 24.dp,
+            modalMaxWidth = if (isDesktop) 680.dp else 640.dp,
+            horizontalPadding = if (isDesktop) 28.dp else 24.dp,
             fontScaleFactor = 1.05f,
             bottomClearanceWithFab = 172.dp,
             bottomClearanceNoFab = 124.dp
         )
         else -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.EXPANDED,
-            gridColumns = 4,
-            inspirationColumns = 4,
+            isDesktopLayout = true,
+            gridColumns = if (w >= 1024) 4 else 3,
+            inspirationColumns = if (w >= 1024) 4 else 3,
             singleColumnMaxWidth = 800.dp,
             dockMaxWidth = 520.dp,
-            modalMaxWidth = 720.dp,
-            horizontalPadding = 28.dp,
+            modalMaxWidth = if (w >= 1024) 760.dp else 720.dp,
+            horizontalPadding = if (w >= 1024) 32.dp else 28.dp,
             fontScaleFactor = 1.08f,
             bottomClearanceWithFab = 172.dp,
             bottomClearanceNoFab = 124.dp
@@ -485,8 +490,12 @@ fun DressKitTheme(
     winterThemeEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val responsive = remember(screenWidthDp) { computeResponsiveMetrics(screenWidthDp) }
+    val configuration = LocalConfiguration.current
+    val screenWidthDp = configuration.screenWidthDp
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val responsive = remember(screenWidthDp, isLandscape) {
+        computeResponsiveMetrics(screenWidthDp, isLandscape)
+    }
     val typography = remember(responsive.fontScaleFactor) {
         scaledCatalogTypography(responsive.fontScaleFactor)
     }
