@@ -602,7 +602,9 @@ function parseShopifyJsonLayer(jsonText, pageUrl, source) {
   };
 
   const currentPrice = readAmount(chosenVariant?.price) ?? readAmount(product.price) ?? readAmount(product.price_min);
-  const rawCompare = readAmount(chosenVariant?.compare_at_price) ?? readAmount(product.compare_at_price) ?? readAmount(product.compare_at_price_max);
+  const rawCompare = chosenVariant
+    ? readAmount(chosenVariant.compare_at_price)
+    : readAmount(product.compare_at_price);
   const originalPrice = validOriginal(currentPrice, rawCompare);
 
   const title = decodeHtmlEntities(product.title || '');
@@ -643,7 +645,19 @@ function extractShopifyFromHtml(html, pageUrl) {
   const shopifyCurrMatch = html.match(/Shopify\.currency\s*=\s*\{[^}]{0,120}?"active"\s*:\s*"([A-Z]{3})"/i);
   const shopifyCurrency = shopifyCurrMatch ? shopifyCurrMatch[1] : '';
 
-  for (const marker of ['"inventory_management":"shopify"', '"price_varies":', '"compare_at_price_varies":']) {
+  let urlHandle = '';
+  try {
+    const p = new URL(pageUrl).pathname || '';
+    const hm = p.match(SHOPIFY_PATH_RX);
+    if (hm && hm[2]) urlHandle = decodeURIComponent(hm[2]);
+  } catch {
+    urlHandle = '';
+  }
+  const markers = [];
+  if (urlHandle.length >= 2) markers.push(`"handle":"${urlHandle}"`);
+  markers.push('"inventory_management":"shopify"', '"price_varies":', '"compare_at_price_varies":');
+
+  for (const marker of markers) {
     const pos = html.indexOf(marker);
     if (pos < 0) continue;
     const candidate = extractEnclosingJsonObject(html, pos, 12000, 200000);
@@ -669,22 +683,49 @@ function extractShopifyFromHtml(html, pageUrl) {
   return null;
 }
 
+function foldTurkishForMatch(input) {
+  const lower = String(input || '').toLocaleLowerCase('tr-TR');
+  return lower
+    .replace(/ç/g, 'c')
+    .replace(/ğ/g, 'g')
+    .replace(/[ıİ]/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ş/g, 's')
+    .replace(/ü/g, 'u')
+    .replace(/\u0307/g, '')
+    .trim();
+}
+
 function extractIkasProductNodePrices(product, pageUrl) {
   if (!product || typeof product !== 'object') return null;
   const name = decodeHtmlEntities(product.name || product.title || '');
   const brand = decodeHtmlEntities(typeof product.brand === 'string' ? product.brand : (product.brand?.name || ''));
   const variants = Array.isArray(product.variants) ? product.variants.filter((v) => v && typeof v === 'object') : [];
 
-  const qColor = extractQueryParam(pageUrl, 'renk')?.toLocaleLowerCase('tr-TR') || null;
-  const qSize = extractQueryParam(pageUrl, 'beden')?.toLocaleLowerCase('tr-TR') || null;
+  const qVid = (extractQueryParam(pageUrl, 'vid') || '').trim() || null;
+  const qColorRaw = extractQueryParam(pageUrl, 'renk') || extractQueryParam(pageUrl, 'color');
+  const qColor = qColorRaw ? foldTurkishForMatch(qColorRaw) : null;
+  const qSizeRaw = extractQueryParam(pageUrl, 'beden') || extractQueryParam(pageUrl, 'size');
+  const qSize = qSizeRaw ? foldTurkishForMatch(qSizeRaw) : null;
+
+  const selectedValIds = new Set(
+    Array.isArray(product.selectedVariantValues)
+      ? product.selectedVariantValues
+        .map((item) => (typeof item === 'string' ? item.trim() : String(item?.id || '').trim()))
+        .filter(Boolean)
+      : []
+  );
 
   const variantMatchesQuery = (v) => {
-    const vals = Array.isArray(v.variantValues)
-      ? v.variantValues.map((x) => String(x?.name || '').toLocaleLowerCase('tr-TR')).filter(Boolean)
-      : [];
     let score = 0;
-    if (qColor && vals.some((x) => x === qColor || x.includes(qColor))) score += 2;
-    if (qSize && vals.some((x) => x === qSize)) score += 1;
+    const vid = typeof v.id === 'string' ? v.id.trim() : '';
+    if (qVid && vid && vid.toLowerCase() === qVid.toLowerCase()) score += 10;
+    const rawVals = Array.isArray(v.variantValues) ? v.variantValues.filter((x) => x && typeof x === 'object') : [];
+    const foldedNames = rawVals.map((x) => foldTurkishForMatch(x?.name || '')).filter(Boolean);
+    const valIds = new Set(rawVals.map((x) => String(x?.id || '').trim()).filter(Boolean));
+    if (qColor && foldedNames.some((x) => x === qColor || x.includes(qColor) || qColor.includes(x))) score += 3;
+    if (qSize && foldedNames.some((x) => x === qSize)) score += 2;
+    if (score === 0 && selectedValIds.size > 0 && [...valIds].some((id) => selectedValIds.has(id))) score += 1;
     return score;
   };
 
@@ -710,21 +751,22 @@ function extractIkasProductNodePrices(product, pageUrl) {
       }
       return null;
     };
+    // NEVER include `buyPrice` — in İkas schema `buyPrice` is merchant wholesale cost (Alış Fiyatı), NOT retail price!
     const campaign = numOrStr('campaignPrice');
     const discount = numOrStr('discountPrice', 'formattedDiscountPrice');
     const sell = numOrStr('sellPrice', 'formattedSellPrice');
-    const buy = numOrStr('buyPrice', 'formattedBuyPrice');
-    const allPos = [campaign, discount, sell, buy].filter((x) => x != null && x > 0);
+    const allPos = [campaign, discount, sell].filter((x) => x != null && x > 0);
     if (allPos.length === 0) return null;
     const active = Math.min(...allPos);
-    const regs = [sell, buy].filter((x) => x != null && x > 0);
-    const regular = regs.length > 0 ? Math.max(...regs) : null;
-    return { current: active, original: validOriginal(active, regular), currency: curr };
+    const isDefaultPriceList = pm.priceListId == null || String(pm.priceListId).trim() === '';
+    return { current: active, original: validOriginal(active, sell), currency: curr, isDefaultPriceList };
   };
 
   const candidates = [];
+  let orderIndex = 0;
   for (const v of variants) {
     if (v.deleted === true) continue;
+    if (v.isActive === false) continue;
     const inStock = variantStock(v) > 0 || v.sellIfOutOfStock === true;
     const queryScore = variantMatchesQuery(v);
     const pNodes = [];
@@ -732,22 +774,24 @@ function extractIkasProductNodePrices(product, pageUrl) {
     if (v.price && typeof v.price === 'object') pNodes.push(v.price);
     for (const pm of pNodes) {
       const r = readPriceMap(pm);
-      if (r) candidates.push({ ...r, inStock, queryScore });
+      if (r) candidates.push({ ...r, inStock, queryScore, orderIndex: orderIndex++ });
     }
   }
   if (product.selectedVariant?.price) {
     const r = readPriceMap(product.selectedVariant.price);
-    if (r) candidates.push({ ...r, inStock: true, queryScore: 5 });
+    if (r) candidates.push({ ...r, inStock: true, queryScore: 5, orderIndex: orderIndex++ });
   }
   if (product.price && typeof product.price === 'object') {
     const r = readPriceMap(product.price);
-    if (r) candidates.push({ ...r, inStock: true, queryScore: 1 });
+    if (r) candidates.push({ ...r, inStock: true, queryScore: 1, orderIndex: orderIndex++ });
   }
 
+  // Preserve default display variant order when match score & stock are tied (NEVER pick an outlier clearance color via min price!)
   candidates.sort((a, b) => {
     if (b.queryScore !== a.queryScore) return b.queryScore - a.queryScore;
+    if (a.isDefaultPriceList !== b.isDefaultPriceList) return a.isDefaultPriceList ? -1 : 1;
     if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
-    return a.current - b.current;
+    return a.orderIndex - b.orderIndex;
   });
 
   const best = candidates[0];
@@ -783,7 +827,19 @@ function extractIkasFromHtml(html, pageUrl) {
     urlSlug = '';
   }
 
-  // Strategy 1: Match the exact URL slug inside __NEXT_DATA__ (minified or pretty-printed, never a menu/recommended item!)
+  // Strategy 1: Standard İkas main product container `pageSpecificData` (handles large 50-variant payloads cleanly!)
+  const psdMarker = '"pageSpecificData":{';
+  const psdIdx = nextData.indexOf(psdMarker);
+  if (psdIdx >= 0) {
+    const slice = extractBalancedJsonAfter(nextData, psdIdx + psdMarker.length - 1, 1500000);
+    const prod = slice ? safeJsonParse(slice) : null;
+    if (prod && prod.variants) {
+      const extracted = extractIkasProductNodePrices(prod, pageUrl);
+      if (extracted) return extracted;
+    }
+  }
+
+  // Strategy 2: Match the exact URL slug inside __NEXT_DATA__ (minified or pretty-printed, never a menu/recommended item!)
   if (urlSlug.length >= 3) {
     const escapedSlug = urlSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const slugRx = new RegExp(`"slug"\\s*:\\s*"${escapedSlug}"`, 'g');
@@ -793,8 +849,8 @@ function extractIkasFromHtml(html, pageUrl) {
       const openBrace = nextData.lastIndexOf('{', slugPos);
       const parentPos = openBrace > 0 ? openBrace - 1 : slugPos;
       const prodJson =
-        extractEnclosingJsonObject(nextData, parentPos, 35000, 350000) ||
-        extractEnclosingJsonObject(nextData, slugPos, 35000, 350000);
+        extractEnclosingJsonObject(nextData, parentPos, 60000, 1500000) ||
+        extractEnclosingJsonObject(nextData, slugPos, 60000, 1500000);
       if (prodJson && prodJson.includes('"variants"')) {
         const prodObj = safeJsonParse(prodJson);
         const extracted = extractIkasProductNodePrices(prodObj, pageUrl);
@@ -803,11 +859,11 @@ function extractIkasFromHtml(html, pageUrl) {
     }
   }
 
-  // Strategy 2: Standard Next.js pageProps.product / productDetail
+  // Strategy 3: Standard Next.js pageProps.product / productDetail
   if (nextData.length <= 450000) {
     const root = safeJsonParse(nextData);
     const pp = root?.props?.pageProps;
-    const prod = pp?.product || pp?.productDetail || pp?.pageData?.product;
+    const prod = pp?.pageSpecificData || pp?.product || pp?.productDetail || pp?.pageData?.product;
     if (prod) {
       const extracted = extractIkasProductNodePrices(prod, pageUrl);
       if (extracted) return extracted;
@@ -816,7 +872,7 @@ function extractIkasFromHtml(html, pageUrl) {
     for (const marker of ['"productDetail":{', '"product":{']) {
       const idx = nextData.indexOf(marker);
       if (idx >= 0) {
-        const slice = extractBalancedJsonAfter(nextData, idx + marker.length - 1, 300000);
+        const slice = extractBalancedJsonAfter(nextData, idx + marker.length - 1, 600000);
         const prod = slice ? safeJsonParse(slice) : null;
         if (prod && prod.variants) {
           const extracted = extractIkasProductNodePrices(prod, pageUrl);
@@ -847,24 +903,47 @@ function extractTicimaxFromHtml(html, pageUrl) {
       if (chosen) {
         const curr = detectCurrencyCode(String(chosen.paraBirimiKodu || chosen.paraBirimi || ''), pageUrl);
         const parseField = (k) => (typeof chosen[k] === 'string' ? (parseNormalizedPrice(chosen[k], { currencyHint: curr })?.value ?? null) : null);
+        const numWithKdv = (baseKey, kdvKey) => {
+          const base = Number(chosen[baseKey]) || 0;
+          if (base <= 0) return null;
+          const kdv = Number(chosen[kdvKey]) || 0;
+          return roundPrice(base + kdv);
+        };
 
-        const discountedStr = parseField('indirimliFiyatiStr') ?? parseField('indirimliBirimFiyatiStr') ?? parseField('urunSepetFiyatiStr');
-        const regularStr = parseField('satisFiyatiStr') ?? parseField('satisBirimFiyatiStr') ?? parseField('urunFiyatiOrjinalStr') ?? parseField('piyasaFiyatiStr');
+        // CRITICAL: On Ticimax (e.g. Slatra), `indirimliFiyati` / `indirimliFiyatiStr` is often populated
+        // with an INACTIVE / stale discount value even when `indirimOrani == 0` and `urunSepetFiyatiStr == satisFiyatiStr`!
+        // `urunSepetFiyatiStr` (and `urunSepetFiyati + urunSepetFiyatiKDV`) is ALWAYS the authoritative live checkout price.
+        const sepetVal = parseField('urunSepetFiyatiStr') ?? numWithKdv('urunSepetFiyati', 'urunSepetFiyatiKDV');
+        const orjVal = parseField('urunFiyatiOrjinalStr') ?? numWithKdv('urunFiyatiOrjinal', 'urunFiyatiOrjinalKDV');
+        const satisVal = parseField('satisFiyatiStr') ?? parseField('satisBirimFiyatiStr') ?? numWithKdv('satisFiyati', 'satisKDV');
+        const indVal = parseField('indirimliFiyatiStr') ?? parseField('indirimliBirimFiyatiStr') ?? numWithKdv('indirimliFiyati', 'indirimliKDV');
+        const piyasaVal = parseField('piyasaFiyatiStr') ?? numWithKdv('piyasaFiyati', 'piyasaFiyatiKDV');
 
-        const indNum = Number(chosen.indirimliFiyati) || 0;
-        const indKdv = Number(chosen.indirimliKDV) || 0;
-        const satNum = Number(chosen.satisFiyati) || 0;
-        const satKdv = Number(chosen.satisKDV) || 0;
+        const hasExplicitIndirimOrani = Object.prototype.hasOwnProperty.call(chosen, 'indirimOrani') && chosen.indirimOrani != null;
+        const indirimOrani = Number(chosen.indirimOrani) || 0;
 
-        const discountedNum = indNum > 0 ? roundPrice(indNum + indKdv) : null;
-        const regularNum = satNum > 0 ? roundPrice(satNum + satKdv) : null;
+        let currentPrice = null;
+        if (sepetVal != null && sepetVal > 0) {
+          currentPrice = sepetVal;
+        } else if (orjVal != null && orjVal > 0) {
+          currentPrice = orjVal;
+        } else if (indVal != null && indVal > 0 && (!hasExplicitIndirimOrani || indirimOrani > 0) && (satisVal == null || indVal <= satisVal)) {
+          currentPrice = indVal;
+        } else if (satisVal != null && satisVal > 0) {
+          currentPrice = satisVal;
+        } else {
+          currentPrice = indVal;
+        }
 
-        const saleVal = discountedStr ?? discountedNum;
-        const listVal = regularStr ?? regularNum;
-        const currentPrice = (saleVal != null && saleVal > 0 && (listVal == null || saleVal <= listVal))
-          ? saleVal
-          : (listVal != null && listVal > 0 ? listVal : saleVal);
-        const originalPrice = validOriginal(currentPrice, listVal);
+        const isDiscountActive = (hasExplicitIndirimOrani && indirimOrani <= 0)
+          ? ((sepetVal != null && satisVal != null && sepetVal < satisVal - PRICE_EPSILON) ||
+              (piyasaVal != null && currentPrice != null && piyasaVal > currentPrice + PRICE_EPSILON))
+          : true;
+
+        const listCandidates = isDiscountActive && currentPrice != null
+          ? [satisVal, piyasaVal].filter((v) => v != null && v > currentPrice + PRICE_EPSILON)
+          : [];
+        const originalPrice = validOriginal(currentPrice, listCandidates.length > 0 ? Math.max(...listCandidates) : null);
 
         const title = decodeHtmlEntities(root.productName || chosen.urunAdi || '');
         const imageUrls = [];
@@ -893,20 +972,32 @@ function extractTicimaxFromHtml(html, pageUrl) {
   }
 
   // Secondary Ticimax / IdeaSoft / T-Soft variables
+  // Prefer urunSepetFiyatiStr first and NEVER trust indirimliFiyatiStr when indirimOrani is 0!
   const curr = detectCurrencyCode('', pageUrl);
-  const indM = html.match(/"(?:indirimliFiyatiStr|IndirimliFiyat|indirimliFiyat)"\s*:\s*"([^"]{1,32})"/i);
+  const hasZeroDiscountRatio = /"indirimOrani"\s*:\s*0(?:\.0+)?\b/i.test(html);
+  const sepetM = html.match(/"urunSepetFiyatiStr"\s*:\s*"([^"]{1,32})"/i);
   const satM = html.match(/"(?:satisFiyatiStr|SatisFiyati|satisFiyat)"\s*:\s*"([^"]{1,32})"/i);
-  const ppM = html.match(/(?:product_price|IndirimliFiyat|SatisFiyati)\s*[:=]\s*["']?([0-9][0-9.,]{0,12})["']?/i);
+  const indM = !hasZeroDiscountRatio
+    ? html.match(/"(?:indirimliFiyatiStr|IndirimliFiyat|indirimliFiyat)"\s*:\s*"([^"]{1,32})"/i)
+    : null;
+  const ppM = html.match(/(?:product_price|SatisFiyati)\s*[:=]\s*["']?([0-9][0-9.,]{0,12})["']?/i);
 
-  const indVal = indM ? (parseNormalizedPrice(indM[1], { currencyHint: curr })?.value ?? null) : null;
+  const sepetVal = sepetM ? (parseNormalizedPrice(sepetM[1], { currencyHint: curr })?.value ?? null) : null;
   const satVal = satM ? (parseNormalizedPrice(satM[1], { currencyHint: curr })?.value ?? null) : null;
+  const indVal = indM ? (parseNormalizedPrice(indM[1], { currencyHint: curr })?.value ?? null) : null;
   const ppVal = ppM ? (parseNormalizedPrice(ppM[1], { currencyHint: curr })?.value ?? null) : null;
 
-  const all = [indVal, satVal, ppVal].filter((x) => x != null && x > 0);
-  if (all.length > 0) {
-    const active = Math.min(...all);
-    const highList = [satVal, ppVal].filter((x) => x != null && x > 0);
-    const orig = validOriginal(active, highList.length > 0 ? Math.max(...highList) : null);
+  let active = null;
+  if (sepetVal != null) active = sepetVal;
+  else if (indVal != null && (satVal == null || indVal < satVal - PRICE_EPSILON)) active = indVal;
+  else if (satVal != null) active = satVal;
+  else active = ppVal;
+
+  const orig = (active != null && (!hasZeroDiscountRatio || (sepetVal != null && satVal != null && sepetVal < satVal - PRICE_EPSILON)))
+    ? validOriginal(active, satVal)
+    : null;
+
+  if (active != null) {
     return {
       title: '',
       brand: '',
@@ -1218,7 +1309,9 @@ function extractShopierFromHtml(html, pageUrl) {
   if (priceObjM) {
     const parsed = parseNormalizedPrice(decodeHtmlEntities(priceObjM[1]), { currencyHint: curr });
     if (parsed) {
-      const oldM = html.match(/"(?:old_price|original_price|discount_old_price|before_discount)[^"]*"\s*:\s*"?([0-9][0-9.,]{0,12})"?/i);
+      const mStart = priceObjM.index ?? 0;
+      const localWindow = html.slice(Math.max(0, mStart - 600), Math.min(html.length, mStart + priceObjM[0].length + 600));
+      const oldM = localWindow.match(/"(?:old_price|original_price|discount_old_price|before_discount)[^"]*"\s*:\s*"?([0-9][0-9.,]{0,12})"?/i);
       const oldVal = oldM ? (parseNormalizedPrice(oldM[1], { currencyHint: parsed.currency })?.value ?? null) : null;
       return {
         title: '',
@@ -1299,6 +1392,9 @@ function extractOfferPriceCandidates(offersNode, candidates, urlHint) {
   const avail = String(offersNode.availability || '');
   const inStock = !avail || /InStock|LimitedAvailability|OnlineOnly|PreOrder/i.test(avail);
   const currency = detectCurrencyCode(String(offersNode.priceCurrency || ''), urlHint);
+  const qVid = extractQueryParam(urlHint, 'vid') || extractQueryParam(urlHint, 'variant') || '';
+  const offerUrl = String(offersNode.url || '');
+  const queryMatch = Boolean(qVid && offerUrl.toLowerCase().includes(qVid.toLowerCase()));
 
   const pushVal = (rawVal, priority, isListPrice = false) => {
     if (rawVal == null) return;
@@ -1309,7 +1405,7 @@ function extractOfferPriceCandidates(offersNode, candidates, urlHint) {
       num = parseNormalizedPrice(rawVal, { currencyHint: currency })?.value ?? null;
     }
     if (num != null && num > 0) {
-      candidates.push({ value: num, currency, inStock, priority, isListPrice });
+      candidates.push({ value: num, currency, inStock, priority, isListPrice, queryMatch, orderIndex: candidates.length });
     }
   };
 
@@ -1333,7 +1429,15 @@ function extractOfferPriceCandidates(offersNode, candidates, urlHint) {
           const pt = String(spec.priceType || '');
           const isSale = /SalePrice/i.test(pt);
           const isList = /ListPrice|StrikethroughPrice|MSRP/i.test(pt);
-          candidates.push({ value: parsed, currency: specCurr, inStock, priority: isSale ? 0 : isList ? 5 : 2, isListPrice: isList });
+          candidates.push({
+            value: parsed,
+            currency: specCurr,
+            inStock,
+            priority: isSale ? 0 : isList ? 5 : 2,
+            isListPrice: isList,
+            queryMatch,
+            orderIndex: candidates.length
+          });
         }
       }
     }
@@ -1390,10 +1494,12 @@ function extractFromJsonLd(html, pageUrl) {
 
   const active = priceCandidates.filter((c) => !c.isListPrice);
   const pool = active.length > 0 ? active : priceCandidates;
+  // Preserve document/default variant order among equal-priority in-stock offers (never pick an outlier clearance color via min price!)
   pool.sort((a, b) => {
+    if (a.queryMatch !== b.queryMatch) return a.queryMatch ? -1 : 1;
     if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
     if (a.priority !== b.priority) return a.priority - b.priority;
-    return a.value - b.value;
+    return a.orderIndex - b.orderIndex;
   });
 
   const bestOffer = pool[0] || null;
@@ -1530,24 +1636,18 @@ function extractFromMetaAndMicrodata(html, pageUrl) {
 function extractFromSmartDom(html, pageUrl) {
   const currencyHint = detectCurrencyCode('', pageUrl);
 
-  const saleJsonM = html.match(/"(?:discountedPrice|discounted_price|discountPrice|salePrice|sale_price|basketPrice|campaignPrice|finalPrice|currentPrice)"\s*:\s*"?([0-9][0-9.,]{0,12})"?/i);
-  const regJsonM = html.match(/"(?:originalPrice|original_price|oldPrice|old_price|compareAtPrice|compare_at_price|regularPrice|listPrice|sellingPrice|sellPrice|unitPrice|priceAmount|displayPrice|price)"\s*:\s*"?([0-9][0-9.,]{0,12})"?/i);
+  // Do NOT run raw unanchored JSON regexes when İkas __NEXT_DATA__ or Ticimax productDetailModel is present —
+  // those contain menu/related-product JSON whose "discountPrice" would hijack the main product!
+  const hasStructuredPlatformBlob = /__NEXT_DATA__|productDetailModel/i.test(html);
+
+  const saleJsonM = !hasStructuredPlatformBlob
+    ? html.match(/"(?:discountedPrice|discounted_price|discountPrice|salePrice|sale_price|basketPrice|campaignPrice|finalPrice|currentPrice)"\s*:\s*"?([0-9][0-9.,]{0,12})"?/i)
+    : null;
+  const regJsonM = !hasStructuredPlatformBlob
+    ? html.match(/"(?:originalPrice|original_price|oldPrice|old_price|compareAtPrice|compare_at_price|regularPrice|listPrice|sellingPrice|sellPrice|unitPrice|priceAmount|displayPrice|price)"\s*:\s*"?([0-9][0-9.,]{0,12})"?/i)
+    : null;
   const saleJson = saleJsonM ? parseNormalizedPrice(saleJsonM[1], { currencyHint, minValue: 10 }) : null;
   const regJson = regJsonM ? parseNormalizedPrice(regJsonM[1], { currencyHint, minValue: 10 }) : null;
-
-  if (saleJson) {
-    return {
-      title: '',
-      brand: '',
-      colorRaw: '',
-      price: saleJson.value,
-      originalPrice: validOriginal(saleJson.value, regJson?.value ?? null),
-      currency: saleJson.currency,
-      formattedPrice: saleJson.formatted,
-      imageUrls: [],
-      source: 'store_pattern'
-    };
-  }
 
   const cleanedHtml = stripNoiseSections(html);
 
@@ -1591,25 +1691,40 @@ function extractFromSmartDom(html, pageUrl) {
       if (p1 && p2) {
         const low = p1.value <= p2.value ? p1 : p2;
         const high = p1.value > p2.value ? p1.value : p2.value;
-        scored.push({ ...low, score: 40, pairedOriginal: validOriginal(low.value, high) });
+        scored.push({ ...low, score: 40, orderIndex: scored.length, pairedOriginal: validOriginal(low.value, high) });
         continue;
       }
     }
 
     PRICE_TOKEN_RX.lastIndex = 0;
+    const tokens = [];
     let tok;
     while ((tok = PRICE_TOKEN_RX.exec(line)) !== null) {
-      const parsed = parseNormalizedPrice(tok[0], { currencyHint, minValue: 15 });
+      tokens.push(tok[0]);
+    }
+    // Handle bare 2-price discount pair lines like "₺ 1,799.00₺ 1,199.20" (e.g. Jina Markdown on İkas/Void)
+    if (tokens.length === 2 && line.length <= 42) {
+      const p1 = parseNormalizedPrice(tokens[0], { currencyHint, minValue: 15 });
+      const p2 = parseNormalizedPrice(tokens[1], { currencyHint, minValue: 15 });
+      const leftover = line.replace(tokens[0], '').replace(tokens[1], '').trim();
+      if (p1 && p2 && p2.value < p1.value - PRICE_EPSILON && p1.value <= p2.value * 5 && leftover.length <= 4) {
+        scored.push({ ...p2, score: 35, orderIndex: scored.length, pairedOriginal: validOriginal(p2.value, p1.value) });
+        continue;
+      }
+    }
+    for (const tokText of tokens) {
+      const parsed = parseNormalizedPrice(tokText, { currencyHint, minValue: 15 });
       if (!parsed) continue;
       let score = 10;
       if (/(?:indirimli|sepette|g[üu]ncel|sat[ıi][şs]|fiyat|sale|now)/i.test(line)) score += 15;
       if (/(?:eski|liste|normal|original|was)/i.test(line)) score -= 12;
-      scored.push({ ...parsed, score, pairedOriginal: null });
+      scored.push({ ...parsed, score, orderIndex: scored.length, pairedOriginal: null });
     }
   }
 
   if (scored.length > 0) {
-    scored.sort((a, b) => (b.score - a.score) || (a.value - b.value));
+    // Preserve document order (main product near top) when score is tied — never pick cheapest accessory at bottom!
+    scored.sort((a, b) => (b.score - a.score) || (a.orderIndex - b.orderIndex));
     const best = scored[0];
     const matchingStrikes = strikeCandidates.filter((v) => v > best.value + PRICE_EPSILON && v <= best.value * 5);
     const bestOrig = best.pairedOriginal ?? (matchingStrikes.length > 0 ? Math.min(...matchingStrikes) : null);
@@ -1626,6 +1741,19 @@ function extractFromSmartDom(html, pageUrl) {
     };
   }
 
+  if (saleJson) {
+    return {
+      title: '',
+      brand: '',
+      colorRaw: '',
+      price: saleJson.value,
+      originalPrice: validOriginal(saleJson.value, regJson?.value ?? null),
+      currency: saleJson.currency,
+      formattedPrice: saleJson.formatted,
+      imageUrls: [],
+      source: 'store_pattern'
+    };
+  }
   if (regJson) {
     const matchingStrikes = strikeCandidates.filter((v) => v > regJson.value + PRICE_EPSILON && v <= regJson.value * 5);
     return {
@@ -1638,19 +1766,6 @@ function extractFromSmartDom(html, pageUrl) {
       formattedPrice: regJson.formatted,
       imageUrls: [],
       source: 'store_pattern'
-    };
-  }
-  if (strikeCandidates.length > 0) {
-    return {
-      title: '',
-      brand: '',
-      colorRaw: '',
-      price: null,
-      originalPrice: Math.max(...strikeCandidates),
-      currency: currencyHint,
-      formattedPrice: '',
-      imageUrls: [],
-      source: 'smart_dom'
     };
   }
   return null;
@@ -1764,14 +1879,6 @@ export function buildFriendlyFetchMessage(result, lang = 'TR') {
       : 'This looks like a category page link; paste a single product page URL for price tracking.';
   }
   if (result.price != null && result.price > 0) {
-    const validOrig = validOriginal(result.price, result.originalPrice);
-    if (validOrig != null) {
-      const pct = calculateDiscountPercent(validOrig, result.price);
-      const oldFmt = formatPriceForCurrency(validOrig, result.currency || 'TRY');
-      return isTr
-        ? `İndirimli fiyat çekildi: ${result.formattedPrice} (Eski: ${oldFmt}, -%${pct})`
-        : `Sale price fetched: ${result.formattedPrice} (was ${oldFmt}, -${pct}%)`;
-    }
     return isTr
       ? `Ürün bilgileri ve fiyat çekildi: ${result.formattedPrice}`
       : `Product details & price fetched: ${result.formattedPrice}`;
@@ -1853,6 +1960,10 @@ export function extractMetadataFromHtml(html, pageUrl = '', { statusCode = 200 }
   let source = 'none';
   const imageUrls = [];
 
+  const authoritativeSources = new Set([
+    'trendyol_html', 'trendyol_api', 'shopify_embedded', 'shopify_json',
+    'ikas_next_data', 'ticimax', 'woocommerce', 'shopier', 'inditex_json'
+  ]);
   for (const layer of layers) {
     if (price == null && layer.price != null && layer.price > 0) {
       price = layer.price;
@@ -1860,11 +1971,17 @@ export function extractMetadataFromHtml(html, pageUrl = '', { statusCode = 200 }
       currency = layer.currency || 'TRY';
       formattedPrice = layer.formattedPrice || formatPriceForCurrency(price, currency);
       source = layer.source;
-    } else if (price != null && originalPrice == null && layer.originalPrice != null) {
-      const samePrice = layer.price == null || Math.abs(layer.price - price) <= 1.0;
-      if (samePrice) {
-        originalPrice = validOriginal(price, layer.originalPrice);
-      }
+    } else if (
+      price != null &&
+      originalPrice == null &&
+      layer.originalPrice != null &&
+      !authoritativeSources.has(source) &&
+      layer.price != null &&
+      Math.abs(layer.price - price) <= 1.0 &&
+      layer.source !== 'smart_dom' &&
+      layer.source !== 'store_pattern'
+    ) {
+      originalPrice = validOriginal(price, layer.originalPrice);
     }
     if (!title && layer.title) title = layer.title;
     if (!brand && layer.brand) brand = layer.brand;

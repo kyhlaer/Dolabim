@@ -456,7 +456,7 @@ export function applyFetchedPriceToItem(
   fetchedPrice,
   _lang = 'TR',
   nowMs = Date.now(),
-  { originalPrice: liveOriginalPrice = null, currency = '', formattedOverride = '' } = {}
+  { originalPrice: _liveOriginalPrice = null, currency = '', formattedOverride = '' } = {}
 ) {
   const newPrice = Number(fetchedPrice);
   if (!item || !Number.isFinite(newPrice) || newPrice <= 0) {
@@ -479,18 +479,22 @@ export function applyFetchedPriceToItem(
   const currentPrice = Number(item.lastCheckedPrice) > 0
     ? Number(item.lastCheckedPrice)
     : (parsePrice(item.priceText) || 0);
-  const existingRefOriginal = Math.max(Number(item.previousPrice) || 0, Number(item.originalPrice) || 0);
-  const hadActiveDiscount = Boolean(item.priceDropped) && existingRefOriginal > currentPrice + PRICE_EPSILON;
-  const baselineOriginal = hadActiveDiscount
-    ? existingRefOriginal
-    : (currentPrice > 0 ? currentPrice : newPrice);
+  const prevHistory = Array.isArray(item.priceHistory) ? item.priceHistory : [];
+  const prevPriceVal = Number(item.previousPrice) || 0;
+  const origPriceVal = Number(item.originalPrice) || 0;
 
-  const validSiteOriginal = (
-    liveOriginalPrice != null &&
-    Number.isFinite(Number(liveOriginalPrice)) &&
-    Number(liveOriginalPrice) > newPrice + PRICE_EPSILON &&
-    Number(liveOriginalPrice) < 1000000
-  ) ? Number(liveOriginalPrice) : null;
+  // Distinguish a genuine tracked price drop from a stale storefront-only crossed-out MSRP
+  const hadFakeSiteOnlyDiscount = origPriceVal > 0 && (
+    (prevHistory.length > 0 && !prevHistory.some((pt) => Number(pt?.price) > currentPrice + PRICE_EPSILON)) ||
+    (prevHistory.length === 0 && prevPriceVal <= 0)
+  );
+  const hadRealTrackedDiscount = Boolean(item.priceDropped) &&
+    !hadFakeSiteOnlyDiscount &&
+    prevPriceVal > currentPrice + PRICE_EPSILON;
+
+  const baselineOriginal = hadRealTrackedDiscount
+    ? prevPriceVal
+    : (currentPrice > 0 ? currentPrice : newPrice);
 
   const formatted = formattedOverride || formatPrice(
     newPrice,
@@ -498,88 +502,70 @@ export function applyFetchedPriceToItem(
   );
 
   let dropped = false;
-  let siteDiscountDetected = false;
   let priceIncreased = false;
   let discountEnded = false;
   let nextPriceDropped = false;
   let nextPreviousPrice = 0;
-  let nextOriginalPrice = 0;
+  const nextOriginalPrice = 0;
   let notifyFromPrice = 0;
   let status = 'unchanged';
 
   if (currentPrice > 0 && newPrice < currentPrice - PRICE_EPSILON) {
-    const refOriginal = Math.max(baselineOriginal, currentPrice, validSiteOriginal || 0);
+    const refOriginal = Math.max(baselineOriginal, currentPrice);
     dropped = true;
     status = 'dropped';
     notifyFromPrice = currentPrice;
     nextPriceDropped = newPrice < refOriginal - PRICE_EPSILON;
     nextPreviousPrice = nextPriceDropped ? refOriginal : 0;
-    nextOriginalPrice = nextPriceDropped ? refOriginal : 0;
   } else if (currentPrice > 0 && newPrice > currentPrice + PRICE_EPSILON) {
     priceIncreased = true;
     status = 'increased';
-    if (validSiteOriginal != null) {
-      const refOriginal = Math.max(validSiteOriginal, hadActiveDiscount ? baselineOriginal : 0);
-      nextPriceDropped = true;
-      nextPreviousPrice = refOriginal;
-      nextOriginalPrice = validSiteOriginal;
-      siteDiscountDetected = !item.priceDropped;
-    } else if (hadActiveDiscount && newPrice < baselineOriginal - PRICE_EPSILON) {
+    if (hadRealTrackedDiscount && newPrice < baselineOriginal - PRICE_EPSILON) {
       nextPriceDropped = true;
       nextPreviousPrice = baselineOriginal;
-      nextOriginalPrice = baselineOriginal;
     } else {
       discountEnded = Boolean(item.priceDropped);
       nextPriceDropped = false;
       nextPreviousPrice = 0;
-      nextOriginalPrice = 0;
     }
   } else {
-    if (validSiteOriginal != null) {
-      const refOriginal = Math.max(validSiteOriginal, hadActiveDiscount ? existingRefOriginal : 0);
-      nextPriceDropped = true;
-      nextPreviousPrice = refOriginal;
-      nextOriginalPrice = validSiteOriginal;
-      siteDiscountDetected = !item.priceDropped;
-      status = siteDiscountDetected ? 'dropped' : 'ok';
-      if (siteDiscountDetected) notifyFromPrice = validSiteOriginal;
-    } else {
-      const stillValidDiscount = Boolean(item.priceDropped) && existingRefOriginal > newPrice + PRICE_EPSILON;
-      discountEnded = Boolean(item.priceDropped) && !stillValidDiscount;
-      nextPriceDropped = stillValidDiscount;
-      nextPreviousPrice = stillValidDiscount ? existingRefOriginal : 0;
-      nextOriginalPrice = stillValidDiscount ? existingRefOriginal : 0;
-      status = currentPrice <= 0 ? 'ok' : 'unchanged';
-    }
+    const stillValidDiscount = hadRealTrackedDiscount && prevPriceVal > newPrice + PRICE_EPSILON;
+    discountEnded = Boolean(item.priceDropped) && !stillValidDiscount;
+    nextPriceDropped = stillValidDiscount;
+    nextPreviousPrice = stillValidDiscount ? prevPriceVal : 0;
+    status = currentPrice <= 0 ? 'ok' : 'unchanged';
   }
 
   const discountPercent = nextPriceDropped
-    ? calculateDiscountPercent(Math.max(nextPreviousPrice, nextOriginalPrice), newPrice)
+    ? calculateDiscountPercent(nextPreviousPrice, newPrice)
     : 0;
 
+  const healedCorruptedBaseline = hadFakeSiteOnlyDiscount && !nextPriceDropped && prevHistory.length <= 1;
   const lowestCandidates = [Number(item.lowestPrice) || 0, currentPrice, newPrice].filter((v) => v > 0);
-  const lowestPrice = lowestCandidates.length > 0 ? Math.min(...lowestCandidates) : newPrice;
+  const lowestPrice = healedCorruptedBaseline
+    ? newPrice
+    : (lowestCandidates.length > 0 ? Math.min(...lowestCandidates) : newPrice);
 
-  const prevHistory = Array.isArray(item.priceHistory) ? item.priceHistory : [];
-  const lastRecorded = prevHistory.length > 0 ? prevHistory[prevHistory.length - 1] : null;
+  const baseHistory = healedCorruptedBaseline ? [] : prevHistory;
+  const lastRecorded = baseHistory.length > 0 ? baseHistory[baseHistory.length - 1] : null;
   const shouldRecordPoint = !lastRecorded || Math.abs(Number(lastRecorded.price) - newPrice) > PRICE_EPSILON;
   const nextHistory = shouldRecordPoint
-    ? [...prevHistory, { price: newPrice, checkedAtMs: nowMs }].slice(-MAX_PRICE_HISTORY_POINTS)
-    : prevHistory;
+    ? [...baseHistory, { price: newPrice, checkedAtMs: nowMs }].slice(-MAX_PRICE_HISTORY_POINTS)
+    : baseHistory;
 
   const changed =
     Math.abs(newPrice - currentPrice) > PRICE_EPSILON ||
     item.priceText !== formatted ||
     Boolean(item.priceDropped) !== nextPriceDropped ||
-    Math.abs((Number(item.previousPrice) || 0) - nextPreviousPrice) > PRICE_EPSILON ||
-    Math.abs((Number(item.originalPrice) || 0) - nextOriginalPrice) > PRICE_EPSILON ||
+    Math.abs(prevPriceVal - nextPreviousPrice) > PRICE_EPSILON ||
+    Math.abs(origPriceVal - nextOriginalPrice) > PRICE_EPSILON ||
     Math.abs((Number(item.lowestPrice) || 0) - lowestPrice) > PRICE_EPSILON ||
     item.priceCheckStatus !== status ||
     Number(item.lastCheckedPrice || 0) <= 0;
 
   return {
     dropped,
-    siteDiscountDetected,
+    siteDiscountDetected: false,
     priceIncreased,
     discountEnded,
     changed,

@@ -312,10 +312,17 @@ let isCheckingWishlistPrices = false;
 let wishlistCheckProgress = null;
 
 function isWishlistItemOnSale(it) {
-  if (!it?.isWishlist) return false;
+  if (!it?.isWishlist || !it?.priceDropped) return false;
   const cur = Number(it.lastCheckedPrice) > 0 ? Number(it.lastCheckedPrice) : (parsePrice(it.priceText) || 0);
-  const orig = Math.max(Number(it.originalPrice) || 0, Number(it.previousPrice) || 0);
-  return Boolean(it.priceDropped) || (cur > 0 && orig > cur + 0.5);
+  const prev = Number(it.previousPrice) || 0;
+  const orig = Number(it.originalPrice) || 0;
+  const hist = Array.isArray(it.priceHistory) ? it.priceHistory : [];
+  const fakeSiteOnly = orig > 0 && (
+    (hist.length > 0 && !hist.some((pt) => Number(pt?.price) > cur + 0.5)) ||
+    (hist.length === 0 && prev <= 0)
+  );
+  if (fakeSiteOnly) return false;
+  return (cur > 0 && prev > cur + 0.5) || (cur <= 0 && prev > 0);
 }
 
 async function checkSingleWishlistItemPrice(targetItemId) {
@@ -1622,7 +1629,7 @@ function renderWardrobeTab() {
           const dots = (it.colors || []).slice(0, 3).map((cid) => `<span class="color-dot" style="background:${sanitizeHexColor(getColorHex(cid))};"></span>`).join('');
           const onSale = isWishlistItemOnSale(it);
           const curPriceVal = Number(it.lastCheckedPrice) > 0 ? Number(it.lastCheckedPrice) : (parsePrice(it.priceText) || 0);
-          const origPriceVal = Math.max(Number(it.originalPrice) || 0, Number(it.previousPrice) || 0);
+          const origPriceVal = onSale ? (Number(it.previousPrice) || 0) : 0;
           const hasStrikeOrig = onSale && origPriceVal > curPriceVal + 0.5;
           const dropPct = onSale && origPriceVal > 0
             ? calculateDiscountPercent(origPriceVal, curPriceVal)
@@ -2819,15 +2826,32 @@ async function openAddEditItemModal({
         const finalNotes = modalEl.querySelector('#aeNotesInput').value.trim();
 
         const parsedFinalPrice = isWish ? (parsePrice(finalPrice) || existingItem?.lastCheckedPrice || 0) : 0;
-        const effOrig = isWish && parsedFinalPrice > 0 && fetchedOriginalPrice > parsedFinalPrice + 0.5
-          ? fetchedOriginalPrice
-          : (isWish ? (Number(existingItem?.originalPrice) || 0) : 0);
-        const effPrev = isWish ? Math.max(effOrig, Number(existingItem?.previousPrice) || 0) : 0;
-        const effDropped = isWish && ((parsedFinalPrice > 0 && effOrig > parsedFinalPrice + 0.5) || Boolean(existingItem?.priceDropped));
+        const urlChanged = Boolean(
+          existingItem &&
+          normalizeProductUrl(existingItem.productUrl || '') !== normalizeProductUrl(finalUrl || '')
+        );
+        const hasValidExistingDrop = Boolean(
+          existingItem &&
+          !urlChanged &&
+          isWishlistItemOnSale(existingItem) &&
+          parsedFinalPrice > 0 &&
+          (Number(existingItem.previousPrice) || 0) > parsedFinalPrice + 0.5
+        );
+        const effOrig = 0;
+        const effPrev = isWish && hasValidExistingDrop ? (Number(existingItem.previousPrice) || 0) : 0;
+        const effDropped = isWish && hasValidExistingDrop;
+        const prevLowVal = (!urlChanged && Number(existingItem?.lowestPrice) > 0) ? Number(existingItem.lowestPrice) : 0;
         const effLowest = isWish && parsedFinalPrice > 0
-          ? (Number(existingItem?.lowestPrice) > 0 ? Math.min(Number(existingItem.lowestPrice), parsedFinalPrice) : parsedFinalPrice)
-          : (Number(existingItem?.lowestPrice) || 0);
+          ? (prevLowVal > 0 ? Math.min(prevLowVal, parsedFinalPrice) : parsedFinalPrice)
+          : prevLowVal;
         const nowSaveMs = Date.now();
+        const nextHistory = !isWish
+          ? []
+          : (urlChanged
+            ? (parsedFinalPrice > 0 ? [{ price: parsedFinalPrice, checkedAtMs: nowSaveMs }] : [])
+            : (Array.isArray(existingItem?.priceHistory) && existingItem.priceHistory.length > 0
+              ? existingItem.priceHistory
+              : (parsedFinalPrice > 0 ? [{ price: parsedFinalPrice, checkedAtMs: nowSaveMs }] : [])));
         const obj = {
           id: existingItem?.id || createId('item'),
           name: finalName,
@@ -2856,11 +2880,7 @@ async function openAddEditItemModal({
           lastPriceCheckAtMs: isWish && parsedFinalPrice > 0 ? nowSaveMs : (existingItem?.lastPriceCheckAtMs || 0),
           priceCheckStatus: isWish && effDropped ? 'dropped' : (isWish && parsedFinalPrice > 0 ? 'ok' : (existingItem?.priceCheckStatus || '')),
           priceDropped: effDropped,
-          priceHistory: isWish
-            ? (Array.isArray(existingItem?.priceHistory) && existingItem.priceHistory.length > 0
-              ? existingItem.priceHistory
-              : (parsedFinalPrice > 0 ? [{ price: parsedFinalPrice, checkedAtMs: nowSaveMs }] : []))
-            : [],
+          priceHistory: nextHistory,
           wearCount: existingItem?.wearCount || 0,
           lastWornAt: existingItem?.lastWornAt || 0,
           createdAt: existingItem?.createdAt || nowSaveMs
@@ -3013,8 +3033,8 @@ function openItemDetailModal(itemId) {
         mount.style.display = 'block';
         const hasUrl = isSafeProductUrl(cur.productUrl);
         const curPriceVal = Number(cur.lastCheckedPrice) > 0 ? Number(cur.lastCheckedPrice) : (parsePrice(cur.priceText) || 0);
-        const origPriceVal = Math.max(Number(cur.originalPrice) || 0, Number(cur.previousPrice) || 0);
         const onSale = isWishlistItemOnSale(cur);
+        const origPriceVal = onSale ? (Number(cur.previousPrice) || 0) : 0;
         const wishDropPct = onSale && origPriceVal > 0
           ? calculateDiscountPercent(origPriceVal, curPriceVal)
           : 0;
@@ -5575,7 +5595,7 @@ function renderSummaryTab() {
 
       ${wishlistItems.length > 0 ? (() => {
         const trackedCount = wishlistItems.filter((it) => isSafePublicHttpsUrl(it.productUrl)).length;
-        const droppedCount = wishlistItems.filter((it) => it.priceDropped).length;
+        const droppedCount = wishlistItems.filter((it) => isWishlistItemOnSale(it)).length;
         return `
           <div class="card">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">

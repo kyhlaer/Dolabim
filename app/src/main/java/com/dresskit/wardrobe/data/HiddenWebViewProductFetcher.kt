@@ -97,15 +97,45 @@ object HiddenWebViewProductFetcher {
             var ndEl = document.getElementById('__NEXT_DATA__');
             if (ndEl && ndEl.textContent) {
               var rawNd = ndEl.textContent.trim();
-              if (rawNd.length <= 280000) {
-                nextData = rawNd;
-              } else {
-                var slugPart = (location.pathname || '').replace(/^\/+|\/+$/g, '').split('/').pop() || '';
-                var sIdx = slugPart.length >= 3 ? rawNd.indexOf('"slug":"' + slugPart + '"') : -1;
-                if (sIdx > 0) {
-                  var fromIdx = Math.max(0, sIdx - 12000);
-                  nextData = rawNd.slice(fromIdx, Math.min(rawNd.length, sIdx + 120000));
+              try {
+                var ndObj = JSON.parse(rawNd);
+                var pp = ndObj && ndObj.props && ndObj.props.pageProps;
+                var mainProd = pp && (pp.pageSpecificData || pp.product || pp.productDetail || (pp.pageData && pp.pageData.product));
+                if (mainProd && Array.isArray(mainProd.variants)) {
+                  var leanVars = [];
+                  for (var vi = 0; vi < mainProd.variants.length && vi < 120; vi++) {
+                    var vv = mainProd.variants[vi];
+                    if (!vv || vv.deleted === true || vv.isActive === false) continue;
+                    leanVars.push({
+                      id: vv.id || '',
+                      deleted: false,
+                      isActive: vv.isActive !== false,
+                      sellIfOutOfStock: Boolean(vv.sellIfOutOfStock),
+                      prices: Array.isArray(vv.prices) ? vv.prices : [],
+                      price: vv.price || null,
+                      stocks: Array.isArray(vv.stocks) ? vv.stocks : null,
+                      stock: typeof vv.stock === 'number' ? vv.stock : null,
+                      variantValues: Array.isArray(vv.variantValues) ? vv.variantValues.map(function(x){ return x ? { id: x.id || '', name: x.name || '' } : null; }) : []
+                    });
+                  }
+                  nextData = JSON.stringify({
+                    props: {
+                      pageProps: {
+                        pageSpecificData: {
+                          name: mainProd.name || mainProd.title || '',
+                          brand: mainProd.brand || null,
+                          metaData: mainProd.metaData ? { slug: mainProd.metaData.slug || '' } : null,
+                          selectedVariantValues: mainProd.selectedVariantValues || null,
+                          variants: leanVars
+                        }
+                      }
+                    }
+                  });
+                } else if (rawNd.length <= 280000) {
+                  nextData = rawNd;
                 }
+              } catch (eNd) {
+                if (rawNd.length <= 280000) nextData = rawNd;
               }
             }
 
@@ -473,8 +503,12 @@ object HiddenWebViewProductFetcher {
 
         var parsed = PriceExtractionEngine.extractMetadataFromHtml(sb.toString(), resolvedUrl)
 
-        // If DOM captured explicit strikethrough originalPrice and parser didn't already get one, attach it cleanly
-        if (parsed.price != null && parsed.originalPrice == null && origArr != null) {
+        // Only attach DOM strikethrough originalPrice when price came from a heuristic/non-authoritative layer
+        val authoritativeSources = setOf(
+            "trendyol_html", "trendyol_api", "shopify_embedded", "shopify_json",
+            "ikas_next_data", "ticimax", "woocommerce", "shopier", "inditex_json"
+        )
+        if (parsed.price != null && parsed.originalPrice == null && origArr != null && parsed.source !in authoritativeSources) {
             for (i in 0 until origArr.length()) {
                 val rawOrig = origArr.optString(i, "")
                 val p = PriceExtractionEngine.parseNormalizedPrice(rawOrig, currencyHint = parsed.currency)?.value

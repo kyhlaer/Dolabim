@@ -428,10 +428,10 @@ fun PaletteStatsScreen(
                             wishlistItems.sumOf { PriceTrackerService.parsePrice(it.priceText) ?: 0.0 }
                         }
                         val trackedCount = remember(wishlistItems) {
-                            wishlistItems.count { PriceTrackerService.isSafeHttpsUrl(it.productUrl) }
+                            wishlistItems.count { PriceTrackerService.isSafeProductUrl(it.productUrl) }
                         }
                         val droppedCount = remember(wishlistItems) {
-                            wishlistItems.count { it.priceDropped }
+                            wishlistItems.count { it.isOnSale }
                         }
                         Surface(
                             shape = RoundedCornerShape(cardCorner),

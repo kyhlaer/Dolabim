@@ -982,9 +982,11 @@ object PriceExtractionEngine {
         val currentPrice = readShopifyAmount(chosenVariant?.get("price"))
             ?: readShopifyAmount(product["price"])
             ?: readShopifyAmount(product["price_min"])
-        val rawCompare = readShopifyAmount(chosenVariant?.get("compare_at_price"))
-            ?: readShopifyAmount(product["compare_at_price"])
-            ?: readShopifyAmount(product["compare_at_price_max"])
+        val rawCompare = if (chosenVariant != null) {
+            readShopifyAmount(chosenVariant["compare_at_price"])
+        } else {
+            readShopifyAmount(product["compare_at_price"])
+        }
         val originalPrice = validOriginal(currentPrice, rawCompare)
 
         val title = decodeHtmlEntities((product["title"] as? String) ?: "")
@@ -1032,12 +1034,17 @@ object PriceExtractionEngine {
         val shopifyCurrency = Regex("""Shopify\.currency\s*=\s*\{[^}]{0,120}?"active"\s*:\s*"([A-Z]{3})"""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1) ?: ""
 
-        // 1. Embedded Shopify product JSON (e.g. window.ShopifyAnalytics / product JSON script)
-        val markers = listOf(
-            "\"inventory_management\":\"shopify\"",
-            "\"price_varies\":",
-            "\"compare_at_price_varies\":"
-        )
+        // 1. Embedded Shopify product JSON — prefer exact URL product handle first so related cards never hijack!
+        val urlHandle = runCatching {
+            val p = URI(pageUrl).rawPath.orEmpty()
+            SHOPIFY_PATH_RX.find(p)?.groupValues?.get(2)?.let { URLDecoder.decode(it, "UTF-8") }
+        }.getOrNull().orEmpty()
+        val markers = buildList {
+            if (urlHandle.length >= 2) add("\"handle\":\"$urlHandle\"")
+            add("\"inventory_management\":\"shopify\"")
+            add("\"price_varies\":")
+            add("\"compare_at_price_varies\":")
+        }
         for (marker in markers) {
             val pos = html.indexOf(marker)
             if (pos < 0) continue
@@ -1076,6 +1083,25 @@ object PriceExtractionEngine {
     // 8. Layer 2b — İkas Extractor (__NEXT_DATA__ main product matching)
     // -----------------------------------------------------------------------
 
+    private fun foldTurkishForMatch(input: String): String {
+        if (input.isEmpty()) return ""
+        val lower = input.lowercase(Locale("tr", "TR"))
+        val sb = StringBuilder(lower.length)
+        for (ch in lower) {
+            when (ch) {
+                'ç' -> sb.append('c')
+                'ğ' -> sb.append('g')
+                'ı', 'İ' -> sb.append('i')
+                'ö' -> sb.append('o')
+                'ş' -> sb.append('s')
+                'ü' -> sb.append('u')
+                '\u0307' -> Unit // strip combining dot above from Turkish İ lowercase
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString().trim()
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun extractIkasProductNodePrices(
         product: Map<String, Any?>,
@@ -1090,16 +1116,32 @@ object PriceExtractionEngine {
             }
         )
         val variants = (product["variants"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> }.orEmpty()
-        val qColor = extractQueryParam(pageUrl, "renk")?.lowercase(Locale("tr", "TR"))
-        val qSize = extractQueryParam(pageUrl, "beden")?.lowercase(Locale("tr", "TR"))
+        val qVid = extractQueryParam(pageUrl, "vid")?.trim()?.takeIf { it.isNotEmpty() }
+        val qColor = (extractQueryParam(pageUrl, "renk") ?: extractQueryParam(pageUrl, "color"))
+            ?.let { foldTurkishForMatch(it) }?.takeIf { it.isNotEmpty() }
+        val qSize = (extractQueryParam(pageUrl, "beden") ?: extractQueryParam(pageUrl, "size"))
+            ?.let { foldTurkishForMatch(it) }?.takeIf { it.isNotEmpty() }
+
+        val selectedValIds = (product["selectedVariantValues"] as? List<*>)?.mapNotNull { item ->
+            when (item) {
+                is String -> item.trim().takeIf { it.isNotEmpty() }
+                is Map<*, *> -> (item["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+        }?.toSet().orEmpty()
 
         fun variantMatchesQuery(v: Map<String, Any?>): Int {
-            val vals = (v["variantValues"] as? List<*>)?.mapNotNull {
-                ((it as? Map<*, *>)?.get("name") as? String)?.lowercase(Locale("tr", "TR"))
-            }.orEmpty()
             var score = 0
-            if (qColor != null && vals.any { it == qColor || it.contains(qColor) }) score += 2
-            if (qSize != null && vals.any { it == qSize }) score += 1
+            val vid = (v["id"] as? String)?.trim()
+            if (qVid != null && vid != null && vid.equals(qVid, ignoreCase = true)) {
+                score += 10
+            }
+            val rawVals = (v["variantValues"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+            val foldedNames = rawVals.mapNotNull { (it["name"] as? String)?.let { n -> foldTurkishForMatch(n) } }
+            val valIds = rawVals.mapNotNull { (it["id"] as? String)?.trim() }.toSet()
+            if (qColor != null && foldedNames.any { it == qColor || it.contains(qColor) || qColor.contains(it) }) score += 3
+            if (qSize != null && foldedNames.any { it == qSize }) score += 2
+            if (score == 0 && selectedValIds.isNotEmpty() && valIds.any { it in selectedValIds }) score += 1
             return score
         }
 
@@ -1111,7 +1153,7 @@ object PriceExtractionEngine {
             return (v["stock"] as? Number)?.toDouble() ?: 1.0
         }
 
-        fun readPriceMap(pm: Map<String, Any?>): Triple<Double, Double?, String>? {
+        fun readPriceMap(pm: Map<String, Any?>): Pair<Triple<Double, Double?, String>, Boolean>? {
             val curr = detectCurrencyCode(
                 (pm["currencyCode"] as? String)
                     ?: (pm["currency"] as? String)
@@ -1133,15 +1175,15 @@ object PriceExtractionEngine {
                 return null
             }
 
+            // NEVER include `buyPrice` — in İkas schema `buyPrice` is merchant wholesale cost (Alış Fiyatı), NOT retail price!
             val campaign = numOrStr("campaignPrice")
             val discount = numOrStr("discountPrice", "formattedDiscountPrice")
             val sell = numOrStr("sellPrice", "formattedSellPrice")
-            val buy = numOrStr("buyPrice", "formattedBuyPrice")
 
-            val active = listOfNotNull(campaign, discount, sell, buy).minOrNull() ?: return null
-            val regular = listOfNotNull(sell, buy).maxOrNull()
-            val orig = validOriginal(active, regular)
-            return Triple(active, orig, curr)
+            val active = listOfNotNull(campaign, discount, sell).minOrNull() ?: return null
+            val orig = validOriginal(active, sell)
+            val isDefaultList = pm["priceListId"] == null || (pm["priceListId"] as? String).isNullOrBlank()
+            return Triple(active, orig, curr) to isDefaultList
         }
 
         data class IkasCandidate(
@@ -1149,41 +1191,50 @@ object PriceExtractionEngine {
             val original: Double?,
             val currency: String,
             val inStock: Boolean,
-            val queryScore: Int
+            val queryScore: Int,
+            val isDefaultPriceList: Boolean,
+            val orderIndex: Int
         )
 
         val candidates = mutableListOf<IkasCandidate>()
+        var orderIdx = 0
         for (v in variants) {
             if ((v["deleted"] as? Boolean) == true) continue
+            if ((v["isActive"] as? Boolean) == false) continue
             val inStock = variantStock(v) > 0.0 || (v["sellIfOutOfStock"] as? Boolean) == true
             val qScore = variantMatchesQuery(v)
             val priceNodes = mutableListOf<Map<String, Any?>>()
             (v["prices"] as? List<*>)?.forEach { (it as? Map<String, Any?>)?.let { pm -> priceNodes.add(pm) } }
             (v["price"] as? Map<String, Any?>)?.let { priceNodes.add(it) }
             for (pm in priceNodes) {
-                val (cur, orig, curr) = readPriceMap(pm) ?: continue
-                candidates.add(IkasCandidate(cur, orig, curr, inStock, qScore))
+                val (triple, isDefaultList) = readPriceMap(pm) ?: continue
+                val (cur, orig, curr) = triple
+                candidates.add(IkasCandidate(cur, orig, curr, inStock, qScore, isDefaultList, orderIdx++))
             }
         }
 
         // Also check direct product.price / product.selectedVariant.price
         (product["selectedVariant"] as? Map<String, Any?>)?.let { sv ->
             (sv["price"] as? Map<String, Any?>)?.let { pm ->
-                readPriceMap(pm)?.let { (cur, orig, curr) ->
-                    candidates.add(IkasCandidate(cur, orig, curr, true, 5))
+                readPriceMap(pm)?.let { (triple, isDefaultList) ->
+                    val (cur, orig, curr) = triple
+                    candidates.add(IkasCandidate(cur, orig, curr, true, 5, isDefaultList, orderIdx++))
                 }
             }
         }
         (product["price"] as? Map<String, Any?>)?.let { pm ->
-            readPriceMap(pm)?.let { (cur, orig, curr) ->
-                candidates.add(IkasCandidate(cur, orig, curr, true, 1))
+            readPriceMap(pm)?.let { (triple, isDefaultList) ->
+                val (cur, orig, curr) = triple
+                candidates.add(IkasCandidate(cur, orig, curr, true, 1, isDefaultList, orderIdx++))
             }
         }
 
+        // Preserve default display variant order when match score & stock are tied (NEVER pick an outlier clearance color via min price!)
         val best = candidates.sortedWith(
             compareByDescending<IkasCandidate> { it.queryScore }
+                .thenByDescending { it.isDefaultPriceList }
                 .thenByDescending { it.inStock }
-                .thenBy { it.current }
+                .thenBy { it.orderIndex }
         ).firstOrNull() ?: return null
 
         return LayerExtraction(
@@ -1209,20 +1260,31 @@ object PriceExtractionEngine {
             html.contains("myikas.com", ignoreCase = true)
         if (!isIkasSignal) return null
 
-        // Strategy 1: Match the exact URL path slug inside __NEXT_DATA__ so we NEVER pick a menu/related item!
         val urlPath = runCatching { URI(pageUrl).rawPath }.getOrNull().orEmpty()
         val urlSlug = urlPath.trim('/').split('/').lastOrNull()
             ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
             .orEmpty()
 
+        // Strategy 1: Standard İkas main product container `pageSpecificData` (handles large 50-variant payloads cleanly!)
+        val psdMarker = "\"pageSpecificData\":{"
+        val psdIdx = nextData.indexOf(psdMarker)
+        if (psdIdx >= 0) {
+            val slice = extractBalancedJsonAfter(nextData, psdIdx + psdMarker.length - 1, maxLen = 1_500_000)
+            val prodMap = slice?.let { parseJson(it) as? Map<String, Any?> }
+            if (prodMap != null && prodMap.containsKey("variants")) {
+                extractIkasProductNodePrices(prodMap, pageUrl)?.let { return it }
+            }
+        }
+
+        // Strategy 2: Match the exact URL path slug inside __NEXT_DATA__ so we NEVER pick a menu/related item!
         if (urlSlug.length >= 3) {
             val slugRx = Regex(""""slug"\s*:\s*"${Regex.escape(urlSlug)}"""")
             for (slugMatch in slugRx.findAll(nextData)) {
                 val slugPos = slugMatch.range.first
                 val mIdx = nextData.lastIndexOf('{', slugPos)
                 val parentSearchPos = (mIdx - 1).coerceAtLeast(0)
-                val prodJson = extractEnclosingJsonObject(nextData, parentSearchPos, maxBackScan = 35_000, maxObjLen = 350_000)
-                    ?: extractEnclosingJsonObject(nextData, slugPos, maxBackScan = 35_000, maxObjLen = 350_000)
+                val prodJson = extractEnclosingJsonObject(nextData, parentSearchPos, maxBackScan = 60_000, maxObjLen = 1_500_000)
+                    ?: extractEnclosingJsonObject(nextData, slugPos, maxBackScan = 60_000, maxObjLen = 1_500_000)
                 if (prodJson != null && prodJson.contains("\"variants\"")) {
                     val prodMap = parseJson(prodJson) as? Map<String, Any?>
                     if (prodMap != null) {
@@ -1232,22 +1294,22 @@ object PriceExtractionEngine {
             }
         }
 
-        // Strategy 2: Standard Next.js pageProps.product / productDetail / pageData.product
+        // Strategy 3: Standard Next.js pageProps.product / productDetail / pageData.product
         if (nextData.length <= 450_000) {
             val root = parseJson(nextData) as? Map<String, Any?>
             val pageProps = (root?.get("props") as? Map<String, Any?>)?.get("pageProps") as? Map<String, Any?>
-            val directProduct = (pageProps?.get("product") as? Map<String, Any?>)
+            val directProduct = (pageProps?.get("pageSpecificData") as? Map<String, Any?>)
+                ?: (pageProps?.get("product") as? Map<String, Any?>)
                 ?: (pageProps?.get("productDetail") as? Map<String, Any?>)
                 ?: ((pageProps?.get("pageData") as? Map<String, Any?>)?.get("product") as? Map<String, Any?>)
             if (directProduct != null) {
                 extractIkasProductNodePrices(directProduct, pageUrl)?.let { return it }
             }
         } else {
-            // Fast targeted slice for large __NEXT_DATA__ payloads
             for (marker in listOf("\"productDetail\":{", "\"product\":{")) {
                 val mIdx = nextData.indexOf(marker)
                 if (mIdx >= 0) {
-                    val slice = extractBalancedJsonAfter(nextData, mIdx + marker.length - 1, maxLen = 300_000)
+                    val slice = extractBalancedJsonAfter(nextData, mIdx + marker.length - 1, maxLen = 600_000)
                     val prodMap = slice?.let { parseJson(it) as? Map<String, Any?> }
                     if (prodMap != null && prodMap.containsKey("variants")) {
                         extractIkasProductNodePrices(prodMap, pageUrl)?.let { return it }
@@ -1292,32 +1354,48 @@ object PriceExtractionEngine {
                     return parseNormalizedPrice(s, currencyHint = curr)?.value
                 }
 
-                // Ticimax *Str fields are VAT-inclusive retail prices!
-                val discountedStr = parseField("indirimliFiyatiStr")
-                    ?: parseField("indirimliBirimFiyatiStr")
-                    ?: parseField("urunSepetFiyatiStr")
-                val regularStr = parseField("satisFiyatiStr")
-                    ?: parseField("satisBirimFiyatiStr")
-                    ?: parseField("urunFiyatiOrjinalStr")
-                    ?: parseField("piyasaFiyatiStr")
-
-                // Numeric fallback (Ticimax stores ex-VAT in satisFiyati/indirimliFiyati + satisKDV/indirimliKDV)
-                val indNum = ((chosen["indirimliFiyati"] as? Number)?.toDouble() ?: 0.0)
-                val indKdv = ((chosen["indirimliKDV"] as? Number)?.toDouble() ?: 0.0)
-                val satNum = ((chosen["satisFiyati"] as? Number)?.toDouble() ?: 0.0)
-                val satKdv = ((chosen["satisKDV"] as? Number)?.toDouble() ?: 0.0)
-
-                val discountedNum = if (indNum > 0.0) roundPrice(indNum + indKdv) else null
-                val regularNum = if (satNum > 0.0) roundPrice(satNum + satKdv) else null
-
-                val saleVal = discountedStr ?: discountedNum
-                val listVal = regularStr ?: regularNum
-                val currentPrice = when {
-                    saleVal != null && saleVal > 0.0 && (listVal == null || saleVal <= listVal) -> saleVal
-                    listVal != null && listVal > 0.0 -> listVal
-                    else -> saleVal
+                fun numWithKdv(baseKey: String, kdvKey: String): Double? {
+                    val base = (chosen[baseKey] as? Number)?.toDouble() ?: 0.0
+                    if (base <= 0.0) return null
+                    val kdv = (chosen[kdvKey] as? Number)?.toDouble() ?: 0.0
+                    return roundPrice(base + kdv)
                 }
-                val originalPrice = validOriginal(currentPrice, listVal)
+
+                // Ticimax *Str fields are VAT-inclusive retail prices!
+                // CRITICAL: On Ticimax (e.g. Slatra), `indirimliFiyati` / `indirimliFiyatiStr` is often populated
+                // with an INACTIVE / stale discount value even when `indirimOrani == 0` and `urunSepetFiyatiStr == satisFiyatiStr`!
+                // `urunSepetFiyatiStr` (and `urunSepetFiyati + urunSepetFiyatiKDV`) is ALWAYS the authoritative live checkout price.
+                val sepetVal = parseField("urunSepetFiyatiStr") ?: numWithKdv("urunSepetFiyati", "urunSepetFiyatiKDV")
+                val orjVal = parseField("urunFiyatiOrjinalStr") ?: numWithKdv("urunFiyatiOrjinal", "urunFiyatiOrjinalKDV")
+                val satisVal = parseField("satisFiyatiStr") ?: parseField("satisBirimFiyatiStr") ?: numWithKdv("satisFiyati", "satisKDV")
+                val indVal = parseField("indirimliFiyatiStr") ?: parseField("indirimliBirimFiyatiStr") ?: numWithKdv("indirimliFiyati", "indirimliKDV")
+                val piyasaVal = parseField("piyasaFiyatiStr") ?: numWithKdv("piyasaFiyati", "piyasaFiyatiKDV")
+
+                val hasExplicitIndirimOrani = chosen.containsKey("indirimOrani") && chosen["indirimOrani"] != null
+                val indirimOrani = (chosen["indirimOrani"] as? Number)?.toDouble() ?: 0.0
+
+                val currentPrice = when {
+                    sepetVal != null && sepetVal > 0.0 -> sepetVal
+                    orjVal != null && orjVal > 0.0 -> orjVal
+                    indVal != null && indVal > 0.0 && (!hasExplicitIndirimOrani || indirimOrani > 0.0) &&
+                        (satisVal == null || indVal <= satisVal) -> indVal
+                    satisVal != null && satisVal > 0.0 -> satisVal
+                    else -> indVal
+                }
+
+                val isDiscountActive = when {
+                    hasExplicitIndirimOrani && indirimOrani <= 0.0 -> {
+                        (sepetVal != null && satisVal != null && sepetVal < satisVal - PRICE_EPSILON) ||
+                            (piyasaVal != null && currentPrice != null && piyasaVal > currentPrice + PRICE_EPSILON)
+                    }
+                    else -> true
+                }
+                val listCandidate = if (isDiscountActive && currentPrice != null) {
+                    listOfNotNull(satisVal, piyasaVal).filter { it > currentPrice + PRICE_EPSILON }.maxOrNull()
+                } else {
+                    null
+                }
+                val originalPrice = validOriginal(currentPrice, listCandidate)
 
                 val title = decodeHtmlEntities(
                     (root["productName"] as? String)
@@ -1347,16 +1425,33 @@ object PriceExtractionEngine {
         }
 
         // Secondary Ticimax / IdeaSoft / T-Soft DOM & inline variable signals
+        // Prefer urunSepetFiyatiStr first and NEVER trust indirimliFiyatiStr when indirimOrani is 0!
         val curr = detectCurrencyCode("", urlHint = pageUrl)
-        val indStr = Regex(""""(?:indirimliFiyatiStr|IndirimliFiyat|indirimliFiyat)"\s*:\s*"([^"]{1,32})"""", RegexOption.IGNORE_CASE)
+        val hasZeroDiscountRatio = Regex(""""indirimOrani"\s*:\s*0(?:\.0+)?\b""", RegexOption.IGNORE_CASE).containsMatchIn(html)
+        val sepetStr = Regex(""""urunSepetFiyatiStr"\s*:\s*"([^"]{1,32})"""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1)?.let { parseNormalizedPrice(it, currencyHint = curr)?.value }
         val satStr = Regex(""""(?:satisFiyatiStr|SatisFiyati|satisFiyat)"\s*:\s*"([^"]{1,32})"""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1)?.let { parseNormalizedPrice(it, currencyHint = curr)?.value }
-        val prodPriceJs = Regex("""(?:product_price|IndirimliFiyat|SatisFiyati)\s*[:=]\s*["']?([0-9][0-9.,]{0,12})["']?""", RegexOption.IGNORE_CASE)
+        val indStr = if (!hasZeroDiscountRatio) {
+            Regex(""""(?:indirimliFiyatiStr|IndirimliFiyat|indirimliFiyat)"\s*:\s*"([^"]{1,32})"""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.get(1)?.let { parseNormalizedPrice(it, currencyHint = curr)?.value }
+        } else null
+        val prodPriceJs = Regex("""(?:product_price|SatisFiyati)\s*[:=]\s*["']?([0-9][0-9.,]{0,12})["']?""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1)?.let { parseNormalizedPrice(it, currencyHint = curr)?.value }
 
-        val active = listOfNotNull(indStr, satStr, prodPriceJs).minOrNull()
-        val orig = validOriginal(active, listOfNotNull(satStr, prodPriceJs).maxOrNull())
+        val active = when {
+            sepetStr != null -> sepetStr
+            indStr != null && (satStr == null || indStr < satStr - PRICE_EPSILON) -> indStr
+            satStr != null -> satStr
+            else -> prodPriceJs
+        }
+        val orig = if (active != null && !hasZeroDiscountRatio) {
+            validOriginal(active, satStr)
+        } else if (active != null && sepetStr != null && satStr != null && sepetStr < satStr - PRICE_EPSILON) {
+            validOriginal(active, satStr)
+        } else {
+            null
+        }
         if (active != null) {
             return LayerExtraction(
                 price = active,
@@ -1697,10 +1792,13 @@ object PriceExtractionEngine {
         if (priceObjMatch != null) {
             val parsed = parseNormalizedPrice(decodeHtmlEntities(priceObjMatch.groupValues[1]), currencyHint = curr)
             if (parsed != null) {
+                val winStart = (priceObjMatch.range.first - 600).coerceAtLeast(0)
+                val winEnd = (priceObjMatch.range.last + 600).coerceAtMost(html.length)
+                val localWindow = html.substring(winStart, winEnd)
                 val oldMatch = Regex(
                     """"(?:old_price|original_price|discount_old_price|before_discount)[^"]*"\s*:\s*"?([0-9][0-9.,]{0,12})"?""",
                     RegexOption.IGNORE_CASE
-                ).find(html)
+                ).find(localWindow)
                 val oldVal = oldMatch?.groupValues?.get(1)?.let { parseNormalizedPrice(it, currencyHint = parsed.currency)?.value }
                 return LayerExtraction(
                     price = parsed.value,
@@ -1748,7 +1846,9 @@ object PriceExtractionEngine {
         val currency: String,
         val inStock: Boolean,
         val priority: Int,
-        val isListPrice: Boolean = false
+        val isListPrice: Boolean = false,
+        val queryMatch: Boolean = false,
+        val orderIndex: Int = 0
     )
 
     private fun extractImagesFromJsonLdField(node: Any?, pageUrl: String, out: MutableList<String>) {
@@ -1773,6 +1873,7 @@ object PriceExtractionEngine {
     }
 
     private fun extractOfferCandidates(node: Any?, candidates: MutableList<OfferCandidate>, urlHint: String) {
+        val qVid = extractQueryParam(urlHint, "vid") ?: extractQueryParam(urlHint, "variant")
         when (node) {
             is List<*> -> node.forEach { extractOfferCandidates(it, candidates, urlHint) }
             is Map<*, *> -> {
@@ -1787,6 +1888,8 @@ object PriceExtractionEngine {
                 val inStock = avail.isEmpty() ||
                     Regex("""InStock|LimitedAvailability|OnlineOnly|PreOrder""", RegexOption.IGNORE_CASE).containsMatchIn(avail)
                 val currency = detectCurrencyCode((node["priceCurrency"] as? String) ?: "", urlHint = urlHint)
+                val offerUrl = (node["url"] as? String).orEmpty()
+                val queryMatch = qVid != null && qVid.isNotEmpty() && offerUrl.contains(qVid, ignoreCase = true)
 
                 fun pushVal(rawVal: Any?, priority: Int, isListPrice: Boolean = false) {
                     val num = when (rawVal) {
@@ -1795,7 +1898,17 @@ object PriceExtractionEngine {
                         else -> null
                     }
                     if (num != null && num > 0.0) {
-                        candidates.add(OfferCandidate(num, currency, inStock, priority, isListPrice))
+                        candidates.add(
+                            OfferCandidate(
+                                value = num,
+                                currency = currency,
+                                inStock = inStock,
+                                priority = priority,
+                                isListPrice = isListPrice,
+                                queryMatch = queryMatch,
+                                orderIndex = candidates.size
+                            )
+                        )
                     }
                 }
 
@@ -1831,7 +1944,9 @@ object PriceExtractionEngine {
                                 currency = specCurr,
                                 inStock = inStock,
                                 priority = if (isSale) 0 else if (isList) 5 else 2,
-                                isListPrice = isList
+                                isListPrice = isList,
+                                queryMatch = queryMatch,
+                                orderIndex = candidates.size
                             )
                         )
                     }
@@ -1903,10 +2018,12 @@ object PriceExtractionEngine {
         }
 
         val activeCandidates = priceCandidates.filterNot { it.isListPrice }.ifEmpty { priceCandidates }
+        // Preserve document/default variant order among equal-priority in-stock offers (never pick an outlier clearance color via min price!)
         val bestOffer = activeCandidates.sortedWith(
-            compareByDescending<OfferCandidate> { it.inStock }
+            compareByDescending<OfferCandidate> { it.queryMatch }
+                .thenByDescending { it.inStock }
                 .thenBy { it.priority }
-                .thenBy { it.value }
+                .thenBy { it.orderIndex }
         ).firstOrNull()
 
         val listPriceCandidate = priceCandidates.filter { it.isListPrice }.maxByOrNull { it.value }?.value
@@ -2058,7 +2175,11 @@ object PriceExtractionEngine {
     private fun extractFromSmartDom(html: String, pageUrl: String): LayerExtraction? {
         val currencyHint = detectCurrencyCode("", urlHint = pageUrl)
 
-        // 1. Embedded generic JSON keys (sale/discounted preferred over regular)
+        // Do NOT run raw unanchored JSON regexes when İkas __NEXT_DATA__ or Ticimax productDetailModel is present —
+        // those contain menu/related-product JSON whose "discountPrice" would hijack the main product!
+        val hasStructuredPlatformBlob = html.contains("__NEXT_DATA__", ignoreCase = true) ||
+            html.contains("productDetailModel", ignoreCase = true)
+
         val saleJsonRx = Regex(
             """"(?:discountedPrice|discounted_price|discountPrice|salePrice|sale_price|basketPrice|campaignPrice|finalPrice|currentPrice)"\s*:\s*"?([0-9][0-9.,]{0,12})"?""",
             RegexOption.IGNORE_CASE
@@ -2067,25 +2188,20 @@ object PriceExtractionEngine {
             """"(?:originalPrice|original_price|oldPrice|old_price|compareAtPrice|compare_at_price|regularPrice|listPrice|sellingPrice|sellPrice|unitPrice|priceAmount|displayPrice|price)"\s*:\s*"?([0-9][0-9.,]{0,12})"?""",
             RegexOption.IGNORE_CASE
         )
-        val saleJson = saleJsonRx.find(html)?.groupValues?.get(1)?.let {
-            parseNormalizedPrice(it, currencyHint = currencyHint, minValue = 10.0)
-        }
-        val regJson = regularJsonRx.find(html)?.groupValues?.get(1)?.let {
-            parseNormalizedPrice(it, currencyHint = currencyHint, minValue = 10.0)
-        }
-        if (saleJson != null) {
-            return LayerExtraction(
-                price = saleJson.value,
-                originalPrice = validOriginal(saleJson.value, regJson?.value),
-                currency = saleJson.currency,
-                formattedPrice = saleJson.formatted,
-                source = "store_pattern"
-            )
-        }
+        val saleJson = if (!hasStructuredPlatformBlob) {
+            saleJsonRx.find(html)?.groupValues?.get(1)?.let {
+                parseNormalizedPrice(it, currencyHint = currencyHint, minValue = 10.0)
+            }
+        } else null
+        val regJson = if (!hasStructuredPlatformBlob) {
+            regularJsonRx.find(html)?.groupValues?.get(1)?.let {
+                parseNormalizedPrice(it, currencyHint = currencyHint, minValue = 10.0)
+            }
+        } else null
 
         val cleanedHtml = stripNoiseSections(html)
 
-        // 2. Collect strikethrough / old-price candidates BEFORE stripping them
+        // 1. Collect strikethrough / old-price candidates BEFORE stripping them
         val strikeCandidates = mutableListOf<Double>()
         val strikeBlockRxes = listOf(
             Regex("""<(?:del|s|strike)\b[^>]*>([\s\S]{1,120}?)</(?:del|s|strike)>""", RegexOption.IGNORE_CASE),
@@ -2107,7 +2223,7 @@ object PriceExtractionEngine {
             }
         }
 
-        // 3. Remove strikethrough elements & flatten to visible lines
+        // 2. Remove strikethrough elements & flatten to visible lines
         val activeOnlyText = cleanedHtml
             .replace(Regex("""<(?:del|s|strike)\b[^>]*>[\s\S]*?</(?:del|s|strike)>""", RegexOption.IGNORE_CASE), " ")
             .replace(
@@ -2120,7 +2236,7 @@ object PriceExtractionEngine {
             .replace(Regex("""~~[^~]{1,60}~~"""), " ")
             .replace(Regex("""<[^>]+>"""), "\n")
 
-        data class ScoredPrice(val p: NormalizedPrice, val score: Int, val pairedOriginal: Double? = null)
+        data class ScoredPrice(val p: NormalizedPrice, val score: Int, val orderIndex: Int, val pairedOriginal: Double? = null)
         val scored = mutableListOf<ScoredPrice>()
 
         for (rawLine in activeOnlyText.split('\n')) {
@@ -2136,22 +2252,34 @@ object PriceExtractionEngine {
                 if (p1 != null && p2 != null) {
                     val low = if (p1.value <= p2.value) p1 else p2
                     val high = if (p1.value > p2.value) p1.value else p2.value
-                    scored.add(ScoredPrice(low, 40, validOriginal(low.value, high)))
+                    scored.add(ScoredPrice(low, 40, scored.size, validOriginal(low.value, high)))
                     continue
                 }
             }
 
-            for (tok in PRICE_TOKEN_RX.findAll(line)) {
+            val tokens = PRICE_TOKEN_RX.findAll(line).toList()
+            // Handle bare 2-price discount pair lines like "₺ 1,799.00₺ 1,199.20" (e.g. Jina Markdown on İkas/Void)
+            if (tokens.size == 2 && line.length <= 42) {
+                val p1 = parseNormalizedPrice(tokens[0].value, currencyHint = currencyHint, minValue = 15.0)
+                val p2 = parseNormalizedPrice(tokens[1].value, currencyHint = currencyHint, minValue = 15.0)
+                val leftover = line.replace(tokens[0].value, "").replace(tokens[1].value, "").trim()
+                if (p1 != null && p2 != null && p2.value < p1.value - PRICE_EPSILON && p1.value <= p2.value * 5.0 && leftover.length <= 4) {
+                    scored.add(ScoredPrice(p2, 35, scored.size, validOriginal(p2.value, p1.value)))
+                    continue
+                }
+            }
+            for (tok in tokens) {
                 val parsed = parseNormalizedPrice(tok.value, currencyHint = currencyHint, minValue = 15.0) ?: continue
                 var score = 10
                 if (Regex("""(?:indirimli|sepette|g[üu]ncel|sat[ıi][şs]|fiyat|sale|now)""", RegexOption.IGNORE_CASE).containsMatchIn(line)) score += 15
                 if (Regex("""(?:eski|liste|normal|original|was)""", RegexOption.IGNORE_CASE).containsMatchIn(line)) score -= 12
-                scored.add(ScoredPrice(parsed, score))
+                scored.add(ScoredPrice(parsed, score, scored.size))
             }
         }
 
         if (scored.isNotEmpty()) {
-            val best = scored.sortedWith(compareByDescending<ScoredPrice> { it.score }.thenBy { it.p.value }).first()
+            // Preserve document order (main product near top) when score is tied — never pick cheapest accessory at bottom!
+            val best = scored.sortedWith(compareByDescending<ScoredPrice> { it.score }.thenBy { it.orderIndex }).first()
             val bestOrig = best.pairedOriginal
                 ?: strikeCandidates.filter { it > best.p.value + PRICE_EPSILON && it <= best.p.value * 5.0 }.minOrNull()
             return LayerExtraction(
@@ -2163,7 +2291,16 @@ object PriceExtractionEngine {
             )
         }
 
-        // Last resort: generic regular JSON key if DOM had no currency-tagged prices
+        // Last resort: generic JSON keys only when DOM had no visible price and no structured platform blob exists
+        if (saleJson != null) {
+            return LayerExtraction(
+                price = saleJson.value,
+                originalPrice = validOriginal(saleJson.value, regJson?.value),
+                currency = saleJson.currency,
+                formattedPrice = saleJson.formatted,
+                source = "store_pattern"
+            )
+        }
         if (regJson != null) {
             return LayerExtraction(
                 price = regJson.value,
@@ -2171,14 +2308,6 @@ object PriceExtractionEngine {
                 currency = regJson.currency,
                 formattedPrice = regJson.formatted,
                 source = "store_pattern"
-            )
-        }
-        // If only strikethrough prices exist in DOM (e.g., active price came from JSON-LD/Meta), expose originalPrice for enrichment
-        if (strikeCandidates.isNotEmpty()) {
-            return LayerExtraction(
-                originalPrice = strikeCandidates.maxOrNull(),
-                currency = currencyHint,
-                source = "smart_dom"
             )
         }
         return null
@@ -2424,16 +2553,6 @@ object PriceExtractionEngine {
             }
         }
         if (price != null && price > 0.0) {
-            val validOrig = validOriginal(price, originalPrice)
-            if (validOrig != null) {
-                val pct = PriceTrackerService.calculateDiscountPercent(validOrig, price)
-                val oldFmt = formatPriceForCurrency(validOrig, currency)
-                return if (isEn) {
-                    "Sale price fetched: $formattedPrice (was $oldFmt, -$pct%)"
-                } else {
-                    "İndirimli fiyat çekildi: $formattedPrice (Eski: $oldFmt, -%$pct)"
-                }
-            }
             return if (isEn) {
                 "Product details & price fetched: $formattedPrice"
             } else {
@@ -2533,6 +2652,10 @@ object PriceExtractionEngine {
         var source = "none"
         val imageUrls = mutableListOf<String>()
 
+        val authoritativeSources = setOf(
+            "trendyol_html", "trendyol_api", "shopify_embedded", "shopify_json",
+            "ikas_next_data", "ticimax", "woocommerce", "shopier", "inditex_json"
+        )
         for (layer in layers) {
             if (price == null && layer.price != null && layer.price > 0.0) {
                 price = layer.price
@@ -2540,12 +2663,12 @@ object PriceExtractionEngine {
                 currency = layer.currency.ifBlank { "TRY" }
                 formattedPrice = layer.formattedPrice.ifBlank { formatPriceForCurrency(price, currency) }
                 source = layer.source
-            } else if (price != null && originalPrice == null && layer.originalPrice != null) {
-                // Enrich missing originalPrice from another layer agreeing on the same current price
-                val samePrice = layer.price == null || abs(layer.price - price) <= 1.0
-                if (samePrice) {
-                    originalPrice = validOriginal(price, layer.originalPrice)
-                }
+            } else if (price != null && originalPrice == null && layer.originalPrice != null &&
+                source !in authoritativeSources &&
+                layer.price != null && abs(layer.price - price) <= 1.0 &&
+                layer.source != "smart_dom" && layer.source != "store_pattern"
+            ) {
+                originalPrice = validOriginal(price, layer.originalPrice)
             }
             if (title.isEmpty() && layer.title.isNotEmpty()) title = layer.title
             if (brand.isEmpty() && layer.brand.isNotEmpty()) brand = layer.brand

@@ -1712,25 +1712,33 @@ private fun DressKitApp(
                                    studioPhotos, originalPhotos, useOrig, catalogPhotos, useCatalog, notes, isWishlist, excludeFromOutfits, priceText, productUrl, lastCheckedPrice, addAnother ->
                             scope.launch {
                                 val existing = editingItem
-                                val effOrig = if (isWishlist) {
-                                    when {
-                                        draftFetchedOriginalPrice > lastCheckedPrice + 0.5 && lastCheckedPrice > 0.0 -> draftFetchedOriginalPrice
-                                        existing != null -> existing.originalPrice
-                                        else -> 0.0
-                                    }
-                                } else 0.0
-                                val effPrev = if (isWishlist) {
-                                    maxOf(effOrig, existing?.previousPrice ?: 0.0)
-                                } else 0.0
-                                val effDropped = isWishlist && (
-                                    (lastCheckedPrice > 0.0 && effOrig > lastCheckedPrice + 0.5) ||
-                                        (existing?.priceDropped == true)
-                                    )
+                                val urlChanged = existing != null &&
+                                    PriceTrackerService.normalizeProductUrl(existing.productUrl) !=
+                                    PriceTrackerService.normalizeProductUrl(productUrl)
+                                val hasValidExistingDrop = existing != null &&
+                                    !urlChanged &&
+                                    existing.isOnSale &&
+                                    lastCheckedPrice > 0.0 &&
+                                    existing.previousPrice > lastCheckedPrice + 0.5
+                                val effOrig = 0.0
+                                val effPrev = if (isWishlist && hasValidExistingDrop) existing!!.previousPrice else 0.0
+                                val effDropped = isWishlist && hasValidExistingDrop
                                 val effLowest = if (isWishlist && lastCheckedPrice > 0.0) {
-                                    val prevLow = existing?.lowestPrice?.takeIf { it > 0.0 }
+                                    val prevLow = if (!urlChanged) existing?.lowestPrice?.takeIf { it > 0.0 } else null
                                     if (prevLow != null) minOf(prevLow, lastCheckedPrice) else lastCheckedPrice
-                                } else existing?.lowestPrice ?: 0.0
+                                } else if (!urlChanged) existing?.lowestPrice ?: 0.0 else 0.0
                                 val nowMs = System.currentTimeMillis()
+                                val nextHistory = if (!isWishlist) {
+                                    emptyList()
+                                } else if (urlChanged) {
+                                    if (lastCheckedPrice > 0.0) listOf(com.dresskit.wardrobe.model.PriceHistoryEntry(lastCheckedPrice, nowMs)) else emptyList()
+                                } else if (existing?.priceHistory?.isNotEmpty() == true) {
+                                    existing.priceHistory
+                                } else if (lastCheckedPrice > 0.0) {
+                                    listOf(com.dresskit.wardrobe.model.PriceHistoryEntry(lastCheckedPrice, nowMs))
+                                } else {
+                                    emptyList()
+                                }
                                 val itemToSave = ClothingItem(
                                     id = existing?.id ?: repository.generateId(),
                                     name = name.ifBlank { subCategory.display(lang) },
@@ -1759,11 +1767,7 @@ private fun DressKitApp(
                                     lastPriceCheckAtMs = if (isWishlist && lastCheckedPrice > 0.0) nowMs else (existing?.lastPriceCheckAtMs ?: 0L),
                                     priceCheckStatus = if (isWishlist && effDropped) "dropped" else if (isWishlist && lastCheckedPrice > 0.0) "ok" else (existing?.priceCheckStatus ?: ""),
                                     priceDropped = effDropped,
-                                    priceHistory = if (isWishlist && existing?.priceHistory?.isNotEmpty() == true) {
-                                        existing.priceHistory
-                                    } else if (isWishlist && lastCheckedPrice > 0.0) {
-                                        listOf(com.dresskit.wardrobe.model.PriceHistoryEntry(lastCheckedPrice, nowMs))
-                                    } else emptyList(),
+                                    priceHistory = nextHistory,
                                     wearCount = existing?.wearCount ?: 0,
                                     lastWornAt = existing?.lastWornAt ?: 0L,
                                     createdAt = existing?.createdAt ?: nowMs
@@ -3813,11 +3817,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.303",
+        version = "v1.43.304",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.303",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Tablet Yatay Modda 1:1 Masaüstü Arayüzü: Tabletlerde yatay kullanımda sol kenar çubuğu, geniş ızgara ve masaüstü düzeni otomatik olarak devreye girer.",
+            "Çok Katmanlı Evrensel Fiyat Çekme & İndirim Takibi: İstek listesindeki ürün bağlantılarından fiyat, indirim ve stok bilgisi tüm mağazalarda daha kararlı şekilde çekilir.",
+            "İstek Listesi Geri Tuşu Düzeltmesi: İstek listesi görünümündeyken geri tuşuna basıldığında uygulamadan çıkma yerine Dolabım sekmesine dönüş sağlandı."
+        ),
+        bulletsEn = listOf(
+            "1:1 Desktop UI in Tablet Landscape: Landscape tablets automatically switch to the desktop sidebar and wide-grid layout.",
+            "Multi-Layer Universal Price Extraction & Discount Tracking: More reliable price and stock extraction across stores.",
+            "Wishlist Back Button Fix: Pressing back in Wishlist returns to My Closet instead of exiting."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.302",

@@ -194,7 +194,149 @@ class PriceExtractionUnitTest {
         assertEquals("ticimax", flawMeta.source)
         assertEquals("Flaw Wear", flawMeta.brand)
         assertEquals("Deadpan Navy Hoodie", flawMeta.title)
-        assertTrue(flawMeta.userMessageTr.contains("-%10"))
+        assertTrue(flawMeta.userMessageTr.contains("1.304 TL"))
+    }
+
+    @Test
+    fun `Ticimax Slatra non-discounted item ignores stale indirimliFiyatiStr when indirimOrani is 0 and urunSepetFiyatiStr equals satisFiyatiStr`() {
+        // Exact real-world Slatra productDetailModel where item is 2.099,99 TL (NO discount),
+        // yet Ticimax populates inactive indirimliFiyati=1622.7195 / indirimliFiyatiStr="₺1.784,99"
+        val slatraNormalHtml = """
+            <!DOCTYPE html><html><head><title>Slatra Kabartma Baskı Oversize Hoodie</title></head><body>
+            <div class="related-card"><span class="line-through">₺2.999,99</span></div>
+            <div id="pnlFiyatlar"><div id="divIndirimsizFiyat"><span class="spanFiyat">₺2.099,99</span></div></div>
+            <script>
+            var productDetailModel = {
+              "productId": 4251,
+              "productName": "Erkek Siyah Kabartma Baskı Oversize Hoodie",
+              "products": [
+                {
+                  "id": 18485,
+                  "urunAdi": "Erkek Siyah Kabartma Baskı Oversize Hoodie",
+                  "stokAdedi": 32.0,
+                  "anaUrun": true,
+                  "piyasaFiyati": 0.0,
+                  "satisFiyati": 1909.0818,
+                  "indirimliFiyati": 1622.7195,
+                  "satisKDV": 190.90818,
+                  "indirimliKDV": 162.27195,
+                  "urunSepetFiyati": 1909.0818,
+                  "urunSepetFiyatiKDV": 190.90818,
+                  "urunFiyatiOrjinal": 1909.0818,
+                  "urunFiyatiOrjinalKDV": 190.90818,
+                  "indirimOrani": 0,
+                  "paraBirimiKodu": "TRY",
+                  "piyasaFiyatiStr": "₺0,00",
+                  "satisFiyatiStr": "₺2.099,99",
+                  "indirimliFiyatiStr": "₺1.784,99",
+                  "urunFiyatiOrjinalStr": "₺2.099,99",
+                  "urunSepetFiyatiStr": "₺2.099,99"
+                }
+              ]
+            };
+            </script>
+            </body></html>
+        """.trimIndent()
+
+        val meta = PriceExtractionEngine.extractMetadataFromHtml(
+            slatraNormalHtml,
+            "https://www.slatra.com.tr/erkek-siyah-kabartma-baski-oversize-hoodie"
+        )
+        assertEquals(2099.99, meta.price!!, 0.01)
+        assertNull("Must NOT report fake originalPrice when indirimOrani=0 and urunSepetFiyati=satisFiyati", meta.originalPrice)
+        assertEquals("2.099,99 TL", meta.formattedPrice)
+        assertEquals("ticimax", meta.source)
+
+        // Genuinely discounted Slatra product (indirimOrani = 25, urunSepetFiyatiStr = ₺1.259,99)
+        val slatraSaleHtml = """
+            <!DOCTYPE html><html><head><title>Desire Sweatshirt</title></head><body>
+            <script>
+            var productDetailModel = {
+              "productName": "Erkek Antrasit Desire Sweatshirt",
+              "products": [
+                {
+                  "anaUrun": true,
+                  "stokAdedi": 10.0,
+                  "satisFiyati": 1527.2636,
+                  "satisKDV": 152.7264,
+                  "indirimliFiyati": 1145.4477,
+                  "indirimliKDV": 114.5448,
+                  "urunSepetFiyati": 1145.4477,
+                  "urunSepetFiyatiKDV": 114.5448,
+                  "indirimOrani": 25,
+                  "paraBirimiKodu": "TRY",
+                  "satisFiyatiStr": "₺1.679,99",
+                  "indirimliFiyatiStr": "₺1.259,99",
+                  "urunSepetFiyatiStr": "₺1.259,99"
+                }
+              ]
+            };
+            </script>
+            </body></html>
+        """.trimIndent()
+        val saleMeta = PriceExtractionEngine.extractMetadataFromHtml(
+            slatraSaleHtml,
+            "https://www.slatra.com.tr/erkek-antrasit-desire-yikamali-bisiklet-yaka-oversize-sweatshirt"
+        )
+        assertEquals(1259.99, saleMeta.price!!, 0.01)
+        assertEquals(1679.99, saleMeta.originalPrice!!, 0.01)
+        assertEquals("ticimax", saleMeta.source)
+    }
+
+    @Test
+    fun `Ikas Void parser reads pageSpecificData, ignores buyPrice cost, preserves default variant order, and folds Turkish params`() {
+        val ikasVoidHtml = """
+            <html><head><title>VOID Eşofman Altı</title></head><body>
+            <div class="related-card"><span class="line-through">₺ 2,999.00</span></div>
+            <script id="__NEXT_DATA__" type="application/json">
+            {
+              "props": {
+                "pageProps": {
+                  "pageSpecificData": {
+                    "name": "Kışlık Nakışlı VOID Eşofman Altı",
+                    "brand": { "name": "VOID" },
+                    "metaData": { "slug": "kislik-nakisli-void-esofman-alti" },
+                    "variants": [
+                      {
+                        "id": "v-antrasit-xs",
+                        "deleted": false,
+                        "isActive": true,
+                        "prices": [{ "buyPrice": 350, "campaignPrice": null, "currencyCode": "TRY", "discountPrice": 799.2, "priceListId": null, "sellPrice": 1199 }],
+                        "stocks": [{ "stockCount": 12 }],
+                        "variantValues": [{ "name": "XS" }, { "name": "Antrasit" }]
+                      },
+                      {
+                        "id": "v-visne-m",
+                        "deleted": false,
+                        "isActive": true,
+                        "prices": [{ "buyPrice": 310, "campaignPrice": null, "currencyCode": "TRY", "discountPrice": 639.36, "priceListId": null, "sellPrice": 1199 }],
+                        "stocks": [{ "stockCount": 5 }],
+                        "variantValues": [{ "name": "M" }, { "name": "Vişneçürüğü" }]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            </script>
+            </body></html>
+        """.trimIndent()
+
+        // Without query params -> MUST pick default first in-stock variant (799.2), NOT clearance variant (639.36) and NEVER buyPrice (350)!
+        val defaultMeta = PriceExtractionEngine.extractMetadataFromHtml(
+            ikasVoidHtml,
+            "https://www.voidtr.com/kislik-nakisli-void-esofman-alti"
+        )
+        assertEquals(799.2, defaultMeta.price!!, 0.01)
+        assertEquals("ikas_next_data", defaultMeta.source)
+
+        // With Turkish diacritic-free query param (?renk=visnecurugu&beden=m) -> matches Vişneçürüğü/M cleanly!
+        val colorMeta = PriceExtractionEngine.extractMetadataFromHtml(
+            ikasVoidHtml,
+            "https://www.voidtr.com/kislik-nakisli-void-esofman-alti?beden=m&renk=visnecurugu"
+        )
+        assertEquals(639.36, colorMeta.price!!, 0.01)
+        assertEquals("ikas_next_data", colorMeta.source)
     }
 
     @Test
@@ -356,6 +498,18 @@ class PriceExtractionUnitTest {
         assertEquals(1304.0, meta.price!!, 0.01)
         assertEquals(1449.0, meta.originalPrice!!, 0.01)
         assertEquals("smart_dom", meta.source)
+
+        // Bare 2-price line (e.g. Void Jina Markdown "%33\n₺ 1,799.00₺ 1,199.20")
+        val voidMd = """
+            # VOID LUXE FLOW HOODIE
+            %33
+            ₺ 1,799.00₺ 1,199.20
+            BEDEN S M L XL
+        """.trimIndent()
+        val voidMdMeta = PriceExtractionEngine.extractMetadataFromHtml(voidMd, "https://voidtr.com/void-luxe-flow-hoodie")
+        assertEquals(1199.2, voidMdMeta.price!!, 0.01)
+        assertEquals(1799.0, voidMdMeta.originalPrice!!, 0.01)
+        assertEquals("smart_dom", voidMdMeta.source)
     }
 
     // -----------------------------------------------------------------------
@@ -363,39 +517,111 @@ class PriceExtractionUnitTest {
     // -----------------------------------------------------------------------
 
     @Test
-    fun `applyFetchedPriceToItem triggers On Sale when site reports originalPrice higher than currentPrice`() {
-        val item = ClothingItem(
-            id = "fw_1",
-            name = "Deadpan Navy Hoodie",
+    fun `applyFetchedPriceToItem does NOT invent fake On Sale alerts from storefront MSRP and auto-heals corrupted site-only discounts`() {
+        // 1. Fresh Void item saved at 1.199,20 TL: site permanently sends sellPrice=1799 as liveOriginalPrice,
+        //    but actual selling price did NOT drop -> MUST NOT flag as On Sale!
+        val voidItem = ClothingItem(
+            id = "void_1",
+            name = "VOID Oversize Hoodie",
             category = ClothingCategory.TOP,
             subCategory = ClothingSubCategory.HOODIE,
             seasons = listOf(Season.WINTER),
-            colors = listOf(GarmentColor.NAVY),
+            colors = listOf(GarmentColor.BLACK),
             photoFileNames = listOf("h.jpg"),
             isWishlist = true,
-            priceText = "1.304 TL",
-            productUrl = "https://www.flawwears.com/deadpan-navy-hoodie",
-            lastCheckedPrice = 1304.0
+            priceText = "1.199,20 TL",
+            productUrl = "https://voidtr.com/void-luxe-flow-hoodie",
+            lastCheckedPrice = 1199.2
         )
-
-        val res = PriceTrackerService.applyFetchedPriceToItem(
-            item = item,
-            livePrice = 1304.0,
-            formattedOverride = "1.304 TL",
+        val unchangedRes = PriceTrackerService.applyFetchedPriceToItem(
+            item = voidItem,
+            livePrice = 1199.2,
+            formattedOverride = "1.199,20 TL",
             nowMs = 10_000L,
-            liveOriginalPrice = 1449.0,
+            liveOriginalPrice = 1799.0,
             currency = "TRY"
         )
-        assertTrue(res.siteDiscountDetected)
-        assertTrue(res.updatedItem.priceDropped)
-        assertTrue(res.updatedItem.isOnSale)
-        assertEquals(1449.0, res.updatedItem.originalPrice, 0.01)
-        assertEquals(1449.0, res.updatedItem.previousPrice, 0.01)
-        assertEquals(1304.0, res.updatedItem.lowestPrice, 0.01)
-        assertEquals(10, res.discountPercent)
-        assertEquals("dropped", res.status)
-        assertEquals("dropped", res.updatedItem.priceCheckStatus)
-        assertEquals(10_000L, res.updatedItem.lastPriceCheckAtMs)
+        assertFalse(unchangedRes.dropped)
+        assertFalse(unchangedRes.siteDiscountDetected)
+        assertFalse(unchangedRes.updatedItem.priceDropped)
+        assertFalse(unchangedRes.updatedItem.isOnSale)
+        assertEquals(0.0, unchangedRes.updatedItem.originalPrice, 0.01)
+        assertEquals(0.0, unchangedRes.updatedItem.previousPrice, 0.01)
+        assertEquals("unchanged", unchangedRes.status)
+
+        // 2. When Void ACTUALLY drops from 1.199,20 TL to 959,20 TL -> REAL price drop triggers!
+        val realDropRes = PriceTrackerService.applyFetchedPriceToItem(
+            item = unchangedRes.updatedItem,
+            livePrice = 959.2,
+            formattedOverride = "959,20 TL",
+            nowMs = 20_000L,
+            liveOriginalPrice = 1799.0,
+            currency = "TRY"
+        )
+        assertTrue(realDropRes.dropped)
+        assertTrue(realDropRes.updatedItem.priceDropped)
+        assertTrue(realDropRes.updatedItem.isOnSale)
+        assertEquals(1199.2, realDropRes.updatedItem.previousPrice, 0.01)
+        assertEquals(0.0, realDropRes.updatedItem.originalPrice, 0.01)
+        assertEquals(20, realDropRes.discountPercent)
+        assertEquals("dropped", realDropRes.status)
+
+        // 3. Legacy corrupted v1.43.303 item (fake site-only originalPrice=1799 with single history point 1199.2)
+        //    is hidden immediately via isOnSale=false AND auto-healed on re-check!
+        val corruptedVoid = voidItem.copy(
+            previousPrice = 1799.0,
+            originalPrice = 1799.0,
+            priceDropped = true,
+            lowestPrice = 1199.2,
+            priceHistory = listOf(com.dresskit.wardrobe.model.PriceHistoryEntry(1199.2, 5_000L))
+        )
+        assertFalse("Corrupted site-only discount must NOT show as On Sale", corruptedVoid.isOnSale)
+        val healedVoid = PriceTrackerService.applyFetchedPriceToItem(
+            item = corruptedVoid,
+            livePrice = 1199.2,
+            formattedOverride = "1.199,20 TL",
+            nowMs = 30_000L,
+            liveOriginalPrice = 1799.0,
+            currency = "TRY"
+        )
+        assertFalse(healedVoid.updatedItem.priceDropped)
+        assertFalse(healedVoid.updatedItem.isOnSale)
+        assertEquals(0.0, healedVoid.updatedItem.previousPrice, 0.01)
+        assertEquals(0.0, healedVoid.updatedItem.originalPrice, 0.01)
+
+        // 4. Corrupted v1.43.303 Slatra item (saved at fake 1622.72 TL with originalPrice=2099.99)
+        //    auto-heals completely to 2.099,99 TL including lowestPrice reset!
+        val corruptedSlatra = ClothingItem(
+            id = "slatra_1",
+            name = "Slatra Hoodie",
+            category = ClothingCategory.TOP,
+            subCategory = ClothingSubCategory.HOODIE,
+            seasons = listOf(Season.WINTER),
+            colors = listOf(GarmentColor.BLACK),
+            photoFileNames = listOf("s.jpg"),
+            isWishlist = true,
+            priceText = "1.622,72 TL",
+            productUrl = "https://www.slatra.com.tr/erkek-siyah-kabartma-baski-oversize-hoodie",
+            lastCheckedPrice = 1622.72,
+            previousPrice = 2099.99,
+            originalPrice = 2099.99,
+            lowestPrice = 1622.72,
+            priceDropped = true,
+            priceHistory = listOf(com.dresskit.wardrobe.model.PriceHistoryEntry(1622.72, 5_000L))
+        )
+        val healedSlatra = PriceTrackerService.applyFetchedPriceToItem(
+            item = corruptedSlatra,
+            livePrice = 2099.99,
+            formattedOverride = "2.099,99 TL",
+            nowMs = 40_000L,
+            liveOriginalPrice = null,
+            currency = "TRY"
+        )
+        assertFalse(healedSlatra.updatedItem.priceDropped)
+        assertFalse(healedSlatra.updatedItem.isOnSale)
+        assertEquals(2099.99, healedSlatra.updatedItem.lastCheckedPrice, 0.01)
+        assertEquals(2099.99, healedSlatra.updatedItem.lowestPrice, 0.01)
+        assertEquals("2.099,99 TL", healedSlatra.updatedItem.priceText)
     }
 
     @Test

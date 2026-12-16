@@ -326,13 +326,19 @@ data class ClothingItem(
         get() = lastCheckedPrice
 
     val effectiveOriginalPrice: Double
-        get() = maxOf(originalPrice, previousPrice)
+        get() = if (isOnSale && previousPrice > 0.0) previousPrice else 0.0
 
     val isOnSale: Boolean
-        get() = isWishlist && (
-            priceDropped ||
-                (lastCheckedPrice > 0.0 && effectiveOriginalPrice > lastCheckedPrice + 0.5)
-            )
+        get() {
+            if (!isWishlist || !priceDropped) return false
+            val cur = lastCheckedPrice
+            val fakeSiteOnly = originalPrice > 0.0 && (
+                (priceHistory.isNotEmpty() && priceHistory.none { it.price > cur + 0.5 }) ||
+                    (priceHistory.isEmpty() && previousPrice <= 0.0)
+                )
+            if (fakeSiteOnly) return false
+            return (cur > 0.0 && previousPrice > cur + 0.5) || (cur <= 0.0 && previousPrice > 0.0)
+        }
     val activePhotos: List<String>
         get() = when {
             useOriginalPhotos && originalPhotoFileNames.size == photoFileNames.size && originalPhotoFileNames.isNotEmpty() ->

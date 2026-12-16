@@ -700,12 +700,12 @@ object PriceTrackerService {
     }
 
     /**
-     * Applies a live price fetch (including optional site-reported [liveOriginalPrice] and [currency])
-     * to a wishlist [ClothingItem]. 1:1 mirror of Web `applyFetchedPriceToItem`.
+     * Applies a live price fetch to a wishlist [ClothingItem]. 1:1 mirror of Web `applyFetchedPriceToItem`.
      *
-     * Triggers `priceDropped = true` ("İndirimde!") when:
-     *  - `livePrice < currentPrice - 0.5` (price dropped vs previously saved/tracked price), OR
-     *  - `liveOriginalPrice > livePrice + 0.5` (storefront actively displays a real sale price).
+     * Triggers `priceDropped = true` ("İndirimde!") ONLY on a genuine tracked price drop
+     * (`livePrice < currentPrice - 0.5`), NEVER from unverified storefront marketing strikethroughs
+     * (e.g. stores like Void that permanently show inflated crossed-out MSRPs on every product).
+     * Also self-heals legacy corrupted site-only discount flags on re-check.
      */
     fun applyFetchedPriceToItem(
         item: ClothingItem,
@@ -736,16 +736,20 @@ object PriceTrackerService {
         val currentPrice = item.lastCheckedPrice.takeIf { it > 0.0 }
             ?: parsePrice(item.priceText)
             ?: 0.0
-        val existingRefOriginal = maxOf(item.previousPrice, item.originalPrice)
-        val hadActiveDiscount = item.priceDropped && existingRefOriginal > currentPrice + PRICE_EPSILON
+
+        // Distinguish a genuine tracked price drop from a stale storefront-only crossed-out MSRP
+        val hadFakeSiteOnlyDiscount = item.originalPrice > 0.0 && (
+            (item.priceHistory.isNotEmpty() && item.priceHistory.none { it.price > currentPrice + PRICE_EPSILON }) ||
+                (item.priceHistory.isEmpty() && item.previousPrice <= 0.0)
+            )
+        val hadRealTrackedDiscount = item.priceDropped &&
+            !hadFakeSiteOnlyDiscount &&
+            item.previousPrice > currentPrice + PRICE_EPSILON
+
         val baselineOriginal = when {
-            hadActiveDiscount -> existingRefOriginal
+            hadRealTrackedDiscount -> item.previousPrice
             currentPrice > 0.0 -> currentPrice
             else -> livePrice
-        }
-
-        val validSiteOriginal = liveOriginalPrice?.takeIf {
-            it.isFinite() && it > livePrice + PRICE_EPSILON && it < 1_000_000.0
         }
 
         val liveFormatted = formattedOverride.ifBlank {
@@ -754,87 +758,71 @@ object PriceTrackerService {
         }
 
         var dropped = false
-        var siteDiscountDetected = false
         var priceIncreased = false
         var discountEnded = false
         var nextPriceDropped = false
         var nextPreviousPrice = 0.0
-        var nextOriginalPrice = 0.0
+        val nextOriginalPrice = 0.0
         var notifyFromPrice = 0.0
         var status = "unchanged"
 
         when {
             currentPrice > 0.0 && livePrice < currentPrice - PRICE_EPSILON -> {
-                val refOriginal = maxOf(baselineOriginal, currentPrice, validSiteOriginal ?: 0.0)
+                val refOriginal = maxOf(baselineOriginal, currentPrice)
                 dropped = true
                 status = "dropped"
                 notifyFromPrice = currentPrice
                 nextPriceDropped = livePrice < refOriginal - PRICE_EPSILON
                 nextPreviousPrice = if (nextPriceDropped) refOriginal else 0.0
-                nextOriginalPrice = if (nextPriceDropped) refOriginal else 0.0
             }
             currentPrice > 0.0 && livePrice > currentPrice + PRICE_EPSILON -> {
                 priceIncreased = true
                 status = "increased"
-                if (validSiteOriginal != null) {
-                    val refOriginal = maxOf(validSiteOriginal, if (hadActiveDiscount) baselineOriginal else 0.0)
-                    nextPriceDropped = true
-                    nextPreviousPrice = refOriginal
-                    nextOriginalPrice = validSiteOriginal
-                    siteDiscountDetected = !item.priceDropped
-                } else if (hadActiveDiscount && livePrice < baselineOriginal - PRICE_EPSILON) {
-                    // Partial rise: still below pre-discount original price
+                if (hadRealTrackedDiscount && livePrice < baselineOriginal - PRICE_EPSILON) {
+                    // Partial rise: still below pre-drop tracked price
                     nextPriceDropped = true
                     nextPreviousPrice = baselineOriginal
-                    nextOriginalPrice = baselineOriginal
                 } else {
-                    // Returned to or exceeded original price: discount ended
+                    // Returned to or exceeded original tracked price (or healed from stale low price): discount ended
                     discountEnded = item.priceDropped
                     nextPriceDropped = false
                     nextPreviousPrice = 0.0
-                    nextOriginalPrice = 0.0
                 }
             }
             else -> {
-                if (validSiteOriginal != null) {
-                    val refOriginal = maxOf(validSiteOriginal, if (hadActiveDiscount) existingRefOriginal else 0.0)
-                    nextPriceDropped = true
-                    nextPreviousPrice = refOriginal
-                    nextOriginalPrice = validSiteOriginal
-                    siteDiscountDetected = !item.priceDropped
-                    status = if (siteDiscountDetected) "dropped" else "ok"
-                    if (siteDiscountDetected) {
-                        notifyFromPrice = validSiteOriginal
-                    }
-                } else {
-                    val stillValidDiscount = item.priceDropped && existingRefOriginal > livePrice + PRICE_EPSILON
-                    discountEnded = item.priceDropped && !stillValidDiscount
-                    nextPriceDropped = stillValidDiscount
-                    nextPreviousPrice = if (stillValidDiscount) existingRefOriginal else 0.0
-                    nextOriginalPrice = if (stillValidDiscount) existingRefOriginal else 0.0
-                    status = if (currentPrice <= 0.0) "ok" else "unchanged"
-                }
+                val stillValidDiscount = hadRealTrackedDiscount && item.previousPrice > livePrice + PRICE_EPSILON
+                discountEnded = item.priceDropped && !stillValidDiscount
+                nextPriceDropped = stillValidDiscount
+                nextPreviousPrice = if (stillValidDiscount) item.previousPrice else 0.0
+                status = if (currentPrice <= 0.0) "ok" else "unchanged"
             }
         }
 
         val discountPercent = if (nextPriceDropped) {
-            calculateDiscountPercent(maxOf(nextPreviousPrice, nextOriginalPrice), livePrice)
+            calculateDiscountPercent(nextPreviousPrice, livePrice)
         } else {
             0
         }
 
-        val lowestCandidate = listOfNotNull(
-            item.lowestPrice.takeIf { it > 0.0 },
-            currentPrice.takeIf { it > 0.0 },
+        // If healing a corrupted site-only discount (e.g. Slatra 1600 -> 2100 or Void fake badge), reset bogus lowest/history
+        val healedCorruptedBaseline = hadFakeSiteOnlyDiscount && !nextPriceDropped && item.priceHistory.size <= 1
+        val lowestCandidate = if (healedCorruptedBaseline) {
             livePrice
-        ).minOrNull() ?: livePrice
+        } else {
+            listOfNotNull(
+                item.lowestPrice.takeIf { it > 0.0 },
+                currentPrice.takeIf { it > 0.0 },
+                livePrice
+            ).minOrNull() ?: livePrice
+        }
 
-        val lastRecorded = item.priceHistory.lastOrNull()
+        val baseHistory = if (healedCorruptedBaseline) emptyList() else item.priceHistory
+        val lastRecorded = baseHistory.lastOrNull()
         val shouldRecordPoint = lastRecorded == null || abs(lastRecorded.price - livePrice) > PRICE_EPSILON
         val nextHistory = if (shouldRecordPoint) {
-            (item.priceHistory + PriceHistoryEntry(livePrice, nowMs)).takeLast(MAX_PRICE_HISTORY_POINTS)
+            (baseHistory + PriceHistoryEntry(livePrice, nowMs)).takeLast(MAX_PRICE_HISTORY_POINTS)
         } else {
-            item.priceHistory
+            baseHistory
         }
 
         val updatedItem = item.copy(
@@ -870,7 +858,7 @@ object PriceTrackerService {
             discountPercent = discountPercent,
             formattedPrice = liveFormatted,
             status = status,
-            siteDiscountDetected = siteDiscountDetected
+            siteDiscountDetected = false
         )
     }
 

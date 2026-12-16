@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Tablet Yatay Modda 1:1 Masaüstü Arayüzü: Tabletlerde yatay kullanımda sol kenar çubuğu, geniş ızgara ve masaüstü düzeni otomatik olarak devreye girer.",
-        "Çok Katmanlı Evrensel Fiyat Çekme & İndirim Takibi: İstek listesindeki ürün bağlantılarından fiyat, indirim ve stok bilgisi tüm mağazalarda çok daha kararlı şekilde çekilir ve takip edilir.",
-        "İstek Listesi Geri Tuşu Düzeltmesi: İstek listesi görünümündeyken sistem geri tuşuna basıldığında doğrudan uygulamadan çıkma yerine Dolabım sekmesine dönüş sağlandı."
+        "Gerçek İndirim & Fiyat Doğruluğu: Slatra ve Void başta olmak üzere tüm mağazalarda aktif sepet fiyatı ve gerçek fiyat düşüşleri birebir doğru okunur; mağazaların kalıcı üstü çizili fiyatlarından kaynaklanan sahte indirim uyarıları tamamen kaldırıldı.",
+        "Hatalı Kayıtları Otomatik Onarma: Önceki sürümlerde yanlış fiyat veya sahte indirimle kaydedilen istek listesi ürünleri uygulama açılışında ve ilk fiyat kontrolünde otomatik olarak temizlenir.",
+        "1:1 Mobil & Web Eşitliği: Fiyat çekme, varyant/renk eşleştirme ve indirim takibi kuralları Android ve Web/PWA arasında tüm detaylarıyla eşitlendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "1:1 Desktop UI in Tablet Landscape: Landscape tablets now automatically switch to the full desktop sidebar and wide-grid layout.",
-        "Multi-Layer Universal Price Extraction & Discount Tracking: Product links in your wishlist now extract and track prices, discounts, and stock much more reliably across stores.",
-        "Wishlist Back Button Fix: Pressing the system back button while viewing the Wishlist now returns to My Closet instead of exiting the app."
+        "Accurate Prices & Real Discounts: Stores like Slatra and Void now read the true live checkout price and only trigger sale alerts on real tracked price drops—no more false discounts from permanent crossed-out store MSRPs.",
+        "Auto-Healing for Stale Records: Any wishlist items previously saved with a false sale badge or stale discount price are hidden immediately and auto-healed on the next price check.",
+        "1:1 Mobile & Web Parity: Price extraction, variant/color matching, and discount tracking rules now behave identically across Android and Web/PWA."
     )
 
     /**
