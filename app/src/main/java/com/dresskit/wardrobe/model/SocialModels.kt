@@ -310,5 +310,7 @@ data class LoadedProfileBundle(
     val content: ProfileContentData?,
     val showcaseItems: List<ShowcaseItemData>,
     val isBlockedByMe: Boolean = false,
-    val hasBlockedMe: Boolean = false
+    val hasBlockedMe: Boolean = false,
+    val followsMeStatus: String? = null, // null, "accepted", "pending"
+    val isMutualFriend: Boolean = false
 )

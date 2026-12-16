@@ -1363,6 +1363,12 @@ export function assembleProfileBundleResilient({
     ? followersList.filter((r) => r.status === 'pending').map((r) => r.followerUid)
     : [];
   const myRel = resolvedUid === myUid ? null : followersList.find((r) => r.followerUid === myUid);
+  const followsMeRel = resolvedUid === myUid ? null : followingList.find((r) => r.targetUid === myUid);
+  const isMutualFriend = Boolean(
+    resolvedUid !== myUid &&
+    myRel?.status === 'accepted' &&
+    followsMeRel?.status === 'accepted'
+  );
   const canViewContent = (resolvedUid === myUid) || !safeHeader.isPrivate || (myRel?.status === 'accepted');
 
   const content = canViewContent && contentResult?.status === 'fulfilled'
@@ -1377,6 +1383,8 @@ export function assembleProfileBundleResilient({
     header: safeHeader,
     canViewContent,
     followStatus: myRel?.status || null,
+    followsMeStatus: followsMeRel?.status || null,
+    isMutualFriend,
     followersCount,
     followingCount,
     pendingRequestUids,

@@ -8,9 +8,25 @@ import {
 import {
   displayCategory,
   displayColor,
+  displaySeason,
+  displayStyle,
   displaySubCategory,
   getColorHex
 } from './recommendation-engine.js';
+import {
+  BORROW_DURATION_PRESETS,
+  BORROW_STATUS,
+  cancelBorrowRequest,
+  evaluateBorrowEligibility,
+  fetchActiveBorrowRequestForItem,
+  formatBorrowConfirmPrompt,
+  formatBorrowDurationLabel,
+  formatBorrowSentToast,
+  formatShowcaseSectionBadge,
+  getCachedBorrowRequest,
+  isMutualFriend,
+  sendBorrowRequest
+} from './borrow-service.js';
 import {
   escHtml as esc,
   isSafePublicHttpsUrl,
@@ -1843,8 +1859,127 @@ function renderWardrobeSummaryPublicCard(summary, lang, isSelf = false) {
   `;
 }
 
-function openShowcaseInspectModal({
+function openBorrowConfirmModal({
   sc,
+  ownerHeader,
+  openModal,
+  showToast,
+  lang,
+  onSent,
+  onUsernameRequired
+}) {
+  const ownerHandle = ownerHeader?.username || ownerHeader?.displayName || 'arkadasin';
+  let selectedDuration = '';
+  let submitting = false;
+  const safeThumb = safeImgSrc(sc.photoBase64);
+
+  openModal({
+    title: localizedText(lang, 'Ödünç İsteği Gönder', 'Send Borrow Request'),
+    panelClass: 'borrow-confirm-panel',
+    bodyHtml: `
+      <div class="borrow-confirm-wrap">
+        <div class="borrow-confirm-preview">
+          <div class="borrow-confirm-thumb">
+            ${safeThumb ? `<img src="${safeThumb}" alt="${esc(sc.name)}" />` : svgIcon('swapHoriz', 22)}
+          </div>
+          <div class="borrow-confirm-meta">
+            <strong>${esc(sc.name)}</strong>
+            <span>@${esc(ownerHandle)}</span>
+          </div>
+        </div>
+        <p class="borrow-confirm-prompt">${esc(formatBorrowConfirmPrompt(ownerHandle, sc.name, lang))}</p>
+        <div class="borrow-confirm-field">
+          <span class="borrow-field-label">${localizedText(lang, 'Süre (isteğe bağlı)', 'Duration (optional)')}</span>
+          <div class="borrow-duration-pills" id="bcDurationPills">
+            ${BORROW_DURATION_PRESETS.map((p, idx) => `
+              <button type="button" class="borrow-dur-pill${idx === 0 ? ' is-selected' : ''}" data-bc-dur="${esc(p.value)}">
+                ${esc(localizedText(lang, p.labelTr, p.labelEn))}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="borrow-confirm-field">
+          <textarea id="bcNoteInput" class="input-field borrow-note-textarea" rows="3" maxlength="140" placeholder="${localizedText(lang, 'Kısa bir not ekle (isteğe bağlı)...', 'Add a short note (optional)...')}"></textarea>
+          <div class="borrow-note-counter"><span id="bcNoteCount">0</span>/140</div>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <div class="btn-row" style="width:100%;">
+        <button type="button" class="btn-secondary" id="bcCancelBtn" style="flex:1;">${localizedText(lang, 'Vazgeç', 'Cancel')}</button>
+        <button type="button" class="btn-primary borrow-accent-btn" id="bcSubmitBtn" style="flex:1.2;">${localizedText(lang, 'İsteği Gönder', 'Send Request')}</button>
+      </div>
+    `,
+    onMount: (closeConfirm, modalEl) => {
+      const cancelBtn = modalEl.querySelector('#bcCancelBtn');
+      const submitBtn = modalEl.querySelector('#bcSubmitBtn');
+      const noteEl = modalEl.querySelector('#bcNoteInput');
+      const countEl = modalEl.querySelector('#bcNoteCount');
+
+      modalEl.querySelectorAll('[data-bc-dur]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (submitting) return;
+          selectedDuration = btn.dataset.bcDur || '';
+          modalEl.querySelectorAll('[data-bc-dur]').forEach((b) => b.classList.toggle('is-selected', b === btn));
+        });
+      });
+
+      noteEl?.addEventListener('input', () => {
+        if (countEl) countEl.textContent = String((noteEl.value || '').length);
+      });
+
+      cancelBtn?.addEventListener('click', () => {
+        if (!submitting) closeConfirm();
+      });
+
+      submitBtn?.addEventListener('click', async () => {
+        if (submitting) return;
+        submitting = true;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.innerHTML = `<span class="spinner"></span> ${localizedText(lang, 'Gönderiliyor...', 'Sending...')}`;
+        }
+        if (cancelBtn) cancelBtn.disabled = true;
+        try {
+          const created = await sendBorrowRequest({
+            myProfile: loadLocalProfile(),
+            ownerHeader,
+            item: sc,
+            durationLabel: selectedDuration,
+            note: (noteEl?.value || '').trim()
+          });
+          showToast(formatBorrowSentToast(ownerHandle, lang));
+          closeConfirm();
+          onSent?.(created);
+        } catch (err) {
+          submitting = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = localizedText(lang, 'İsteği Gönder', 'Send Request');
+          }
+          if (cancelBtn) cancelBtn.disabled = false;
+          if (err?.code === 'USERNAME_REQUIRED' || String(err?.message || '').startsWith('USERNAME_REQUIRED:')) {
+            closeConfirm();
+            onUsernameRequired?.();
+          } else {
+            showToast(sanitizeErrorMessage(err));
+          }
+        }
+      });
+    }
+  });
+}
+
+export function openShowcaseInspectModal({
+  sc,
+  ownerHeader = null,
+  viewerUid = '',
+  myFollowStatus = null,
+  ownerFollowsMeStatus = null,
+  isBlockedByMe = false,
+  hasBlockedMe = false,
+  onFollowOwner = null,
+  initialActiveBorrow = null,
   openModal,
   showToast,
   lang,
@@ -1859,32 +1994,283 @@ function openShowcaseInspectModal({
   onProfileUpdated
 }) {
   const likeKey = `sc_${String(sc.ownerUid || '').slice(0, 18)}_${String(sc.itemId || '').slice(0, 40)}`;
-  openModal({
-    title: sc.name,
-    subtitle: sc.priceText || displayCategory(sc.category, lang),
-    bodyHtml: `
-      ${safeImgSrc(sc.photoBase64) ? `
-        <div style="width:100%; aspect-ratio:1/1; background:var(--photo-surface); border:1px solid var(--border); border-radius:16px; overflow:hidden; display:flex; align-items:center; justify-content:center;">
-          <img src="${safeImgSrc(sc.photoBase64)}" alt="${esc(sc.name)}" style="width:100%; height:100%; object-fit:contain; padding:10px;" />
-        </div>
-      ` : ''}
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div class="wrap-row">
-          ${sc.category ? `<span class="detail-tag-chip">${esc(displayCategory(sc.category, lang))}</span>` : ''}
-          ${sc.subCategory ? `<span class="detail-tag-chip">${esc(displaySubCategory(sc.subCategory, lang))}</span>` : ''}
-        </div>
-        <button type="button" class="chip-pill" id="sciLikeBtn">${svgIcon('favoriteBorder', 15)} <span id="sciLikeCnt">0</span></button>
+  const safePhoto = safeImgSrc(sc.photoBase64);
+  const resolvedViewerUid = String(viewerUid || getStoredUid() || '').trim();
+  const sectionLabel = formatShowcaseSectionBadge(sc.section, lang);
+  const catLabel = sc.category ? displayCategory(sc.category, lang) : '';
+  const subLabel = sc.subCategory ? displaySubCategory(sc.subCategory, lang) : '';
+  const styleLabel = sc.styleTag ? displayStyle(sc.styleTag, lang) : '';
+  const seasonLabels = (sc.seasons || []).filter(Boolean).map((s) => displaySeason(s, lang));
+  const colorList = (sc.colors || []).filter(Boolean);
+
+  const ownerBarHtml = ownerHeader ? `
+    <div class="sci-owner-head">
+      ${avatarCircleHtml(ownerHeader.avatarBase64, ownerHeader.displayName || ownerHeader.username || 'D', 34)}
+      <div class="sci-owner-meta">
+        <strong>${esc(ownerHeader.displayName || (ownerHeader.username ? `@${ownerHeader.username}` : localizedText(lang, 'Dolap Parçası', 'Wardrobe Piece')))}</strong>
+        ${ownerHeader.username ? `<span>@${esc(ownerHeader.username)}</span>` : ''}
       </div>
-      ${sc.notes ? `<p class="muted-note" style="margin:0; color:var(--ink);">${esc(sc.notes)}</p>` : ''}
-      ${isSafePublicHttpsUrl(sc.productUrl) ? `<a href="${esc(sc.productUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none;">${svgIcon('openInNew', 15)} ${localizedText(lang, 'Ürüne Git', 'Open Link')}</a>` : ''}
+    </div>
+  ` : '';
+
+  openModal({
+    title: ownerHeader ? '' : sc.name,
+    headerLeftHtml: ownerBarHtml || undefined,
+    panelClass: 'sci-detail-modal-panel',
+    bodyHtml: `
+      <div class="sci-detail-body">
+        ${safePhoto ? `
+          <button type="button" class="sci-photo-frame" id="sciPhotoZoomBtn" aria-label="${localizedText(lang, 'Görseli büyüt', 'Zoom image')}">
+            <img src="${safePhoto}" alt="${esc(sc.name)}" />
+            <span class="sci-photo-zoom-pill" aria-hidden="true">${svgIcon('zoomIn', 16)}</span>
+          </button>
+        ` : ''}
+
+        <div class="sci-title-row">
+          <h3 class="sci-item-title">${esc(sc.name)}</h3>
+          <button type="button" class="chip-pill sci-like-pill" id="sciLikeBtn">${svgIcon('favoriteBorder', 15)} <span id="sciLikeCnt">0</span></button>
+        </div>
+
+        <div class="wrap-row sci-tags-row">
+          <span class="sci-section-badge">${esc(sectionLabel)}</span>
+          ${catLabel ? `<span class="detail-tag-chip">${esc(catLabel)}</span>` : ''}
+          ${subLabel ? `<span class="detail-tag-chip">${esc(subLabel)}</span>` : ''}
+          ${styleLabel ? `<span class="detail-tag-chip">${esc(styleLabel)}</span>` : ''}
+          ${seasonLabels.map((s) => `<span class="detail-tag-chip">${esc(s)}</span>`).join('')}
+        </div>
+
+        ${colorList.length ? `
+          <div class="wrap-row sci-colors-row">
+            ${colorList.map((cid) => `
+              <span class="sci-color-chip">
+                <span class="sci-color-dot" style="background:${sanitizeHexColor(getColorHex(cid))};"></span>
+                <span>${esc(displayColor(cid, lang))}</span>
+              </span>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${sc.priceText ? `<div class="sci-price-text">${esc(sc.priceText)}</div>` : ''}
+        ${sc.notes ? `<div class="sci-notes-box">${esc(sc.notes)}</div>` : ''}
+        ${isSafePublicHttpsUrl(sc.productUrl) ? `<a href="${esc(sc.productUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none; width:100%; justify-content:center;">${svgIcon('openInNew', 15)} ${localizedText(lang, 'Mağazada Aç', 'Open Store')}</a>` : ''}
+
+        <div id="sciBorrowMount"></div>
+      </div>
     `,
     footerHtml: `
-      <div class="btn-row" style="width:100%;">
-        <button type="button" class="btn-secondary btn-sm" id="sciWishBtn">${localizedText(lang, 'İstek Listeme', 'Wishlist')}</button>
-        <button type="button" class="btn-primary btn-sm" id="sciClosetBtn">${localizedText(lang, 'Dolabıma Ekle', 'Add Closet')}</button>
+      <div class="btn-row sci-footer-actions">
+        <button type="button" class="btn-secondary sci-wish-btn" id="sciWishBtn">${localizedText(lang, 'İstek Listeme Ekle', 'Add to Wishlist')}</button>
+        <button type="button" class="btn-primary sci-close-btn" id="sciCloseBtn">${localizedText(lang, 'Kapat', 'Close')}</button>
       </div>
     `,
     onMount: async (close, modalEl) => {
+      modalEl.querySelector('#sciCloseBtn')?.addEventListener('click', close);
+      modalEl.querySelector('#sciPhotoZoomBtn')?.addEventListener('click', () => {
+        if (!safePhoto) return;
+        openZoomablePhotoLightbox({
+          photos: [safePhoto],
+          title: sc.name,
+          subtitle: ownerHeader?.username ? `@${ownerHeader.username}` : '',
+          lang
+        });
+      });
+
+      let currentMyFollow = myFollowStatus;
+      const currentOwnerFollowsMe = ownerFollowsMeStatus;
+      let activeBorrow = initialActiveBorrow || null;
+      let loadingBorrow = false;
+      let actionBusy = false;
+      let followBusy = false;
+
+      const borrowMount = modalEl.querySelector('#sciBorrowMount');
+      const renderBorrowSection = () => {
+        if (!borrowMount || !ownerHeader) return;
+        const elig = evaluateBorrowEligibility({
+          viewerUid: resolvedViewerUid,
+          ownerUid: sc.ownerUid,
+          itemSection: sc.section,
+          myFollowStatus: currentMyFollow,
+          ownerFollowsMeStatus: currentOwnerFollowsMe,
+          isBlockedByMe,
+          hasBlockedMe,
+          activeRequest: activeBorrow
+        });
+
+        if (elig.state === 'hidden_self' || elig.state === 'hidden_blocked') {
+          borrowMount.innerHTML = '';
+          return;
+        }
+        if (elig.state === 'wishlist_item') {
+          borrowMount.innerHTML = `
+            <div class="borrow-info-banner">
+              <span class="borrow-info-ico">${svgIcon('infoOutline', 18)}</span>
+              <span>${localizedText(lang, 'Bu parça arkadaşının istek listesinde', "This piece is on your friend's wishlist")}</span>
+            </div>
+          `;
+          return;
+        }
+        if (elig.state === 'not_mutual_friend') {
+          let helperHtml = '';
+          if (elig.myFollowStatus === 'pending') {
+            helperHtml = `<button type="button" class="btn-secondary btn-sm borrow-full-btn" disabled>${localizedText(lang, 'Takip İsteği Gönderildi', 'Follow Request Sent')}</button>`;
+          } else if (elig.myFollowStatus !== 'accepted') {
+            const label = elig.ownerFollowsMeStatus === 'accepted'
+              ? localizedText(lang, 'Geri Takip Et', 'Follow Back')
+              : (ownerHeader.isPrivate ? localizedText(lang, 'Takip İsteği Gönder', 'Request Follow') : localizedText(lang, 'Takip Et', 'Follow'));
+            helperHtml = `<button type="button" class="btn-primary btn-sm borrow-full-btn" id="sciFollowForBorrowBtn" ${followBusy ? 'disabled' : ''}>${svgIcon('personAdd', 15)} <span>${esc(label)}</span></button>`;
+          } else {
+            helperHtml = `<div class="borrow-passive-note">${localizedText(lang, 'Sen takip ediyorsun · Karşılıklı takip bekleniyor', 'You are following · Waiting for follow back')}</div>`;
+          }
+          borrowMount.innerHTML = `
+            <div class="borrow-gate-card">
+              <div class="borrow-gate-top">
+                <span class="borrow-gate-icon">${svgIcon('lock', 18)}</span>
+                <p class="borrow-gate-text">${localizedText(
+                  lang,
+                  'Ödünç isteği gönderebilmek için karşılıklı arkadaş olmalısınız. Birbirinizi takip ettikten sonra bu parçayı isteyebilirsin.',
+                  'You need to be mutual friends to send a borrow request. Follow each other first to request this piece.'
+                )}</p>
+              </div>
+              ${helperHtml}
+            </div>
+          `;
+          borrowMount.querySelector('#sciFollowForBorrowBtn')?.addEventListener('click', async () => {
+            if (followBusy || !onFollowOwner) return;
+            followBusy = true;
+            renderBorrowSection();
+            try {
+              const nextStatus = await onFollowOwner();
+              if (nextStatus) currentMyFollow = nextStatus;
+              if (isMutualFriend({
+                viewerUid: resolvedViewerUid,
+                ownerUid: sc.ownerUid,
+                myFollowStatus: currentMyFollow,
+                ownerFollowsMeStatus: currentOwnerFollowsMe,
+                isBlockedByMe,
+                hasBlockedMe
+              })) {
+                loadingBorrow = true;
+                renderBorrowSection();
+                activeBorrow = await fetchActiveBorrowRequestForItem(sc.ownerUid, sc.itemId).catch(() => null);
+                loadingBorrow = false;
+              }
+            } finally {
+              followBusy = false;
+              renderBorrowSection();
+            }
+          });
+          return;
+        }
+        if (elig.state === 'active_accepted') {
+          const durTxt = formatBorrowDurationLabel(elig.request?.durationLabel || '', lang);
+          borrowMount.innerHTML = `
+            <div class="borrow-status-card is-accepted">
+              <span class="borrow-status-ico">${svgIcon('checkCircle', 20)}</span>
+              <div class="borrow-status-copy">
+                <strong>${localizedText(lang, 'Ödünç Onaylandı', 'Borrow Approved')}</strong>
+                ${durTxt ? `<span>${localizedText(lang, `Süre: ${durTxt}`, `Duration: ${durTxt}`)}</span>` : ''}
+              </div>
+            </div>
+          `;
+          return;
+        }
+        if (elig.state === 'active_pending') {
+          borrowMount.innerHTML = `
+            <div class="borrow-status-card is-pending">
+              <div class="borrow-pending-head">
+                <span class="borrow-status-ico">${svgIcon('schedule', 18)}</span>
+                <strong>${localizedText(lang, 'Ödünç İsteği Gönderildi • Yanıt Bekleniyor', 'Borrow Request Sent • Awaiting Response')}</strong>
+              </div>
+              <button type="button" class="btn-secondary btn-sm borrow-full-btn" id="sciWithdrawBorrowBtn" ${actionBusy ? 'disabled' : ''}>
+                ${localizedText(lang, 'İsteği Geri Çek', 'Withdraw Request')}
+              </button>
+            </div>
+          `;
+          borrowMount.querySelector('#sciWithdrawBorrowBtn')?.addEventListener('click', async () => {
+            if (actionBusy || !elig.request?.reqId) return;
+            actionBusy = true;
+            renderBorrowSection();
+            try {
+              await cancelBorrowRequest(elig.request.reqId);
+              activeBorrow = null;
+              showToast(localizedText(lang, 'Ödünç isteği geri çekildi.', 'Borrow request withdrawn.'));
+            } catch (err) {
+              showToast(sanitizeErrorMessage(err));
+            } finally {
+              actionBusy = false;
+              renderBorrowSection();
+            }
+          });
+          return;
+        }
+
+        // Can request!
+        borrowMount.innerHTML = `
+          <div class="borrow-cta-card">
+            <button type="button" class="btn-primary borrow-accent-btn borrow-full-btn" id="sciRequestBorrowBtn" ${loadingBorrow ? 'disabled' : ''}>
+              ${loadingBorrow ? '<span class="spinner"></span>' : svgIcon('swapHoriz', 19)}
+              <span>${localizedText(lang, 'Ödünç İste', 'Request to Borrow')}</span>
+            </button>
+          </div>
+        `;
+        borrowMount.querySelector('#sciRequestBorrowBtn')?.addEventListener('click', async () => {
+          const ok = await requireUsernameOrPrompt(
+            { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+            localizedText(lang, 'Ödünç isteği göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before sending a borrow request.')
+          );
+          if (!ok) return;
+          openBorrowConfirmModal({
+            sc,
+            ownerHeader,
+            openModal,
+            showToast,
+            lang,
+            onSent: (created) => {
+              activeBorrow = created;
+              renderBorrowSection();
+            },
+            onUsernameRequired: () => {
+              requireUsernameOrPrompt(
+                { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+                localizedText(lang, 'Ödünç isteği göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before sending a borrow request.')
+              );
+            }
+          });
+        });
+      };
+
+      const onBorrowEvent = (ev) => {
+        if (!modalEl.isConnected) {
+          window.removeEventListener('dolabim-borrow-updated', onBorrowEvent);
+          return;
+        }
+        const req = ev?.detail?.request;
+        if (!req || req.ownerUid !== sc.ownerUid || req.itemId !== sc.itemId) return;
+        if (req.status === BORROW_STATUS.PENDING || req.status === BORROW_STATUS.ACCEPTED) {
+          activeBorrow = req;
+        } else if (activeBorrow?.reqId === req.reqId) {
+          activeBorrow = null;
+        }
+        renderBorrowSection();
+      };
+      window.addEventListener('dolabim-borrow-updated', onBorrowEvent);
+
+      renderBorrowSection();
+      if (ownerHeader && !initialActiveBorrow && isMutualFriend({
+        viewerUid: resolvedViewerUid,
+        ownerUid: sc.ownerUid,
+        myFollowStatus: currentMyFollow,
+        ownerFollowsMeStatus: currentOwnerFollowsMe,
+        isBlockedByMe,
+        hasBlockedMe
+      }) && String(sc.section || '').toLowerCase() !== 'wishlist') {
+        loadingBorrow = true;
+        renderBorrowSection();
+        activeBorrow = await fetchActiveBorrowRequestForItem(sc.ownerUid, sc.itemId).catch(() => null);
+        loadingBorrow = false;
+        if (modalEl.isConnected) renderBorrowSection();
+      }
+
       let likeState = await fetchLikeInfo(likeKey).catch(() => ({ liked: false, count: 0 }));
       const syncLikeUi = () => {
         const btn = modalEl.querySelector('#sciLikeBtn');
@@ -1910,11 +2296,11 @@ function openShowcaseInspectModal({
           }
         }
       });
-      const imp = async (asWish) => {
+      modalEl.querySelector('#sciWishBtn')?.addEventListener('click', async () => {
         try {
           await importRemoteGarmentLocally({
             itemData: sc,
-            asWishlist: asWish,
+            asWishlist: true,
             appState,
             savePhotoDataUrl,
             createId,
@@ -1923,14 +2309,12 @@ function openShowcaseInspectModal({
             lang
           });
           renderCurrentTab();
-          showToast(asWish ? localizedText(lang, 'İstek listene eklendi', 'Added to wishlist') : localizedText(lang, 'Dolabına eklendi', 'Added to closet'));
+          showToast(localizedText(lang, 'İstek listene eklendi', 'Added to wishlist'));
           close();
         } catch (err) {
           showToast(sanitizeErrorMessage(err));
         }
-      };
-      modalEl.querySelector('#sciWishBtn')?.addEventListener('click', () => imp(true));
-      modalEl.querySelector('#sciClosetBtn')?.addEventListener('click', () => imp(false));
+      });
     }
   });
 }
@@ -2150,7 +2534,35 @@ export function openPublicProfileModal(ctx) {
               drawShowcase();
             });
           });
-          bindShowcaseItemClicks(scWrap, showcaseItems, ctx);
+          bindShowcaseItemClicks(scWrap, showcaseItems, {
+            ...ctx,
+            ownerHeader: header,
+            viewerUid: myUid || '',
+            myFollowStatus: followStatus || null,
+            ownerFollowsMeStatus: bundle.followsMeStatus || null,
+            isBlockedByMe,
+            hasBlockedMe,
+            onFollowOwner: async () => {
+              const ok = await requireUsernameOrPrompt(
+                ctx,
+                localizedText(lang, 'Takip etmek için önce kullanıcı adı oluşturmalısın.', 'Create a username before following.')
+              );
+              if (!ok) return null;
+              try {
+                const rel = await followUser(header);
+                showToast(
+                  header.isPrivate
+                    ? localizedText(lang, 'Takip isteği gönderildi', 'Follow request sent')
+                    : localizedText(lang, 'Takip edildi', 'Following')
+                );
+                await loadAndRender();
+                return rel?.status || (header.isPrivate ? 'pending' : 'accepted');
+              } catch (err) {
+                showToast(sanitizeErrorMessage(err));
+                return null;
+              }
+            }
+          });
         };
         drawShowcase();
 

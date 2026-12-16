@@ -140,6 +140,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -191,6 +192,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AnimatedGifGenerator
+import com.dresskit.wardrobe.data.BorrowRequestService
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.SocialFeedService
 import com.dresskit.wardrobe.data.SocialProfileService
@@ -213,6 +215,7 @@ import com.dresskit.wardrobe.model.SocialNotificationData
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.SocialPostKind
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.BorrowNotificationCard
 import com.dresskit.wardrobe.ui.components.CommentSortSegmentedBar
 import com.dresskit.wardrobe.ui.components.FilterChipPill
 import com.dresskit.wardrobe.ui.components.PinDurationPickerDialog
@@ -351,6 +354,8 @@ fun ActivityHeartDialog(
     var notifications by remember { mutableStateOf<List<SocialNotificationData>>(emptyList()) }
     val acceptedAndCanFollowBack = remember { mutableStateMapOf<String, Boolean>() }
     val busyUids = remember { mutableStateMapOf<String, Boolean>() }
+    val liveBorrowMap by BorrowRequestService.liveRequestsFlow.collectAsState()
+    val busyBorrowIds = remember { mutableStateMapOf<String, Boolean>() }
 
     usernameGateReason?.let { reason ->
         UsernameRequiredDialog(
@@ -377,6 +382,14 @@ fun ActivityHeartDialog(
             }
             notifications = filtered
             onUnreadChanged(filtered.count { !it.read })
+            val borrowReqIds = filtered
+                .filter { it.type == "borrow_request" || it.type == "borrow_accepted" || it.type == "borrow_declined" }
+                .map { it.postId }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (borrowReqIds.isNotEmpty()) {
+                BorrowRequestService.fetchBorrowRequestsByIds(context, borrowReqIds)
+            }
         }
         loading = false
     }
@@ -612,6 +625,62 @@ fun ActivityHeartDialog(
                             }
                         } else {
                             items(notifications, key = { "n_${it.notifId}" }) { n ->
+                                if (n.type == "borrow_request" || n.type == "borrow_accepted" || n.type == "borrow_declined") {
+                                    val liveReq = liveBorrowMap[n.postId]
+                                    val isBorrowBusy = busyBorrowIds[n.postId] == true
+                                    BorrowNotificationCard(
+                                        notif = n,
+                                        liveRequest = liveReq,
+                                        relTimeText = fmtSocialRel(n.createdAtMs),
+                                        isBusy = isBorrowBusy,
+                                        onAvatarClick = {
+                                            if (n.fromUid.isNotBlank()) {
+                                                scope.launch { SocialFeedService.markNotificationRead(context, n) }
+                                                onDismiss()
+                                                onOpenProfileUid(n.fromUid)
+                                            }
+                                        },
+                                        onCardClick = {
+                                            scope.launch { SocialFeedService.markNotificationRead(context, n) }
+                                            onDismiss()
+                                            when (val action = SocialFeedService.resolveNotificationAction(n)) {
+                                                is SocialFeedService.NotificationAction.OpenDm -> {
+                                                    if (onOpenDmUid != null) onOpenDmUid(action.partnerUid)
+                                                    else onOpenProfileUid(action.partnerUid)
+                                                }
+                                                is SocialFeedService.NotificationAction.OpenProfile -> onOpenProfileUid(action.uid)
+                                                else -> if (n.fromUid.isNotBlank()) onOpenProfileUid(n.fromUid)
+                                            }
+                                        },
+                                        onRespond = { accept ->
+                                            if (n.postId.isBlank() || busyBorrowIds[n.postId] == true) return@BorrowNotificationCard
+                                            busyBorrowIds[n.postId] = true
+                                            scope.launch {
+                                                SocialFeedService.markNotificationRead(context, n)
+                                                BorrowRequestService.respondToBorrowRequest(
+                                                    context = context,
+                                                    myProfile = currentProfile,
+                                                    reqId = n.postId,
+                                                    accept = accept
+                                                ).onSuccess {
+                                                    notifications = notifications.map { row ->
+                                                        if (row.notifId == n.notifId) row.copy(read = true) else row
+                                                    }
+                                                    onUnreadChanged(notifications.count { !it.read })
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (accept) localizedText(lang, "Ödünç isteği onaylandı!", "Borrow request approved!")
+                                                        else localizedText(lang, "Ödünç isteği reddedildi.", "Borrow request declined."),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                                }
+                                                busyBorrowIds.remove(n.postId)
+                                            }
+                                        }
+                                    )
+                                } else {
                                 val actor = n.fromUsername.takeIf { it.isNotBlank() }?.let { "@$it" }
                                     ?: n.fromDisplayName.ifBlank { "Kullanıcı" }
                                 val msg = when (n.type) {
@@ -705,6 +774,7 @@ fun ActivityHeartDialog(
                                             )
                                         }
                                     }
+                                }
                                 }
                             }
                         }

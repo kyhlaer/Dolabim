@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.304`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.305`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -33,6 +33,7 @@ const APP_SHELL_URLS = [
   './js/feed-ui.js',
   './js/pin-ui.js',
   './js/dm-service.js',
+  './js/borrow-service.js',
   './js/dm-ui.js',
   './js/app.js',
   './icons/icon-192.png?v=4',
@@ -200,11 +201,28 @@ async function checkInbox(update) {
           follow_request: 'Yeni takip isteği', follow_accepted: 'Takip isteği onaylandı', new_follower: 'Yeni takipçi',
           post_like: isCommentLike ? 'Yorumun beğenildi' : 'Yeni beğeni',
           comment_like: 'Yorumun beğenildi',
-          post_comment: isCommentReply ? 'Yorumuna yanıt' : 'Yeni yorum' };
+          post_comment: isCommentReply ? 'Yorumuna yanıt' : 'Yeni yorum',
+          borrow_request: 'Yeni Ödünç İsteği',
+          borrow_accepted: 'Ödünç İsteğin Onaylandı',
+          borrow_declined: 'Ödünç İsteğin Reddedildi' };
+        const actorLabel = f.fromUsername?.stringValue
+          ? '@' + f.fromUsername.stringValue
+          : (f.fromDisplayName?.stringValue || '');
+        const quotedMatch = /^"([^"]{1,120})"/.exec(rawPreview.trim());
+        const borrowItem = quotedMatch?.[1] || rawPreview.trim().slice(0, 80) || 'parça';
+        let notifBody = [f.fromUsername?.stringValue || f.fromDisplayName?.stringValue, displayPreview].filter(Boolean).join(' · ');
+        if (type === 'borrow_request') {
+          notifBody = `${actorLabel || 'Bir arkadaşın'}, "${borrowItem}" parçasını ödünç almak istiyor. Onaylıyor musun?`;
+        } else if (type === 'borrow_accepted') {
+          notifBody = `${actorLabel || 'Bir arkadaşın'}, "${borrowItem}" için ödünç alma isteğini onayladı!`;
+        } else if (type === 'borrow_declined') {
+          notifBody = `${actorLabel || 'Bir arkadaşın'}, "${borrowItem}" için ödünç alma isteğini şu an için reddetti.`;
+        }
+        const opensDm = dm || type === 'borrow_accepted' || type === 'borrow_declined';
         await self.registration.showNotification(titles[type] || 'Dolabım', {
-          body: [f.fromUsername?.stringValue || f.fromDisplayName?.stringValue, displayPreview].filter(Boolean).join(' · '),
+          body: notifBody,
           tag: doc.name, icon: new URL('./icons/icon-192.png', self.registration.scope).href,
-          data: { inbox: dm ? 'dm-' + uid : 'activity' }
+          data: { inbox: (opensDm && uid) ? 'dm-' + uid : 'activity' }
         });
       }
       const ts = Number(f?.createdAtMs?.integerValue || f?.createdAtMs?.doubleValue || 0);

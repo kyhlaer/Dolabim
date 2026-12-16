@@ -96,6 +96,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -134,6 +135,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AnimatedGifGenerator
+import com.dresskit.wardrobe.data.BorrowRequestService
 import com.dresskit.wardrobe.data.DirectMessageService
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.SocialProfileService
@@ -154,9 +156,12 @@ import com.dresskit.wardrobe.model.PinTimeUtils
 import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.DmBorrowRequestCard
+import com.dresskit.wardrobe.ui.components.DmBorrowResponseCard
 import com.dresskit.wardrobe.ui.components.DmPinnedMessagesBanner
 import com.dresskit.wardrobe.ui.components.DmPinnedMessagesListSheet
 import com.dresskit.wardrobe.ui.components.PinDurationPickerDialog
+import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import kotlinx.coroutines.Dispatchers
@@ -1000,6 +1005,16 @@ fun DirectMessageChatDialog(
     }
 
     var reloadNonce by remember { mutableIntStateOf(0) }
+    val liveBorrowMap by BorrowRequestService.liveRequestsFlow.collectAsState()
+    val busyBorrowReqIds = remember { mutableStateMapOf<String, Boolean>() }
+    var zoomBorrowThumb by remember { mutableStateOf<String?>(null) }
+
+    zoomBorrowThumb?.let { thumb ->
+        ZoomablePhotoLightboxDialog(
+            photos = listOf(thumb),
+            onDismiss = { zoomBorrowThumb = null }
+        )
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -1038,6 +1053,13 @@ fun DirectMessageChatDialog(
             if (msgs != null && messages === snapshot) {
                 val grew = msgs.size > messages.size
                 messages = msgs
+                val borrowIds = msgs
+                    .filter { (it.msgType == "borrow_request" || it.msgType == "borrow_response") && it.sharedPostId.isNotBlank() }
+                    .map { it.sharedPostId }
+                    .distinct()
+                if (borrowIds.isNotEmpty()) {
+                    BorrowRequestService.fetchBorrowRequestsByIds(context, borrowIds)
+                }
                 if (scrollToEnd || grew) {
                     if (msgs.isNotEmpty()) {
                         runCatching { listState.animateScrollToItem(msgs.lastIndex) }
@@ -1096,6 +1118,13 @@ fun DirectMessageChatDialog(
                     .onFailure { errorMsg = it.message ?: "Mesajlar yüklenemedi" }.getOrNull()
                 if (initialMsgs != null) {
                     messages = initialMsgs
+                    val borrowIds = initialMsgs
+                        .filter { (it.msgType == "borrow_request" || it.msgType == "borrow_response") && it.sharedPostId.isNotBlank() }
+                        .map { it.sharedPostId }
+                        .distinct()
+                    if (borrowIds.isNotEmpty()) {
+                        scope.launch { BorrowRequestService.fetchBorrowRequestsByIds(context, borrowIds) }
+                    }
                 }
                 initialReactsRes.onSuccess { fetched ->
                     reactionsByMsgId = DirectMessageService.mergeServerReactions(
@@ -1889,6 +1918,77 @@ fun DirectMessageChatDialog(
                                                     fontSize = 13.sp
                                                 )
                                             } else {
+                                                // Interactive Borrow Request & Response Cards
+                                                if (m.msgType == "borrow_request" && m.sharedPostId.isNotBlank()) {
+                                                    val reqId = m.sharedPostId
+                                                    val liveReq = liveBorrowMap[reqId]
+                                                    val isReqBusy = busyBorrowReqIds[reqId] == true
+                                                    DmBorrowRequestCard(
+                                                        msg = m,
+                                                        liveRequest = liveReq,
+                                                        myUid = myUid,
+                                                        isBusy = isReqBusy,
+                                                        onZoomThumb = { zoomBorrowThumb = it },
+                                                        onRespond = { accept ->
+                                                            if (busyBorrowReqIds[reqId] == true) return@DmBorrowRequestCard
+                                                            busyBorrowReqIds[reqId] = true
+                                                            scope.launch {
+                                                                BorrowRequestService.respondToBorrowRequest(
+                                                                    context = context,
+                                                                    myProfile = currentProfile,
+                                                                    reqId = reqId,
+                                                                    accept = accept
+                                                                ).onSuccess {
+                                                                    Toast.makeText(
+                                                                        context,
+                                                                        if (accept) localizedText(lang, "Ödünç isteği onaylandı!", "Borrow request approved!")
+                                                                        else localizedText(lang, "Ödünç isteği reddedildi.", "Borrow request declined."),
+                                                                        Toast.LENGTH_SHORT
+                                                                    ).show()
+                                                                    syncThread(scrollToEnd = true)
+                                                                }.onFailure { err ->
+                                                                    Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                                busyBorrowReqIds.remove(reqId)
+                                                            }
+                                                        },
+                                                        onWithdraw = {
+                                                            if (busyBorrowReqIds[reqId] == true) return@DmBorrowRequestCard
+                                                            busyBorrowReqIds[reqId] = true
+                                                            scope.launch {
+                                                                BorrowRequestService.cancelBorrowRequest(context, reqId)
+                                                                    .onSuccess {
+                                                                        Toast.makeText(context, localizedText(lang, "Ödünç isteği geri çekildi.", "Borrow request withdrawn."), Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                    .onFailure { err ->
+                                                                        Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                busyBorrowReqIds.remove(reqId)
+                                                            }
+                                                        },
+                                                        onMarkReturned = {
+                                                            if (busyBorrowReqIds[reqId] == true) return@DmBorrowRequestCard
+                                                            busyBorrowReqIds[reqId] = true
+                                                            scope.launch {
+                                                                BorrowRequestService.markBorrowReturned(context, reqId)
+                                                                    .onSuccess {
+                                                                        Toast.makeText(context, localizedText(lang, "İade edildi olarak işaretlendi.", "Marked as returned."), Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                    .onFailure { err ->
+                                                                        Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                busyBorrowReqIds.remove(reqId)
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                                if (m.msgType == "borrow_response" && m.sharedPostId.isNotBlank()) {
+                                                    DmBorrowResponseCard(
+                                                        msg = m,
+                                                        onZoomThumb = { zoomBorrowThumb = it }
+                                                    )
+                                                }
+
                                                 // Shared post / post reply preview card
                                                 if ((m.msgType == "shared_post" || m.msgType == "post_reply") && m.sharedPostId.isNotBlank()) {
                                                     val thumbBmp = remember(m.sharedPostThumb) {
@@ -2000,7 +2100,7 @@ fun DirectMessageChatDialog(
                                                     )
                                                 }
 
-                                                if (m.text.isNotBlank()) {
+                                                if (m.text.isNotBlank() && m.msgType != "borrow_request" && m.msgType != "borrow_response") {
                                                     Text(m.text, color = primaryInk, fontSize = 14.sp)
                                                 }
                                                 if (isMsgPinned) {

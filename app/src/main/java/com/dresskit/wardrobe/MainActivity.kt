@@ -3817,11 +3817,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.304",
+        version = "v1.43.305",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.304",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Gerçek İndirim & Fiyat Doğruluğu: Slatra ve Void başta olmak üzere tüm mağazalarda aktif sepet fiyatı ve gerçek fiyat düşüşleri birebir doğru okunur; sahte indirim uyarıları tamamen kaldırıldı.",
+            "Hatalı Kayıtları Otomatik Onarma: Önceki sürümlerde yanlış fiyat veya sahte indirimle kaydedilen istek listesi ürünleri uygulama açılışında otomatik olarak temizlenir.",
+            "1:1 Mobil & Web Eşitliği: Fiyat çekme, varyant/renk eşleştirme ve indirim takibi kuralları Android ve Web/PWA arasında tüm detaylarıyla eşitlendi."
+        ),
+        bulletsEn = listOf(
+            "Accurate Prices & Real Discounts: Stores like Slatra and Void now read the true live checkout price and only trigger sale alerts on real tracked price drops.",
+            "Auto-Healing for Stale Records: Any wishlist items previously saved with a false sale badge or stale discount price are hidden immediately and auto-healed on the next price check.",
+            "1:1 Mobile & Web Parity: Price extraction, variant/color matching, and discount tracking rules now behave identically across Android and Web/PWA."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.303",

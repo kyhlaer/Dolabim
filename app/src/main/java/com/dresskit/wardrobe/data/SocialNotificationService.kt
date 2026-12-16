@@ -273,12 +273,15 @@ object SocialNotificationService {
             "dm_request" -> "Yeni Mesaj İsteği" to "$actor: ${n.previewText.ifBlank { "sana mesaj isteği gönderdi" }}"
             "dm_post_reply" -> "Gönderine Özel Yanıt" to "$actor: ${n.previewText.ifBlank { "gönderine yanıt verdi" }}"
             "dm_message" -> "Yeni Mesaj" to "$actor: ${n.previewText.ifBlank { "mesaj gönderdi" }}"
+            "borrow_request", "borrow_accepted", "borrow_declined" ->
+                BorrowRequestService.formatOsNotification(n.type, actor, n.previewText, isTurkish = true)
             else -> "Dolabım Sosyal" to "$actor ${n.previewText}"
         }
         val isDm = n.type == "dm_message" || n.type == "dm_request" || n.type == "dm_post_reply"
+        val opensDm = isDm || n.type == "borrow_accepted" || n.type == "borrow_declined"
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            if (isDm) {
+            if (opensDm && n.fromUid.isNotBlank()) {
                 putExtra(EXTRA_OPEN_DM_UID, n.fromUid)
             } else {
                 putExtra(EXTRA_OPEN_ACTIVITY_HEART, true)

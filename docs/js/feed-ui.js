@@ -80,6 +80,16 @@ import {
   updateCachedCommentLike
 } from './social-feed.js';
 import {
+  BORROW_STATUS,
+  extractBorrowItemNameFromPreview,
+  fetchBorrowRequestsByIds,
+  formatBorrowDurationLabel,
+  formatBorrowNotificationCardMessage,
+  formatBorrowStatusLabel,
+  getCachedBorrowRequest,
+  respondToBorrowRequest
+} from './borrow-service.js';
+import {
   COMMENT_SORT_MODES,
   formatPinRemainingLabel,
   isPinActive,
@@ -215,14 +225,19 @@ export function openActivityHeartModal({
       modalEl.querySelector('#actCloseBtn')?.addEventListener('click', close);
       const mount = modalEl.querySelector('#actMount');
       const acceptedState = new Map();
+      const borrowReqMap = new Map();
+      const busyBorrowIds = new Set();
 
-      const loadAndRender = async () => {
-        try {
-          const [reqs, rawNotifs] = await Promise.all([
-            fetchPendingFollowRequests().catch(() => []),
-            fetchMyNotifications().catch(() => [])
-          ]);
-          const notifs = rawNotifs.filter((n) => n.type !== 'dm_message' && n.type !== 'dm_request' && n.type !== 'dm_post_reply');
+      const borrowStatusPillHtml = (status, ownerPerspective = false) => {
+        const label = formatBorrowStatusLabel(status, ownerPerspective, lang);
+        if (!label) return '';
+        const iconName = status === BORROW_STATUS.ACCEPTED ? 'checkCircle'
+          : (status === BORROW_STATUS.DECLINED || status === BORROW_STATUS.CANCELLED ? 'close'
+            : (status === BORROW_STATUS.RETURNED ? 'checkCircle' : 'schedule'));
+        return `<span class="borrow-status-pill is-${escHtml(status)}">${svgIcon(iconName, 12)} <span>${escHtml(label)}</span></span>`;
+      };
+
+      const renderNotifList = (reqs, notifs) => {
           const unread = notifs.filter((n) => !n.read).length;
           onUnreadUpdated?.(reqs.length + unread, reqs.length, unread);
 
@@ -273,6 +288,42 @@ export function openActivityHeartModal({
               <div style="display:flex; flex-direction:column; gap:8px;">
                 ${notifs.map((n) => {
                   const actor = n.fromUsername ? `@${n.fromUsername}` : (n.fromDisplayName || 'Kullanıcı');
+                  if (n.type === 'borrow_request' || n.type === 'borrow_accepted' || n.type === 'borrow_declined') {
+                    const liveReq = borrowReqMap.get(n.postId) || getCachedBorrowRequest(n.postId) || null;
+                    const itemName = liveReq?.itemName || extractBorrowItemNameFromPreview(n.previewText || '');
+                    const msg = formatBorrowNotificationCardMessage(n.type, actor, itemName, lang);
+                    const thumbSrc = safeImgSrc(liveReq?.itemThumb || '');
+                    const durTxt = formatBorrowDurationLabel(liveReq?.durationLabel || '', lang);
+                    const noteTxt = String(liveReq?.note || '').trim();
+                    const isIncoming = n.type === 'borrow_request';
+                    const status = liveReq?.status || (n.type === 'borrow_accepted' ? BORROW_STATUS.ACCEPTED : (n.type === 'borrow_declined' ? BORROW_STATUS.DECLINED : BORROW_STATUS.PENDING));
+                    const isBusy = busyBorrowIds.has(n.postId);
+                    return `
+                      <div class="card notif-borrow-card${!n.read ? ' is-unread' : ''}" data-notif-idx="${escHtml(n.notifId)}">
+                        <div class="notif-borrow-top">
+                          <span data-notif-actor-uid="${escHtml(n.fromUid)}" style="display:inline-flex; flex-shrink:0; cursor:pointer;" title="${localizedText(lang, 'Profili Gör', 'View Profile')}">${avatarCircleHtml(n.fromAvatar, actor, 36)}</span>
+                          <div class="notif-borrow-copy">
+                            <div class="notif-borrow-msg">${escHtml(msg)}</div>
+                            ${isIncoming && (durTxt || noteTxt) ? `
+                              <div class="notif-borrow-meta">
+                                ${durTxt ? `<span class="notif-borrow-dur">${escHtml(durTxt)}</span>` : ''}
+                                ${noteTxt ? `<span class="notif-borrow-note">“${escHtml(noteTxt)}”</span>` : ''}
+                              </div>
+                            ` : ''}
+                            <div class="muted-note" style="font-size:11px;">${fmtSocialRel(n.createdAtMs)}</div>
+                          </div>
+                          ${thumbSrc ? `<img class="notif-borrow-thumb" src="${thumbSrc}" alt="${escHtml(itemName)}" />` : ''}
+                          ${!n.read ? '<span class="notif-unread-dot"></span>' : ''}
+                        </div>
+                        <div class="notif-borrow-footer">
+                          ${isIncoming && status === BORROW_STATUS.PENDING ? `
+                            <button type="button" class="btn-primary btn-sm borrow-accent-btn" data-borrow-notif-act="accept" data-borrow-req-id="${escHtml(n.postId)}" data-borrow-notif-id="${escHtml(n.notifId)}" ${isBusy ? 'disabled' : ''}>${svgIcon('check', 14)} ${localizedText(lang, 'Onayla', 'Approve')}</button>
+                            <button type="button" class="btn-secondary btn-sm" data-borrow-notif-act="decline" data-borrow-req-id="${escHtml(n.postId)}" data-borrow-notif-id="${escHtml(n.notifId)}" ${isBusy ? 'disabled' : ''}>${localizedText(lang, 'Reddet', 'Decline')}</button>
+                          ` : borrowStatusPillHtml(status, isIncoming)}
+                        </div>
+                      </div>
+                    `;
+                  }
                   let msg = `${actor} ${n.previewText || ''}`;
                   if (n.type === 'follow_request') msg = `${actor} seni takip etmek istedi`;
                   else if (n.type === 'follow_accepted') msg = `${actor} takip isteğini kabul etti`;
@@ -312,6 +363,35 @@ export function openActivityHeartModal({
               </div>
             `}
           `;
+
+          mount.querySelectorAll('[data-borrow-notif-act]').forEach((btn) => {
+            btn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              const reqId = btn.dataset.borrowReqId || '';
+              const notifId = btn.dataset.borrowNotifId || '';
+              const accept = btn.dataset.borrowNotifAct === 'accept';
+              if (!reqId || busyBorrowIds.has(reqId)) return;
+              busyBorrowIds.add(reqId);
+              renderNotifList(reqs, notifs);
+              try {
+                const targetNotif = notifs.find((x) => x.notifId === notifId);
+                if (targetNotif) markNotificationRead(targetNotif).catch(() => {});
+                const updated = await respondToBorrowRequest(reqId, accept, loadLocalProfile());
+                borrowReqMap.set(reqId, updated);
+                if (targetNotif) targetNotif.read = true;
+                showToast(
+                  accept
+                    ? localizedText(lang, 'Ödünç isteği onaylandı!', 'Borrow request approved!')
+                    : localizedText(lang, 'Ödünç isteği reddedildi.', 'Borrow request declined.')
+                );
+              } catch (err) {
+                showToast(sanitizeErrorMessage(err));
+              } finally {
+                busyBorrowIds.delete(reqId);
+                if (modalEl.isConnected) renderNotifList(reqs, notifs);
+              }
+            });
+          });
 
           mount.querySelector('#actMarkReadBtn')?.addEventListener('click', async () => {
             try {
@@ -403,6 +483,40 @@ export function openActivityHeartModal({
               onOpenPublicProfile?.(notif.fromUid, false);
             }
           }));
+      };
+
+      let lastReqs = [];
+      let lastNotifs = [];
+      const onBorrowSync = (ev) => {
+        if (!modalEl.isConnected) {
+          window.removeEventListener('dolabim-borrow-updated', onBorrowSync);
+          return;
+        }
+        const req = ev?.detail?.request;
+        if (req?.reqId) {
+          borrowReqMap.set(req.reqId, req);
+          renderNotifList(lastReqs, lastNotifs);
+        }
+      };
+      window.addEventListener('dolabim-borrow-updated', onBorrowSync);
+
+      const loadAndRender = async () => {
+        try {
+          const [reqs, rawNotifs] = await Promise.all([
+            fetchPendingFollowRequests().catch(() => []),
+            fetchMyNotifications().catch(() => [])
+          ]);
+          const notifs = rawNotifs.filter((n) => n.type !== 'dm_message' && n.type !== 'dm_request' && n.type !== 'dm_post_reply');
+          const borrowIds = notifs
+            .filter((n) => (n.type === 'borrow_request' || n.type === 'borrow_accepted' || n.type === 'borrow_declined') && n.postId)
+            .map((n) => n.postId);
+          if (borrowIds.length) {
+            const fetched = await fetchBorrowRequestsByIds(borrowIds).catch(() => new Map());
+            fetched.forEach((val, key) => borrowReqMap.set(key, val));
+          }
+          lastReqs = reqs;
+          lastNotifs = notifs;
+          renderNotifList(reqs, notifs);
         } catch (err) {
           mount.innerHTML = `<div class="card muted-note">${escHtml(sanitizeErrorMessage(err))}</div>`;
         }

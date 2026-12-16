@@ -1040,6 +1040,10 @@ object SocialProfileService {
         } else emptyList()
 
         val myFollowRel = if (resolvedUid == myUid) null else followersList.firstOrNull { it.followerUid == myUid }
+        val followsMeRel = if (resolvedUid == myUid) null else followingList.firstOrNull { it.targetUid == myUid }
+        val mutualFriend = resolvedUid != myUid &&
+            myFollowRel?.status == "accepted" &&
+            followsMeRel?.status == "accepted"
         val canView = (resolvedUid == myUid) || !header.isPrivate || (myFollowRel?.status == "accepted")
 
         val content = if (canView) contentResult.getOrNull() else null
@@ -1057,7 +1061,9 @@ object SocialProfileService {
             content = content,
             showcaseItems = showcase,
             isBlockedByMe = false,
-            hasBlockedMe = false
+            hasBlockedMe = false,
+            followsMeStatus = followsMeRel?.status,
+            isMutualFriend = mutualFriend
         )
     }
 

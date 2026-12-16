@@ -777,7 +777,9 @@ export async function sendMessage({
     audio: '🎤 Sesli mesaj',
     gif: 'GIF',
     shared_post: (msg.text || '📌 Gönderi paylaştı').slice(0, 120),
-    post_reply: (msg.text || '↩ Gönderiye yanıt verdi').slice(0, 120)
+    post_reply: (msg.text || '↩ Gönderiye yanıt verdi').slice(0, 120),
+    borrow_request: `Ödünç isteği: ${(msg.sharedPostCaption.split(' · ')[0] || 'Parça')}`.slice(0, 120),
+    borrow_response: (msg.text || 'Ödünç yanıtı').slice(0, 120)
   };
   const preview = previewMap[msgType] || 'Mesaj';
 
@@ -800,6 +802,116 @@ export async function sendMessage({
 
   const notifType = latest.status === 'request' ? 'dm_request' : (msgType === 'post_reply' ? 'dm_post_reply' : 'dm_message');
   await sendDmNotificationBestEffort(token, partnerUid, myUid, myProfile, notifType, msg.sharedPostId, msg.sharedPostOwnerUid, preview);
+
+  return { conversation: updatedConv, message: msg };
+}
+
+export async function sendBorrowDmMessage({
+  partnerUid,
+  myProfile = loadLocalProfile(),
+  payload
+}) {
+  const auth = await ensureFirebaseAuth();
+  if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
+  const myUid = auth.uid;
+  const token = auth.idToken;
+  if (!partnerUid || partnerUid === myUid) throw new Error('Geçersiz kullanıcı');
+
+  const pairBlocked = await fetchPairBlockStatusRaw(token, myUid, partnerUid);
+  if (pairBlocked.isBlockedByMe || pairBlocked.hasBlockedMe) {
+    throw new Error('Engellenmiş kullanıcıya mesaj gönderilemez.');
+  }
+
+  const convId = pairConvId(myUid, partnerUid);
+  const now = Date.now();
+  const getRes = await fsReq('GET', `${FS_BASE}/${encPath(`dm_conversations/${convId}`)}`, token);
+  let baseConv = null;
+  if (getRes.ok && getRes.json?.fields) {
+    baseConv = parseConv(getRes.json);
+  } else {
+    const uid1 = myUid < partnerUid ? myUid : partnerUid;
+    const uid2 = myUid < partnerUid ? partnerUid : myUid;
+    const created = {
+      convId,
+      participantUids: [uid1, uid2],
+      uid1,
+      uid2,
+      status: 'accepted',
+      requesterUid: myUid,
+      recipientUid: partnerUid,
+      requestMessageCount: 0,
+      lastMessageText: '',
+      lastMessageType: 'none',
+      lastMessageSenderUid: '',
+      lastMessageAtMs: 0,
+      uid1LastReadAtMs: uid1 === myUid ? now : 0,
+      uid2LastReadAtMs: uid2 === myUid ? now : 0,
+      createdAtMs: now,
+      updatedAtMs: now
+    };
+    const putRes = await fsReq(
+      'PATCH',
+      `${FS_BASE}/${encPath(`dm_conversations/${convId}`)}?currentDocument.exists=false`,
+      token,
+      { fields: convToFields(created) }
+    );
+    if (putRes.ok) {
+      baseConv = created;
+    } else {
+      const retry = await fsReq('GET', `${FS_BASE}/${encPath(`dm_conversations/${convId}`)}`, token);
+      if (retry.ok && retry.json?.fields) baseConv = parseConv(retry.json);
+      else throw new Error(`Sohbet oluşturulamadı (${putRes.status})`);
+    }
+  }
+
+  const msgId = genId('m');
+  const rawSenderAv = String(myProfile?.avatarThumbBase64 || myProfile?.avatarBase64 || '');
+  const cleanSenderAv = isSafeImageDataUrl(rawSenderAv, 40000) ? rawSenderAv : '';
+  const msg = {
+    msgId,
+    convId: baseConv.convId,
+    senderUid: myUid,
+    senderUsername: normalizeUsername(myProfile?.username || ''),
+    senderDisplayName: String(myProfile?.displayName || '').slice(0, 50),
+    senderAvatar: cleanSenderAv,
+    msgType: payload.msgType,
+    text: String(payload.text || '').trim().slice(0, 1000),
+    mediaBase64: '',
+    mediaUrl: '',
+    mediaMime: '',
+    mediaDurationSec: 0,
+    chunkCount: 0,
+    sharedPostId: String(payload.sharedPostId || '').slice(0, 48),
+    sharedPostOwnerUid: String(payload.sharedPostOwnerUid || '').slice(0, 128),
+    sharedPostOwnerUsername: String(payload.sharedPostOwnerUsername || '').slice(0, 24),
+    sharedPostCaption: String(payload.sharedPostCaption || '').slice(0, 220),
+    sharedPostThumb: String(payload.sharedPostThumb || '').slice(0, 140000),
+    isDeleted: false,
+    createdAtMs: now,
+    editedAtMs: 0
+  };
+
+  const mRes = await fsReq(
+    'PATCH',
+    `${FS_BASE}/${encPath(`dm_conversations/${baseConv.convId}/messages/${msgId}`)}?currentDocument.exists=false`,
+    token,
+    { fields: msgToFields(msg) }
+  );
+  if (!mRes.ok) throw new Error(`Ödünç kartı gönderilemedi (${mRes.status})`);
+
+  const updatedConv = {
+    ...baseConv,
+    lastMessageText: String(payload.lastMessageText || '').slice(0, 200),
+    lastMessageType: payload.msgType,
+    lastMessageSenderUid: myUid,
+    lastMessageAtMs: now,
+    uid1LastReadAtMs: baseConv.uid1 === myUid ? Math.max(baseConv.uid1LastReadAtMs, now) : baseConv.uid1LastReadAtMs,
+    uid2LastReadAtMs: baseConv.uid2 === myUid ? Math.max(baseConv.uid2LastReadAtMs, now) : baseConv.uid2LastReadAtMs,
+    updatedAtMs: Math.max(now, baseConv.createdAtMs)
+  };
+  await fsReq('PATCH', `${FS_BASE}/${encPath(`dm_conversations/${baseConv.convId}`)}`, token, {
+    fields: convToFields(updatedConv)
+  });
 
   return { conversation: updatedConv, message: msg };
 }
@@ -1165,6 +1277,11 @@ export function formatDmConversationPreview(conv, myUid = '', lang = 'TR') {
       if (isMine) return isTr ? `Bir mesaja ${em} emojisini bıraktın` : `You reacted ${em} to a message`;
       return isTr ? `Bir mesaja ${em} emojisini bıraktı` : `Reacted ${em} to a message`;
     }
+    if (!isTr) {
+      if (raw.startsWith('Ödünç isteği:')) return `Borrow request:${raw.slice('Ödünç isteği:'.length)}`;
+      if (raw.startsWith('Ödünç isteğini onayladı:')) return `Approved borrow request:${raw.slice('Ödünç isteğini onayladı:'.length)}`;
+      if (raw.startsWith('Ödünç isteğini reddetti:')) return `Declined borrow request:${raw.slice('Ödünç isteğini reddetti:'.length)}`;
+    }
     return raw;
   }
   if (conv.status === 'request') {
@@ -1284,6 +1401,8 @@ export function buildDmPinPreviewText(msg, lang = 'TR') {
     case 'gif': return 'GIF';
     case 'shared_post': return isTr ? 'Paylaşılan Gönderi' : 'Shared Post';
     case 'post_reply': return isTr ? 'Gönderi Yanıtı' : 'Post Reply';
+    case 'borrow_request': return isTr ? 'Ödünç İsteği' : 'Borrow Request';
+    case 'borrow_response': return isTr ? 'Ödünç Yanıtı' : 'Borrow Response';
     default: return isTr ? 'Mesaj' : 'Message';
   }
 }

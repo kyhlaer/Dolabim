@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -84,6 +86,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -101,6 +104,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -108,6 +112,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dresskit.wardrobe.data.AnalyticsService
+import com.dresskit.wardrobe.data.BorrowRequestService
 import com.dresskit.wardrobe.data.OutfitRecommendationEngine
 import com.dresskit.wardrobe.data.PriceTrackerService
 import com.dresskit.wardrobe.data.SecurityGuards
@@ -125,10 +130,14 @@ import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.Outfit
 import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.STYLE_VIBE_PRESETS
+import com.dresskit.wardrobe.model.Season
 import com.dresskit.wardrobe.model.SharedGarmentData
 import com.dresskit.wardrobe.model.SharedOutfitData
 import com.dresskit.wardrobe.model.ShowcaseItemData
+import com.dresskit.wardrobe.model.StyleTag
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.BorrowActionCard
+import com.dresskit.wardrobe.ui.components.BorrowConfirmDialog
 import com.dresskit.wardrobe.ui.components.ColorDot
 import com.dresskit.wardrobe.ui.components.FilterChipPill
 import com.dresskit.wardrobe.ui.components.HarmonyScoreBadge
@@ -2743,12 +2752,49 @@ fun OtherProfileDialog(
     }
 
     inspectShowcase?.let { sc ->
+        val curBundle = bundle
         ShowcaseInspectDialog(
             sc = sc,
             repository = repository,
             myProfile = currentProfile,
             allItems = allItems,
             allOutfits = allOutfits,
+            ownerHeader = curBundle?.header,
+            viewerUid = myUid,
+            myFollowStatus = curBundle?.followStatus,
+            ownerFollowsMeStatus = curBundle?.followsMeStatus,
+            isBlockedByMe = curBundle?.isBlockedByMe == true,
+            hasBlockedMe = curBundle?.hasBlockedMe == true,
+            followBusy = followBusy,
+            onFollowOwner = {
+                val targetHeader = curBundle?.header ?: return@ShowcaseInspectDialog
+                if (followBusy) return@ShowcaseInspectDialog
+                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                    usernameGateReason = localizedText(lang, "Takip etmek için önce kullanıcı adı oluşturmalısın.", "Create a username before following.")
+                    return@ShowcaseInspectDialog
+                }
+                scope.launch {
+                    followBusy = true
+                    SocialProfileService.followUser(context, targetHeader)
+                        .onSuccess {
+                            reload(silent = true)
+                            Toast.makeText(
+                                context,
+                                if (targetHeader.isPrivate) localizedText(lang, "Takip isteği gönderildi", "Follow request sent")
+                                else localizedText(lang, "Takip edildi", "Following"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .onFailure { err ->
+                            if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                                usernameGateReason = localizedText(lang, "Takip etmek için önce kullanıcı adı oluşturmalısın.", "Create a username before following.")
+                            } else {
+                                Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    followBusy = false
+                }
+            },
             onProfileUpdated = { saved ->
                 currentProfile = saved
                 onProfileUpdated(saved)
@@ -3382,6 +3428,7 @@ fun OtherProfileDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShowcaseInspectDialog(
     sc: ShowcaseItemData,
@@ -3389,6 +3436,14 @@ private fun ShowcaseInspectDialog(
     myProfile: LocalProfileConfig = SocialProfileService.loadLocalProfile(LocalContext.current),
     allItems: List<ClothingItem> = emptyList(),
     allOutfits: List<Outfit> = emptyList(),
+    ownerHeader: PublicProfileHeader? = null,
+    viewerUid: String = "",
+    myFollowStatus: String? = null,
+    ownerFollowsMeStatus: String? = null,
+    isBlockedByMe: Boolean = false,
+    hasBlockedMe: Boolean = false,
+    followBusy: Boolean = false,
+    onFollowOwner: (() -> Unit)? = null,
     onProfileUpdated: (LocalProfileConfig) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -3397,23 +3452,139 @@ private fun ShowcaseInspectDialog(
     val scope = rememberCoroutineScope()
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
+    val accent = DressKitStyle.accentColor()
+    val resolvedViewerUid = remember(viewerUid) {
+        viewerUid.ifBlank { AnalyticsService.getCurrentUid(context) }
+    }
     val likeKey = "sc_${sc.ownerUid.take(18)}_${sc.itemId.take(40)}"
     var liked by remember { mutableStateOf(false) }
     var likeCount by remember { mutableStateOf<Int?>(null) }
     var currentProfile by remember(myProfile) { mutableStateOf(myProfile) }
-    var showUsernameGate by remember { mutableStateOf(false) }
+    var showUsernameGateReason by remember { mutableStateOf<String?>(null) }
+    var showPhotoLightbox by remember { mutableStateOf(false) }
+    var showBorrowConfirm by remember { mutableStateOf(false) }
+    var borrowSubmitting by remember { mutableStateOf(false) }
+    var borrowActionBusy by remember { mutableStateOf(false) }
+    var loadingBorrowState by remember(sc.ownerUid, sc.itemId) { mutableStateOf(false) }
+    val liveRequestsMap by BorrowRequestService.liveRequestsFlow.collectAsState()
+    var fetchedActiveBorrow by remember(sc.ownerUid, sc.itemId) {
+        mutableStateOf<com.dresskit.wardrobe.model.BorrowRequestData?>(null)
+    }
 
-    if (showUsernameGate) {
+    val isMutual = BorrowRequestService.isMutualFriend(
+        viewerUid = resolvedViewerUid,
+        ownerUid = sc.ownerUid,
+        myFollowStatus = myFollowStatus,
+        ownerFollowsMeStatus = ownerFollowsMeStatus,
+        isBlockedByMe = isBlockedByMe,
+        hasBlockedMe = hasBlockedMe
+    )
+
+    LaunchedEffect(sc.ownerUid, sc.itemId, isMutual) {
+        if (isMutual && !sc.section.equals("wishlist", ignoreCase = true)) {
+            loadingBorrowState = true
+            fetchedActiveBorrow = BorrowRequestService.fetchActiveBorrowRequestForItem(context, sc.ownerUid, sc.itemId)
+            loadingBorrowState = false
+        } else {
+            fetchedActiveBorrow = null
+            loadingBorrowState = false
+        }
+    }
+
+    val activeBorrow = remember(fetchedActiveBorrow, liveRequestsMap, resolvedViewerUid, sc.ownerUid, sc.itemId) {
+        val fromLive = liveRequestsMap.values
+            .filter {
+                it.requesterUid == resolvedViewerUid &&
+                    it.ownerUid == sc.ownerUid &&
+                    it.itemId == sc.itemId &&
+                    (it.status == com.dresskit.wardrobe.model.BorrowStatus.PENDING ||
+                        it.status == com.dresskit.wardrobe.model.BorrowStatus.ACCEPTED)
+            }
+            .sortedByDescending { it.updatedAtMs }
+        val liveBest = fromLive.firstOrNull { it.status == com.dresskit.wardrobe.model.BorrowStatus.ACCEPTED }
+            ?: fromLive.firstOrNull()
+        val fetched = fetchedActiveBorrow?.let { liveRequestsMap[it.reqId] ?: it }
+            ?.takeIf {
+                it.status == com.dresskit.wardrobe.model.BorrowStatus.PENDING ||
+                    it.status == com.dresskit.wardrobe.model.BorrowStatus.ACCEPTED
+            }
+        liveBest ?: fetched
+    }
+
+    val borrowEligibility = BorrowRequestService.evaluateBorrowEligibility(
+        viewerUid = resolvedViewerUid,
+        ownerUid = sc.ownerUid,
+        itemSection = sc.section,
+        myFollowStatus = myFollowStatus,
+        ownerFollowsMeStatus = ownerFollowsMeStatus,
+        isBlockedByMe = isBlockedByMe,
+        hasBlockedMe = hasBlockedMe,
+        activeRequest = activeBorrow
+    )
+
+    showUsernameGateReason?.let { reason ->
         UsernameRequiredDialog(
             myProfile = currentProfile,
             allItems = allItems,
             allOutfits = allOutfits,
-            reasonText = localizedText(lang, "Beğenmek için önce kullanıcı adı oluşturmalısın.", "Create a username before liking showcase items."),
+            reasonText = reason,
             onSaved = { saved ->
                 currentProfile = saved
                 onProfileUpdated(saved)
             },
-            onDismiss = { showUsernameGate = false }
+            onDismiss = { showUsernameGateReason = null }
+        )
+    }
+
+    if (showPhotoLightbox && sc.photoBase64.isNotBlank()) {
+        ZoomablePhotoLightboxDialog(
+            photos = listOf(sc.photoBase64),
+            title = sc.name,
+            subtitle = ownerHeader?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty(),
+            onDismiss = { showPhotoLightbox = false }
+        )
+    }
+
+    if (showBorrowConfirm && ownerHeader != null) {
+        BorrowConfirmDialog(
+            sc = sc,
+            ownerHeader = ownerHeader,
+            submitting = borrowSubmitting,
+            onConfirm = { durationLabel, note ->
+                if (borrowSubmitting) return@BorrowConfirmDialog
+                scope.launch {
+                    borrowSubmitting = true
+                    BorrowRequestService.sendBorrowRequest(
+                        context = context,
+                        myProfile = currentProfile,
+                        ownerHeader = ownerHeader,
+                        item = sc,
+                        durationLabel = durationLabel,
+                        note = note
+                    ).onSuccess { created ->
+                        fetchedActiveBorrow = created
+                        showBorrowConfirm = false
+                        Toast.makeText(
+                            context,
+                            BorrowRequestService.formatSentToast(ownerHeader.username.ifBlank { ownerHeader.displayName }, lang),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure { err ->
+                        if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                            showBorrowConfirm = false
+                            showUsernameGateReason = localizedText(
+                                lang,
+                                "Ödünç isteği göndermek için önce kullanıcı adı oluşturmalısın.",
+                                "Create a username before sending a borrow request."
+                            )
+                        } else {
+                            Toast.makeText(context, err.message ?: localizedText(lang, "İstek gönderilemedi", "Could not send request"), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    borrowSubmitting = false
+                }
+            },
+            onDismiss = { showBorrowConfirm = false }
         )
     }
 
@@ -3423,63 +3594,346 @@ private fun ShowcaseInspectDialog(
         likeCount = c
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    val catLabel = remember(sc.category, lang) {
+        runCatching { ClothingCategory.valueOf(sc.category).display(lang) }.getOrDefault("")
+    }
+    val subCatLabel = remember(sc.subCategory, lang) {
+        runCatching { ClothingSubCategory.valueOf(sc.subCategory).display(lang) }.getOrDefault("")
+    }
+    val styleLabel = remember(sc.styleTag, lang) {
+        runCatching { StyleTag.valueOf(sc.styleTag).display(lang) }.getOrDefault("")
+    }
+    val seasonLabels = remember(sc.seasons, lang) {
+        sc.seasons.mapNotNull { runCatching { Season.valueOf(it).display(lang) }.getOrNull() }.distinct()
+    }
+    val colorItems = remember(sc.colors) {
+        sc.colors.mapNotNull { runCatching { GarmentColor.valueOf(it) }.getOrNull() }.distinct()
+    }
+    val sectionLabel = BorrowRequestService.formatShowcaseSectionBadge(sc.section, lang)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            shape = RoundedCornerShape(DressKitStyle.cardCorner()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 580.dp)
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            shape = RoundedCornerShape(22.dp),
             color = DressKitStyle.cardSurface(),
             border = BorderStroke(1.dp, DressKitStyle.borderColor())
         ) {
-            Column(modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                // Header: owner small avatar + @username + close button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (ownerHeader != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            UserAvatarCircle(
+                                avatarBase64 = ownerHeader.avatarBase64,
+                                displayName = ownerHeader.displayName.ifBlank { ownerHeader.username },
+                                size = 34.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ownerHeader.displayName.ifBlank {
+                                        ownerHeader.username.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                            ?: localizedText(lang, "Dolap Parçası", "Wardrobe Piece")
+                                    },
+                                    color = primaryInk,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (ownerHeader.username.isNotBlank()) {
+                                    Text(
+                                        text = "@${ownerHeader.username}",
+                                        color = accent,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = localizedText(lang, "Parça Detayı", "Piece Details"),
+                            color = primaryInk,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = localizedText(lang, "Kapat", "Close"), tint = primaryInk)
+                    }
+                }
+
+                // Full crisp photo (clickable -> zoomable lightbox)
                 val bmp = remember(sc.photoBase64) {
                     if (sc.photoBase64.isNotBlank()) SocialProfileService.decodeDataUrlToBitmap(sc.photoBase64)?.asImageBitmap() else null
                 }
                 if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = sc.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(DressKitStyle.photoBoxSurface())
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(sc.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = primaryInk, modifier = Modifier.weight(1f))
-                    Surface(
-                        modifier = Modifier.clickable {
-                            if (!SocialProfileService.isValidUsername(currentProfile.username)) {
-                                showUsernameGate = true
-                                return@clickable
-                            }
-                            scope.launch {
-                                SocialProfileService.toggleLike(context, likeKey)
-                                    .onSuccess { (l, c) -> liked = l; likeCount = c }
-                                    .onFailure { err ->
-                                        if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
-                                        else Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
-                                    }
-                            }
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (liked) DressKitStyle.accentSoft() else DressKitStyle.secondarySurface()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(DressKitStyle.photoBoxSurface())
+                            .border(1.dp, DressKitStyle.borderColor(), RoundedCornerShape(16.dp))
+                            .clickable { showPhotoLightbox = true }
                     ) {
-                        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(if (liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (liked) DressKitStyle.accentColor() else primaryInk)
-                            val scLikeCnt = likeCount
-                            if (scLikeCnt == null) {
-                                StatCountSkeleton(width = 16.dp, height = 12.dp)
-                            } else {
-                                Text("$scLikeCnt", style = MaterialTheme.typography.labelSmall, color = primaryInk)
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = sc.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(8.dp)
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = DressKitStyle.cardSurface().copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
+                                .size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.ZoomIn, contentDescription = null, tint = primaryInk, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
-                if (sc.priceText.isNotBlank()) Text(sc.priceText, color = DressKitStyle.accentColor(), fontWeight = FontWeight.SemiBold)
-                if (sc.notes.isNotBlank()) Text(sc.notes, style = MaterialTheme.typography.bodySmall, color = secondaryInk)
-                if (PriceTrackerService.isSafeHttpsUrl(sc.productUrl)) {
-                    OutlinedButton(onClick = { SecurityGuards.openExternalUrlSafely(context, sc.productUrl) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(localizedText(lang, "Mağazada Aç", "Open Store"), color = primaryInk)
+
+                // Title + Like pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = sc.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = primaryInk,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                    showUsernameGateReason = localizedText(lang, "Beğenmek için önce kullanıcı adı oluşturmalısın.", "Create a username before liking showcase items.")
+                                    return@clickable
+                                }
+                                scope.launch {
+                                    SocialProfileService.toggleLike(context, likeKey)
+                                        .onSuccess { (l, c) -> liked = l; likeCount = c }
+                                        .onFailure { err ->
+                                            if (err.message?.startsWith("USERNAME_REQUIRED:") == true) {
+                                                showUsernameGateReason = localizedText(lang, "Beğenmek için önce kullanıcı adı oluşturmalısın.", "Create a username before liking showcase items.")
+                                            } else {
+                                                Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                }
+                            },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (liked) DressKitStyle.accentSoft() else DressKitStyle.secondarySurface(),
+                        border = BorderStroke(1.dp, if (liked) accent.copy(alpha = 0.35f) else DressKitStyle.borderColor())
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                if (liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (liked) accent else primaryInk
+                            )
+                            val scLikeCnt = likeCount
+                            if (scLikeCnt == null) {
+                                StatCountSkeleton(width = 16.dp, height = 12.dp)
+                            } else {
+                                Text("$scLikeCnt", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = primaryInk)
+                            }
+                        }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                // Section badge + Category / SubCategory / Style / Seasons chips
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = DressKitStyle.accentSoft(),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f))
+                    ) {
+                        Text(
+                            text = sectionLabel,
+                            color = accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                    listOfNotNull(
+                        catLabel.takeIf { it.isNotBlank() },
+                        subCatLabel.takeIf { it.isNotBlank() },
+                        styleLabel.takeIf { it.isNotBlank() }
+                    ).plus(seasonLabels).forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = DressKitStyle.secondarySurface(),
+                            border = BorderStroke(1.dp, DressKitStyle.borderColor())
+                        ) {
+                            Text(
+                                text = tag,
+                                color = primaryInk,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Color dots & names
+                if (colorItems.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        colorItems.forEach { gc ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = DressKitStyle.secondarySurface(),
+                                border = BorderStroke(1.dp, DressKitStyle.borderColor())
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(gc.hex))
+                                            .border(0.5.dp, DressKitStyle.borderColor(), CircleShape)
+                                    )
+                                    Text(gc.display(lang), color = primaryInk, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (sc.priceText.isNotBlank()) {
+                    Text(sc.priceText, color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+
+                if (sc.notes.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = DressKitStyle.secondarySurface(),
+                        border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = sc.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = primaryInk,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (PriceTrackerService.isSafeHttpsUrl(sc.productUrl)) {
+                    OutlinedButton(
+                        onClick = { SecurityGuards.openExternalUrlSafely(context, sc.productUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp), tint = primaryInk)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(localizedText(lang, "Mağazada Aç", "Open Store"), color = primaryInk, fontSize = 12.5.sp)
+                    }
+                }
+
+                // Borrow Action Card (for other users' profiles)
+                if (ownerHeader != null) {
+                    BorrowActionCard(
+                        eligibility = borrowEligibility,
+                        ownerIsPrivate = ownerHeader.isPrivate,
+                        loadingStatus = loadingBorrowState,
+                        actionBusy = borrowActionBusy,
+                        followBusy = followBusy,
+                        onRequestBorrowClick = {
+                            if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                showUsernameGateReason = localizedText(
+                                    lang,
+                                    "Ödünç isteği göndermek için önce kullanıcı adı oluşturmalısın.",
+                                    "Create a username before sending a borrow request."
+                                )
+                            } else {
+                                showBorrowConfirm = true
+                            }
+                        },
+                        onWithdrawClick = { req ->
+                            if (borrowActionBusy) return@BorrowActionCard
+                            scope.launch {
+                                borrowActionBusy = true
+                                BorrowRequestService.cancelBorrowRequest(context, req.reqId)
+                                    .onSuccess {
+                                        fetchedActiveBorrow = null
+                                        Toast.makeText(context, localizedText(lang, "Ödünç isteği geri çekildi.", "Borrow request withdrawn."), Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                                    }
+                                borrowActionBusy = false
+                            }
+                        },
+                        onFollowOwnerClick = { onFollowOwner?.invoke() }
+                    )
+                }
+
+                }
+
+                HorizontalDivider(color = DressKitStyle.borderColor())
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     OutlinedButton(
                         onClick = {
                             scope.launch {
@@ -3492,13 +3946,40 @@ private fun ShowcaseInspectDialog(
                                 onDismiss()
                             }
                         },
-                        modifier = Modifier.weight(1f)
-                    ) { Text(localizedText(lang, "İstek Listeme", "Wishlist"), color = primaryInk, fontSize = 12.sp) }
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = localizedText(lang, "İstek Listeme Ekle", "Add to Wishlist"),
+                            color = primaryInk,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 16.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Button(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg())
-                    ) { Text(localizedText(lang, "Kapat", "Close"), fontSize = 12.sp) }
+                    ) {
+                        Text(
+                            text = localizedText(lang, "Kapat", "Close"),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 16.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }

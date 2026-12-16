@@ -18,6 +18,19 @@ import {
   searchProfiles,
   unblockUser
 } from './social.js';
+import { openZoomablePhotoLightbox } from './photo-lightbox.js';
+import {
+  BORROW_STATUS,
+  cancelBorrowRequest,
+  fetchBorrowRequestsByIds,
+  formatBorrowDurationLabel,
+  formatBorrowStatusLabel,
+  getCachedBorrowRequest,
+  markBorrowReturned,
+  parseBorrowRequestCaption,
+  parseBorrowResponseCaption,
+  respondToBorrowRequest
+} from './borrow-service.js';
 import {
   avatarCircleHtml,
   bindLongPressElement,
@@ -508,8 +521,17 @@ export function openDmChatModal(ctx) {
     footerHtml: '',
     onClose: () => cleanup(),
     onMount: (close, modalEl) => {
+      const borrowReqMap = new Map();
+      const busyBorrowIds = new Set();
+      const borrowFingerprint = () => [...borrowReqMap.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}:${v.status}:${v.updatedAtMs}`)
+        .join('|');
+      let onBorrowUpdated = null;
+
       cleanup = () => {
         closed = true;
+        if (onBorrowUpdated) window.removeEventListener('dolabim-borrow-updated', onBorrowUpdated);
         if (pollTimer) clearInterval(pollTimer);
         if (pinTickerId) clearInterval(pinTickerId);
         if (highlightPinTimer) clearTimeout(highlightPinTimer);
@@ -1525,6 +1547,92 @@ export function openDmChatModal(ctx) {
               if (m.isDeleted) {
                 inner = `<span>${localizedText(lang, 'Bu mesaj silindi', 'This message was deleted')}</span>`;
               } else {
+                const borrowCardHtml = (() => {
+                  const statusPillHtml = (stKey, ownerPersp = false) => {
+                    const lbl = formatBorrowStatusLabel(stKey, ownerPersp, lang);
+                    if (!lbl) return '';
+                    const ic = stKey === BORROW_STATUS.ACCEPTED ? 'checkCircle'
+                      : (stKey === BORROW_STATUS.DECLINED || stKey === BORROW_STATUS.CANCELLED ? 'close'
+                        : (stKey === BORROW_STATUS.RETURNED ? 'checkCircle' : 'schedule'));
+                    return `<span class="borrow-status-pill is-${escHtml(stKey)}">${svgIcon(ic, 12)} <span>${escHtml(lbl)}</span></span>`;
+                  };
+                  if (m.msgType === 'borrow_request' && m.sharedPostId) {
+                    const reqId = m.sharedPostId;
+                    const liveReq = borrowReqMap.get(reqId) || getCachedBorrowRequest(reqId) || null;
+                    const parsedCap = parseBorrowRequestCaption(m.sharedPostCaption || '');
+                    const itemName = liveReq?.itemName || parsedCap.itemName || localizedText(lang, 'Parça', 'Piece');
+                    const durDisplay = formatBorrowDurationLabel(liveReq?.durationLabel || parsedCap.durationLabel || '', lang);
+                    const thumbSrc = safeImgSrc(liveReq?.itemThumb || m.sharedPostThumb || '');
+                    const ownerUid = liveReq?.ownerUid || m.sharedPostOwnerUid || '';
+                    const requesterUid = liveReq?.requesterUid || m.senderUid || '';
+                    const isOwner = Boolean(myUid && myUid === ownerUid);
+                    const isRequester = Boolean(myUid && myUid === requesterUid);
+                    const status = liveReq?.status || BORROW_STATUS.PENDING;
+                    const defaultAutoText = `"${itemName}" parçasını ödünç almak istiyor.`;
+                    const rawNote = String(liveReq?.note || '').trim() || (String(m.text || '').trim() !== defaultAutoText ? String(m.text || '').trim() : '');
+                    const isBusy = busyBorrowIds.has(reqId);
+                    let actionsHtml = '';
+                    if (isOwner && status === BORROW_STATUS.PENDING) {
+                      actionsHtml = `
+                        <div class="dm-borrow-actions">
+                          <button type="button" class="btn-primary btn-sm borrow-accent-btn" data-borrow-action="accept" data-borrow-req-id="${escHtml(reqId)}" ${isBusy ? 'disabled' : ''}>${svgIcon('check', 14)} ${localizedText(lang, 'Onayla', 'Approve')}</button>
+                          <button type="button" class="btn-secondary btn-sm" data-borrow-action="decline" data-borrow-req-id="${escHtml(reqId)}" ${isBusy ? 'disabled' : ''}>${localizedText(lang, 'Reddet', 'Decline')}</button>
+                        </div>
+                      `;
+                    } else if (isRequester && status === BORROW_STATUS.PENDING) {
+                      actionsHtml = `
+                        <div class="dm-borrow-actions">
+                          <button type="button" class="btn-secondary btn-sm" data-borrow-action="withdraw" data-borrow-req-id="${escHtml(reqId)}" ${isBusy ? 'disabled' : ''}>${localizedText(lang, 'Geri Çek', 'Withdraw')}</button>
+                        </div>
+                      `;
+                    } else if (isOwner && status === BORROW_STATUS.ACCEPTED) {
+                      actionsHtml = `
+                        <div class="dm-borrow-actions">
+                          <button type="button" class="btn-secondary btn-sm" data-borrow-action="return" data-borrow-req-id="${escHtml(reqId)}" ${isBusy ? 'disabled' : ''}>${svgIcon('checkCircle', 14)} ${localizedText(lang, 'İade Edildi', 'Mark Returned')}</button>
+                        </div>
+                      `;
+                    }
+                    return `
+                      <div class="dm-borrow-card">
+                        <div class="dm-borrow-head">
+                          <span class="dm-borrow-kicker">${svgIcon('swapHoriz', 14)} ${localizedText(lang, 'Ödünç İsteği', 'Borrow Request')}</span>
+                          ${!(isOwner && status === BORROW_STATUS.PENDING) ? statusPillHtml(status, isOwner) : ''}
+                        </div>
+                        <div class="dm-borrow-body">
+                          ${thumbSrc ? `<button type="button" class="dm-borrow-thumb-btn" data-borrow-zoom="${escHtml(reqId)}" aria-label="${localizedText(lang, 'Görseli büyüt', 'Zoom image')}"><img src="${thumbSrc}" alt="${escHtml(itemName)}" /></button>` : ''}
+                          <div class="dm-borrow-info">
+                            <strong class="dm-borrow-title">${escHtml(itemName)}</strong>
+                            ${durDisplay ? `<span class="dm-borrow-dur">${svgIcon('schedule', 11)} ${escHtml(durDisplay)}</span>` : ''}
+                          </div>
+                        </div>
+                        ${rawNote ? `<div class="dm-borrow-note">${escHtml(rawNote)}</div>` : ''}
+                        ${actionsHtml}
+                      </div>
+                    `;
+                  }
+                  if (m.msgType === 'borrow_response' && m.sharedPostId) {
+                    const parsedResp = parseBorrowResponseCaption(m.sharedPostCaption || '');
+                    const itemName = parsedResp.itemName || localizedText(lang, 'Parça', 'Piece');
+                    const thumbSrc = safeImgSrc(m.sharedPostThumb || '');
+                    const summaryText = parsedResp.accepted
+                      ? localizedText(lang, `"${itemName}" için ödünç alma isteğini onayladı.`, `Approved the borrow request for "${itemName}".`)
+                      : localizedText(lang, `"${itemName}" için ödünç alma isteğini reddetti.`, `Declined the borrow request for "${itemName}".`);
+                    return `
+                      <div class="dm-borrow-card dm-borrow-response-card ${parsedResp.accepted ? 'is-accepted' : 'is-declined'}">
+                        <div class="dm-borrow-body">
+                          ${thumbSrc ? `<button type="button" class="dm-borrow-thumb-btn is-sm" data-borrow-zoom-msg="${escHtml(m.msgId)}" aria-label="${localizedText(lang, 'Görseli büyüt', 'Zoom image')}"><img src="${thumbSrc}" alt="${escHtml(itemName)}" /></button>` : ''}
+                          <div class="dm-borrow-info">
+                            <strong class="dm-borrow-title">${escHtml(itemName)}</strong>
+                            ${statusPillHtml(parsedResp.accepted ? BORROW_STATUS.ACCEPTED : BORROW_STATUS.DECLINED, false)}
+                          </div>
+                        </div>
+                        <div class="dm-borrow-resp-text">${escHtml(summaryText)}</div>
+                      </div>
+                    `;
+                  }
+                  return '';
+                })();
+
                 const postCard = (m.msgType === 'shared_post' || m.msgType === 'post_reply') && m.sharedPostId
                   ? `
                     <div class="dm-shared-post-card" data-dm-open-post="${escHtml(m.sharedPostId)}" data-dm-open-owner="${escHtml(m.sharedPostOwnerUid)}">
@@ -1560,7 +1668,7 @@ export function openDmChatModal(ctx) {
                     </div>
                   ` : '';
 
-                const txtHtml = m.text ? `<div style="white-space:pre-line;">${escHtml(m.text)}</div>` : '';
+                const txtHtml = (m.text && m.msgType !== 'borrow_request' && m.msgType !== 'borrow_response') ? `<div style="white-space:pre-line;">${escHtml(m.text)}</div>` : '';
                 const pinMetaHtml = isPinned
                   ? `
                     <div class="dm-bubble-pin-meta">
@@ -1570,7 +1678,7 @@ export function openDmChatModal(ctx) {
                     </div>
                   `
                   : (m.editedAtMs > 0 ? `<span class="dm-edited-tag">${localizedText(lang, 'değiştirildi', 'edited')}</span>` : '');
-                inner = `${postCard}${photoHtml}${gifHtml}${vidHtml}${audioHtml}${txtHtml}${pinMetaHtml}`;
+                inner = `${borrowCardHtml}${postCard}${photoHtml}${gifHtml}${vidHtml}${audioHtml}${txtHtml}${pinMetaHtml}`;
               }
 
               return `
@@ -1641,7 +1749,7 @@ export function openDmChatModal(ctx) {
 
           b.addEventListener('pointerdown', (e) => {
             if (e.button !== undefined && e.button !== 0) return;
-            if (e.target?.closest?.('.dm-voice-player, [data-dm-play-vid], [data-dm-vid-mount], input, audio, video, a')) return;
+            if (e.target?.closest?.('.dm-voice-player, [data-dm-play-vid], [data-dm-vid-mount], [data-borrow-action], [data-borrow-zoom], [data-borrow-zoom-msg], input, audio, video, a')) return;
             pointerActive = true;
             longPressed = false;
             moved = false;
@@ -1685,7 +1793,7 @@ export function openDmChatModal(ctx) {
               return;
             }
             if (!wasActive || moved) return;
-            if (e.target?.closest?.('.dm-voice-player, [data-dm-play-vid], [data-dm-vid-mount], input, audio, video, a')) return;
+            if (e.target?.closest?.('.dm-voice-player, [data-dm-play-vid], [data-dm-vid-mount], [data-borrow-action], [data-borrow-zoom], [data-borrow-zoom-msg], input, audio, video, a')) return;
 
             const photoBtn = e.target?.closest?.('[data-dm-zoom-img]');
             const postCard = e.target?.closest?.('[data-dm-open-post]');
@@ -1734,6 +1842,52 @@ export function openDmChatModal(ctx) {
             clearHold();
             clearPendingTap();
             openFloatingReactionMenu(targetMsg, b, { includeActions: true });
+          });
+        });
+
+        scrollEl.querySelectorAll('[data-borrow-action]').forEach((btn) => {
+          btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+          btn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const reqId = btn.dataset.borrowReqId || '';
+            const act = btn.dataset.borrowAction || '';
+            if (!reqId || busyBorrowIds.has(reqId)) return;
+            busyBorrowIds.add(reqId);
+            renderMessages(false);
+            try {
+              if (act === 'accept' || act === 'decline') {
+                const updated = await respondToBorrowRequest(reqId, act === 'accept', loadLocalProfile());
+                borrowReqMap.set(reqId, updated);
+                showToast(
+                  act === 'accept'
+                    ? localizedText(lang, 'Ödünç isteği onaylandı!', 'Borrow request approved!')
+                    : localizedText(lang, 'Ödünç isteği reddedildi.', 'Borrow request declined.')
+                );
+                await pollOnce(true);
+              } else if (act === 'withdraw') {
+                const updated = await cancelBorrowRequest(reqId);
+                borrowReqMap.set(reqId, updated);
+                showToast(localizedText(lang, 'Ödünç isteği geri çekildi.', 'Borrow request withdrawn.'));
+              } else if (act === 'return') {
+                const updated = await markBorrowReturned(reqId);
+                borrowReqMap.set(reqId, updated);
+                showToast(localizedText(lang, 'İade edildi olarak işaretlendi.', 'Marked as returned.'));
+              }
+            } catch (err) {
+              showToast(sanitizeErrorMessage(err));
+            } finally {
+              busyBorrowIds.delete(reqId);
+              if (!closed) renderMessages(false);
+            }
+          });
+        });
+
+        scrollEl.querySelectorAll('[data-borrow-zoom], [data-borrow-zoom-msg]').forEach((btn) => {
+          btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const img = btn.querySelector('img');
+            if (img?.src) openZoomablePhotoLightbox({ photos: [img.src], lang });
           });
         });
 
@@ -2145,6 +2299,15 @@ export function openDmChatModal(ctx) {
             pinClockMs = Date.now();
             pinsChanged = pinsFingerprint(getActiveDmPins()) !== prevPinsFp;
           }
+          const prevBorrowFp = borrowFingerprint();
+          const borrowIds = messages
+            .filter((m) => (m.msgType === 'borrow_request' || m.msgType === 'borrow_response') && m.sharedPostId)
+            .map((m) => m.sharedPostId);
+          if (borrowIds.length) {
+            const fetchedBorrows = await fetchBorrowRequestsByIds(borrowIds).catch(() => new Map());
+            fetchedBorrows.forEach((v, k) => borrowReqMap.set(k, v));
+          }
+          const borrowChanged = borrowFingerprint() !== prevBorrowFp;
           const conversationToMark = conv;
           const marked = await markConversationRead(conversationToMark);
           if (closed) return;
@@ -2156,7 +2319,7 @@ export function openDmChatModal(ctx) {
           if (prevBlocked !== nowBlocked) {
             renderComposer();
           }
-          if (scrollBottom || changed || pinsChanged || prevBlocked !== nowBlocked || previousConv.status !== conv.status ||
+          if (scrollBottom || changed || borrowChanged || pinsChanged || prevBlocked !== nowBlocked || previousConv.status !== conv.status ||
               convPartnerLastRead(previousConv, myUid) !== convPartnerLastRead(conv, myUid)) {
             renderMessages(scrollBottom || grew);
           } else if (reactionsChanged) {
@@ -2191,6 +2354,16 @@ export function openDmChatModal(ctx) {
           renderHeader(); renderPinnedBanner(); renderMessages(false); renderComposer();
         } catch (err) { showToast(sanitizeErrorMessage(err)); }
       });
+
+      onBorrowUpdated = (ev) => {
+        if (closed) return;
+        const req = ev?.detail?.request;
+        if (req?.reqId) {
+          borrowReqMap.set(req.reqId, req);
+          renderMessages(false);
+        }
+      };
+      window.addEventListener('dolabim-borrow-updated', onBorrowUpdated);
 
       getOrCreateConversation(partnerUid).then(async (summary) => {
         if (closed) return;

@@ -147,6 +147,7 @@ object SocialFeedService {
         inFlightCommentLikeKeys.clear()
         sentCommentLikeNotifs.clear()
         feedPostsCache.clear()
+        BorrowRequestService.clearSessionCache()
     }
 
     fun postPhotoBudgetForCount(photoCount: Int): Pair<Int, Int> =
@@ -1870,7 +1871,9 @@ object SocialFeedService {
     fun resolveNotificationAction(notif: SocialNotificationData): NotificationAction {
         val fromUid = notif.fromUid.trim()
         val type = notif.type.trim()
-        if (type == "dm_message" || type == "dm_request" || type == "dm_post_reply") {
+        if (type == "dm_message" || type == "dm_request" || type == "dm_post_reply" ||
+            type == "borrow_request" || type == "borrow_accepted" || type == "borrow_declined"
+        ) {
             if (fromUid.isNotEmpty()) return NotificationAction.OpenDm(fromUid)
         }
         if ((type == "post_like" || type == "post_comment" || type == "comment_like" || notif.postId.isNotBlank()) && notif.postId.isNotBlank()) {

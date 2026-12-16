@@ -206,6 +206,7 @@ import {
   openReplyPostInDmModal
 } from './dm-ui.js';
 import { fetchMyNotifications } from './social-feed.js';
+import { clearBorrowRequestCache, formatBorrowOsNotification } from './borrow-service.js';
 
 function shuffleArray(list) {
   const arr = [...list];
@@ -6357,8 +6358,29 @@ async function pollActivityNotificationsOnce() {
                 ? `${actor} gönderine özel yanıt verdi`
                 : top.type === 'dm_message'
                   ? `${actor}: ${top.previewText || 'Yeni mesaj'}`
-                  : `${actor} ile yeni etkileşim`;
+                  : (top.type === 'borrow_request' || top.type === 'borrow_accepted' || top.type === 'borrow_declined')
+                    ? formatBorrowOsNotification(top.type, actor, top.previewText || '', appState.language).body
+                    : `${actor} ile yeni etkileşim`;
       showToast(body);
+      if (top.type === 'borrow_request' || top.type === 'borrow_accepted' || top.type === 'borrow_declined') {
+        if ('serviceWorker' in navigator && globalThis.Notification?.permission === 'granted') {
+          syncInboxSession().catch(() => {});
+        } else if (globalThis.Notification?.permission === 'granted') {
+          const osNotif = formatBorrowOsNotification(top.type, actor, top.previewText || '', appState.language);
+          try {
+            const notif = new Notification(osNotif.title, {
+              body: osNotif.body,
+              tag: top.notifId || undefined,
+              icon: './icons/icon-192.png?v=4'
+            });
+            notif.onclick = () => {
+              window.focus();
+              if (top.type === 'borrow_request') openActivityModal();
+              else if (top.fromUid) openDmChat(top.fromUid);
+            };
+          } catch {}
+        }
+      }
     }
     firstActivityPollDone = true;
   } catch {
@@ -6421,6 +6443,7 @@ function startActivityPolling() {
 
 function handleSocialAccountChanged() {
   resetSocialFeedCaches();
+  clearBorrowRequestCache();
   invalidateProfileHeaderCache();
   unreadActivityCount = 0;
   unreadDmCount = 0;

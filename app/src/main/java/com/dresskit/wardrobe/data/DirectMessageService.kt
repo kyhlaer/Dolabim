@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import androidx.exifinterface.media.ExifInterface
+import com.dresskit.wardrobe.model.BorrowDmCardPayload
 import com.dresskit.wardrobe.model.DmChatActivityState
 import com.dresskit.wardrobe.model.DmConversation
 import com.dresskit.wardrobe.model.DmGlobalPresence
@@ -1000,6 +1001,8 @@ object DirectMessageService {
                 "gif" -> "GIF"
                 "shared_post" -> msg.text.ifBlank { "📌 Gönderi paylaştı" }.take(120)
                 "post_reply" -> msg.text.ifBlank { "↩ Gönderiye yanıt verdi" }.take(120)
+                "borrow_request" -> "Ödünç isteği: ${msg.sharedPostCaption.substringBefore(" · ").ifBlank { "Parça" }}".take(120)
+                "borrow_response" -> msg.text.ifBlank { "Ödünç yanıtı" }.take(120)
                 else -> "Mesaj"
             }
 
@@ -1040,6 +1043,134 @@ object DirectMessageService {
                 previewText = preview
             )
 
+            updatedConv to msg
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(err)
+            }
+        )
+    }
+
+    /**
+     * Sends an interactive `borrow_request` or `borrow_response` DM card between mutual friends,
+     * auto-creating an `accepted` DM conversation if none exists yet. Does NOT emit a duplicate
+     * generic `dm_message` notification because BorrowRequestService writes the dedicated borrow notification.
+     */
+    suspend fun sendBorrowCardMessage(
+        context: Context,
+        partnerUid: String,
+        myProfile: LocalProfileConfig,
+        payload: BorrowDmCardPayload
+    ): Result<Pair<DmConversation, DmMessage>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
+                ?: throw IllegalStateException("Bağlantı yok")
+            if (partnerUid.isBlank() || partnerUid == myUid) {
+                throw IllegalArgumentException("Geçersiz kullanıcı")
+            }
+            val (isBlockedByMe, hasBlockedMe) = fetchPairBlockStatusSync(token, myUid, partnerUid)
+            if (isBlockedByMe || hasBlockedMe) {
+                throw IllegalStateException("Engellenmiş kullanıcıya mesaj gönderilemez.")
+            }
+
+            val convId = pairConvId(myUid, partnerUid)
+            val now = System.currentTimeMillis()
+            val (getCode, getText) = execFs("GET", "$FS_BASE/${encPath("dm_conversations/$convId")}", token)
+            val existingConv = if (getCode in 200..299 && getText.isNotBlank()) {
+                runCatching { parseConvDoc(JSONObject(getText)) }.getOrNull()
+            } else null
+
+            val baseConv: DmConversation = if (existingConv != null) {
+                existingConv
+            } else {
+                val uid1 = if (myUid < partnerUid) myUid else partnerUid
+                val uid2 = if (myUid < partnerUid) partnerUid else myUid
+                val created = DmConversation(
+                    convId = convId,
+                    participantUids = listOf(uid1, uid2),
+                    uid1 = uid1,
+                    uid2 = uid2,
+                    status = "accepted",
+                    requesterUid = myUid,
+                    recipientUid = partnerUid,
+                    requestMessageCount = 0,
+                    lastMessageText = "",
+                    lastMessageType = "none",
+                    lastMessageSenderUid = "",
+                    lastMessageAtMs = 0L,
+                    uid1LastReadAtMs = if (uid1 == myUid) now else 0L,
+                    uid2LastReadAtMs = if (uid2 == myUid) now else 0L,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                )
+                val (cCode, cText) = execFs(
+                    "PATCH",
+                    "$FS_BASE/${encPath("dm_conversations/$convId")}?currentDocument.exists=false",
+                    token,
+                    JSONObject().put("fields", convToFields(created))
+                )
+                if (cCode !in 200..299) {
+                    val (rCode, rText) = execFs("GET", "$FS_BASE/${encPath("dm_conversations/$convId")}", token)
+                    if (rCode in 200..299 && rText.isNotBlank()) parseConvDoc(JSONObject(rText))
+                    else throw IllegalStateException("Sohbet oluşturulamadı ($cCode): ${cText.take(120)}")
+                } else created
+            }
+
+            val msgId = "m_${now}_${randomSuffix()}"
+            val cleanSenderAv = myProfile.avatarThumbBase64.takeIf {
+                it.length <= 40_000 && SAFE_RASTER_DATA_PREFIX.containsMatchIn(it)
+            }.orEmpty()
+            val msg = DmMessage(
+                msgId = msgId,
+                convId = baseConv.convId,
+                senderUid = myUid,
+                senderUsername = SocialProfileService.normalizeUsername(myProfile.username),
+                senderDisplayName = myProfile.displayName.take(50),
+                senderAvatar = cleanSenderAv,
+                msgType = payload.msgType,
+                text = payload.text.trim().take(1000),
+                mediaBase64 = "",
+                mediaUrl = "",
+                mediaMime = "",
+                mediaDurationSec = 0,
+                chunkCount = 0,
+                sharedPostId = payload.sharedPostId.take(48),
+                sharedPostOwnerUid = payload.sharedPostOwnerUid.take(128),
+                sharedPostOwnerUsername = payload.sharedPostOwnerUsername.take(24),
+                sharedPostCaption = payload.sharedPostCaption.take(220),
+                sharedPostThumb = payload.sharedPostThumb.take(140_000),
+                isDeleted = false,
+                createdAtMs = now,
+                editedAtMs = 0L
+            )
+
+            val (mCode, mErr) = execFs(
+                "PATCH",
+                "$FS_BASE/${encPath("dm_conversations/${baseConv.convId}/messages/$msgId")}?currentDocument.exists=false",
+                token,
+                JSONObject().put("fields", messageToFields(msg))
+            )
+            if (mCode !in 200..299) {
+                throw IllegalStateException("Ödünç kartı gönderilemedi ($mCode): ${mErr.take(120)}")
+            }
+
+            val updatedConv = baseConv.copy(
+                lastMessageText = payload.lastMessageText.take(200),
+                lastMessageType = payload.msgType,
+                lastMessageSenderUid = myUid,
+                lastMessageAtMs = now,
+                uid1LastReadAtMs = if (baseConv.uid1 == myUid) maxOf(baseConv.uid1LastReadAtMs, now) else baseConv.uid1LastReadAtMs,
+                uid2LastReadAtMs = if (baseConv.uid2 == myUid) maxOf(baseConv.uid2LastReadAtMs, now) else baseConv.uid2LastReadAtMs,
+                updatedAtMs = maxOf(now, baseConv.createdAtMs)
+            )
+            execFs(
+                "PATCH",
+                "$FS_BASE/${encPath("dm_conversations/${baseConv.convId}")}",
+                token,
+                JSONObject().put("fields", convToFields(updatedConv))
+            )
             updatedConv to msg
         }.fold(
             onSuccess = { Result.success(it) },
@@ -1610,6 +1741,17 @@ object DirectMessageService {
                     if (isEnglish) "Reacted $em to a message" else "Bir mesaja $em emojisini bıraktı"
                 }
             }
+            if (isEnglish) {
+                if (raw.startsWith("Ödünç isteği:")) {
+                    return "Borrow request:${raw.removePrefix("Ödünç isteği:")}"
+                }
+                if (raw.startsWith("Ödünç isteğini onayladı:")) {
+                    return "Approved borrow request:${raw.removePrefix("Ödünç isteğini onayladı:")}"
+                }
+                if (raw.startsWith("Ödünç isteğini reddetti:")) {
+                    return "Declined borrow request:${raw.removePrefix("Ödünç isteğini reddetti:")}"
+                }
+            }
             return raw
         }
         if (conv.status == "request") {
@@ -1767,6 +1909,8 @@ object DirectMessageService {
             "gif" -> "GIF"
             "shared_post" -> if (isTurkish) "Paylaşılan Gönderi" else "Shared Post"
             "post_reply" -> if (isTurkish) "Gönderi Yanıtı" else "Post Reply"
+            "borrow_request" -> if (isTurkish) "Ödünç İsteği" else "Borrow Request"
+            "borrow_response" -> if (isTurkish) "Ödünç Yanıtı" else "Borrow Response"
             else -> if (isTurkish) "Mesaj" else "Message"
         }.take(160)
     }

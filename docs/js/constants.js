@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.43.304';
+export const APP_VERSION = 'v1.43.305';
 
 export const APP_LANGUAGES = [
   { code: 'TR', htmlLang: 'tr', label: 'Türkçe' },
@@ -218,7 +218,7 @@ export const STRINGS = {
     themeLabel: 'Tema Seçimi',
     languageLabel: 'Dil / Language',
     studioPromptBtn: 'Stüdyo Fotoğraf Promptu',
-    releaseNotesBtn: 'Sürüm Notları (v1.43.304)',
+    releaseNotesBtn: 'Sürüm Notları (v1.43.305)',
     releaseNotesTitle: 'Sürüm Notları',
     copyPrompt: 'Promptu Kopyala',
     copiedMsg: 'Prompt panoya kopyalandı',
@@ -277,7 +277,7 @@ export const STRINGS = {
     themeLabel: 'Theme Style',
     languageLabel: 'Language / Dil',
     studioPromptBtn: 'Studio Photo Prompt',
-    releaseNotesBtn: 'Release Notes (v1.43.304)',
+    releaseNotesBtn: 'Release Notes (v1.43.305)',
     releaseNotesTitle: 'Release Notes',
     copyPrompt: 'Copy Prompt',
     copiedMsg: 'Prompt copied to clipboard',
@@ -321,7 +321,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Kleiderschrank füllen', emptyWardrobeBody: 'Kleidung fotografieren oder aus der Galerie wählen, zuschneiden und automatisch Farbe & Typ erkennen.',
     takePhotoAdd: 'Foto aufnehmen', pickFromGallery: 'Aus Galerie wählen', noFilterMatch: 'Keine passenden Teile gefunden', clearFilters: 'Filter löschen',
     settingsTitle: 'Design & Einstellungen', themeLabel: 'Theme-Stil', languageLabel: 'Sprache / Language',
-    studioPromptBtn: 'Studio-Foto-Prompt', releaseNotesBtn: 'Versionshinweise (v1.43.304)', releaseNotesTitle: 'Versionshinweise',
+    studioPromptBtn: 'Studio-Foto-Prompt', releaseNotesBtn: 'Versionshinweise (v1.43.305)', releaseNotesTitle: 'Versionshinweise',
     copyPrompt: 'Prompt kopieren', copiedMsg: 'Prompt kopiert', close: 'Schließen', ok: 'Fertig',
     outfitsSubtitle: '7-Tage-Wetter & Farbharmonie', tryOn3D: '3D-Anprobe', create: 'Erstellen',
     needTwoItemsTitle: 'Mindestens 2 Teile hinzufügen', needTwoItemsBody: 'Füge Oberteile, Hosen oder Schuhe hinzu.',
@@ -340,7 +340,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Créer votre dressing', emptyWardrobeBody: 'Prenez vos vêtements en photo ou choisissez depuis la galerie avec détourage studio et détection auto.',
     takePhotoAdd: 'Prendre une photo', pickFromGallery: 'Galerie', noFilterMatch: 'Aucun article correspondant', clearFilters: 'Réinitialiser',
     settingsTitle: 'Apparence & Paramètres', themeLabel: 'Thème', languageLabel: 'Langue / Language',
-    studioPromptBtn: 'Prompt Photo Studio', releaseNotesBtn: 'Notes de version (v1.43.304)', releaseNotesTitle: 'Notes de version',
+    studioPromptBtn: 'Prompt Photo Studio', releaseNotesBtn: 'Notes de version (v1.43.305)', releaseNotesTitle: 'Notes de version',
     copyPrompt: 'Copier le prompt', copiedMsg: 'Prompt copié', close: 'Fermer', ok: 'Valider',
     outfitsSubtitle: 'Météo 7 jours & harmonie des couleurs', tryOn3D: 'Cabine 3D', create: 'Créer',
     needTwoItemsTitle: 'Ajoutez au moins 2 pièces', needTwoItemsBody: 'Ajoutez des hauts, bas ou chaussures.',
@@ -359,7 +359,7 @@ export const STRINGS = {
     emptyWardrobeTitle: 'Crea tu armario', emptyWardrobeBody: 'Fotografía tu ropa o elige de la galería, recorta y detecta colores y tipo automáticamente.',
     takePhotoAdd: 'Tomar foto', pickFromGallery: 'Galería', noFilterMatch: 'Sin prendas coincidentes', clearFilters: 'Limpiar filtros',
     settingsTitle: 'Aspecto y Ajustes', themeLabel: 'Tema', languageLabel: 'Idioma / Language',
-    studioPromptBtn: 'Prompt Foto Estudio', releaseNotesBtn: 'Notas de versión (v1.43.304)', releaseNotesTitle: 'Notas de versión',
+    studioPromptBtn: 'Prompt Foto Estudio', releaseNotesBtn: 'Notas de versión (v1.43.305)', releaseNotesTitle: 'Notas de versión',
     copyPrompt: 'Copiar prompt', copiedMsg: 'Prompt copiado', close: 'Cerrar', ok: 'Listo',
     outfitsSubtitle: 'Clima 7 días y armonía de color', tryOn3D: 'Probador 3D', create: 'Crear',
     needTwoItemsTitle: 'Añade al menos 2 prendas', needTwoItemsBody: 'Añade partes de arriba, abajo o calzado.',
@@ -378,7 +378,7 @@ export const STRINGS = {
     emptyWardrobeTitle: '创建你的衣橱', emptyWardrobeBody: '拍摄衣物或从相册选择，支持裁剪、自动抠图与色系及款式识别。',
     takePhotoAdd: '拍照添加', pickFromGallery: '相册选择', noFilterMatch: '暂无符合条件的单品', clearFilters: '清除筛选',
     settingsTitle: '外观与设置', themeLabel: '主题风格', languageLabel: '语言 / Language',
-    studioPromptBtn: '影棚白底图提示词', releaseNotesBtn: '更新日志 (v1.43.304)', releaseNotesTitle: '更新日志',
+    studioPromptBtn: '影棚白底图提示词', releaseNotesBtn: '更新日志 (v1.43.305)', releaseNotesTitle: '更新日志',
     copyPrompt: '复制提示词', copiedMsg: '已复制到剪贴板', close: '关闭', ok: '确定',
     outfitsSubtitle: '7天天气预报与色彩搭配', tryOn3D: '3D试衣间', create: '新建',
     needTwoItemsTitle: '至少添加 2 件衣物', needTwoItemsBody: '添加上装、下装或鞋子后，即可在此获取基于天气的智能穿搭建议。',
@@ -400,31 +400,44 @@ export const STUDIO_ECOMMERCE_PROMPT =
 // en ilgi çekici yenilikleri öne al (Öne Çıkan Yenilikler -> Tasarım & Deneyim -> Hata Düzeltmeleri); teknik jargon kullanma.
 export const WHATS_NEW_HIGHLIGHTS = [
   {
-    icon: 'tune',
-    titleTr: 'Gerçek İndirim & Fiyat Doğruluğu',
-    descTr: 'Slatra ve Void başta olmak üzere tüm mağazalarda aktif sepet fiyatı ve gerçek fiyat düşüşleri birebir doğru okunur; sahte indirim uyarıları tamamen kaldırıldı.',
-    titleEn: 'Accurate Prices & Real Discounts',
-    descEn: 'Stores like Slatra and Void now read the true live checkout price and only trigger sale alerts on real tracked price drops.'
+    icon: 'checkroom',
+    titleTr: 'Arkadaşlarından Ödünç İste',
+    descTr: 'Karşılıklı takipleştiğin arkadaşlarının profilindeki kıyafetler için doğrudan ödünç isteği gönderebilir, DM üzerinden tek dokunuşla yanıtlayıp iade sürecini takip edebilirsin.',
+    titleEn: 'Borrow from Friends',
+    descEn: 'Send borrow requests directly from mutual friends\' profile showcases and manage approvals, declines, or returns in a single tap via DM.'
   },
   {
-    icon: 'checkCircle',
-    titleTr: 'Hatalı Kayıtları Otomatik Onarma',
-    descTr: 'Önceki sürümlerde yanlış fiyat veya sahte indirimle kaydedilen istek listesi ürünleri otomatik olarak temizlenir.',
-    titleEn: 'Auto-Healing for Stale Records',
-    descEn: 'Any wishlist items previously saved with a false sale badge or stale discount price are hidden immediately and auto-healed on the next check.'
+    icon: 'tune',
+    titleTr: 'Yenilenen Parça Detay Penceresi',
+    descTr: 'Başkasının profilindeki parça detay penceresinde "İstek Listeme Ekle" ve "Kapat" butonları eşit genişlikte ve kesilmeden görünecek şekilde düzenlendi; tablet yatay ve kısa ekranlarda alt çubuk her zaman sabit kalır.',
+    titleEn: 'Refined Piece Detail Modal',
+    descEn: '"Add to Wishlist" and "Close" buttons now share equal widths with zero text clipping; on landscape tablets and compact screens, the action bar stays pinned while the body scrolls.'
   },
   {
     icon: 'autoAwesome',
     titleTr: '1:1 Mobil & Web Eşitliği',
-    descTr: 'Fiyat çekme, varyant/renk eşleştirme ve indirim takibi kuralları Android ve Web/PWA arasında tüm detaylarıyla eşitlendi.',
+    descTr: 'Ödünç isteme kartları, sohbet bildirimleri ve parça detay görünümü Android ve Web/PWA arasında birebir eşitlendi.',
     titleEn: '1:1 Mobile & Web Parity',
-    descEn: 'Price extraction, variant/color matching, and discount tracking rules now behave identically across Android and Web/PWA.'
+    descEn: 'Borrow request cards, chat notifications, and piece detail modals now behave identically across Android and Web/PWA.'
   }
 ];
 
 export const RELEASE_NOTES_HISTORY = [
   {
     version: `${APP_VERSION} (Web & PWA)`, badgeTr: 'Güncel', badgeEn: 'Current',
+    bulletsTr: [
+      'Arkadaşlarından Ödünç İste: Karşılıklı takipleştiğin arkadaşlarının profilindeki kıyafetler için doğrudan ödünç isteği gönderebilir, DM üzerinden tek dokunuşla yanıtlayıp iade sürecini takip edebilirsin.',
+      'Yenilenen Parça Detay Penceresi: Başkasının profilindeki parça detay penceresinde "İstek Listeme Ekle" ve "Kapat" butonları eşit genişlikte ve kesilmeden görünecek şekilde düzenlendi; tablet yatay ve kısa ekranlarda alt çubuk her zaman sabit kalır.',
+      '1:1 Mobil & Web Eşitliği: Ödünç isteme kartları, sohbet bildirimleri ve parça detay görünümü Android ve Web/PWA arasında birebir eşitlendi.'
+    ],
+    bulletsEn: [
+      'Borrow from Friends: Send borrow requests directly from mutual friends\' profile showcases and manage approvals, declines, or returns in a single tap via DM.',
+      'Refined Piece Detail Modal: "Add to Wishlist" and "Close" buttons now share equal widths with zero text clipping; on landscape tablets and compact screens, the action bar stays pinned while the body scrolls.',
+      '1:1 Mobile & Web Parity: Borrow request cards, chat notifications, and piece detail modals now behave identically across Android and Web/PWA.'
+    ]
+  },
+  {
+    version: 'v1.43.304 (Web & PWA)', badgeTr: null, badgeEn: null,
     bulletsTr: [
       'Gerçek İndirim & Fiyat Doğruluğu: Slatra ve Void başta olmak üzere tüm mağazalarda aktif sepet fiyatı ve gerçek fiyat düşüşleri birebir doğru okunur; mağazaların kalıcı üstü çizili fiyatlarından kaynaklanan sahte indirim uyarıları tamamen kaldırıldı.',
       'Hatalı Kayıtları Otomatik Onarma: Önceki sürümlerde yanlış fiyat veya sahte indirimle kaydedilen istek listesi ürünleri uygulama açılışında ve ilk fiyat kontrolünde otomatik olarak temizlenir.',

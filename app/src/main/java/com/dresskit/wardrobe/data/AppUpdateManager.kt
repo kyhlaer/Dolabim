@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Gerçek İndirim & Fiyat Doğruluğu: Slatra ve Void başta olmak üzere tüm mağazalarda aktif sepet fiyatı ve gerçek fiyat düşüşleri birebir doğru okunur; mağazaların kalıcı üstü çizili fiyatlarından kaynaklanan sahte indirim uyarıları tamamen kaldırıldı.",
-        "Hatalı Kayıtları Otomatik Onarma: Önceki sürümlerde yanlış fiyat veya sahte indirimle kaydedilen istek listesi ürünleri uygulama açılışında ve ilk fiyat kontrolünde otomatik olarak temizlenir.",
-        "1:1 Mobil & Web Eşitliği: Fiyat çekme, varyant/renk eşleştirme ve indirim takibi kuralları Android ve Web/PWA arasında tüm detaylarıyla eşitlendi."
+        "Arkadaşlarından Ödünç İste: Karşılıklı takipleştiğin arkadaşlarının profilindeki kıyafetler için doğrudan ödünç isteği gönderebilir, DM üzerinden tek dokunuşla yanıtlayıp iade sürecini takip edebilirsin.",
+        "Yenilenen Parça Detay Penceresi: Başkasının profilindeki parça detay penceresinde 'İstek Listeme Ekle' ve 'Kapat' butonları eşit genişlikte ve kesilmeden görünecek şekilde düzenlendi; tablet yatay ve kısa ekranlarda alt çubuk her zaman sabit kalır.",
+        "1:1 Mobil & Web Eşitliği: Ödünç isteme kartları, sohbet bildirimleri ve parça detay görünümü Android ve Web/PWA arasında birebir eşitlendi."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Accurate Prices & Real Discounts: Stores like Slatra and Void now read the true live checkout price and only trigger sale alerts on real tracked price drops—no more false discounts from permanent crossed-out store MSRPs.",
-        "Auto-Healing for Stale Records: Any wishlist items previously saved with a false sale badge or stale discount price are hidden immediately and auto-healed on the next price check.",
-        "1:1 Mobile & Web Parity: Price extraction, variant/color matching, and discount tracking rules now behave identically across Android and Web/PWA."
+        "Borrow from Friends: Send borrow requests directly from mutual friends' profile showcases and manage approvals, declines, or returns in a single tap via DM.",
+        "Refined Piece Detail Modal: 'Add to Wishlist' and 'Close' buttons now share equal widths with crisp centering and zero text clipping; on landscape tablets and compact screens, the action bar stays pinned while the body scrolls.",
+        "1:1 Mobile & Web Parity: Borrow request cards, chat notifications, and piece detail modals now behave identically across Android and Web/PWA."
     )
 
     /**
