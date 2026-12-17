@@ -5597,13 +5597,23 @@ function renderSummaryTab() {
       ${wishlistItems.length > 0 ? (() => {
         const trackedCount = wishlistItems.filter((it) => isSafePublicHttpsUrl(it.productUrl)).length;
         const droppedCount = wishlistItems.filter((it) => isWishlistItemOnSale(it)).length;
+        const totalBudget = wishlistItems.reduce((sum, it) => {
+          const p = parsePrice(it.priceText) || (Number(it.lastCheckedPrice) > 0 ? Number(it.lastCheckedPrice) : 0);
+          return sum + (p > 0 ? p : 0);
+        }, 0);
+        const priceHint = (wishlistItems.find((it) => it.priceText || it.currency)?.priceText)
+          || (wishlistItems.find((it) => it.currency)?.currency)
+          || 'TL';
         return `
           <div class="card">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
               <span style="color:var(--accent);">${svgIcon('bookmarkBorder', 18)}</span>
               <h3 class="section-title" style="margin:0;">${isEn ? 'Wishlist & Price Tracker' : 'İstek Listesi & Fiyat Takibi'}</h3>
             </div>
-            <div class="muted-note">${isEn ? `${wishlistItems.length} items · ${trackedCount} links · ${droppedCount} price drops` : `${wishlistItems.length} parça · ${trackedCount} takipli link · ${droppedCount} indirim`}</div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+              <div class="muted-note">${isEn ? `${wishlistItems.length} items · ${trackedCount} links · ${droppedCount} price drops` : `${wishlistItems.length} parça · ${trackedCount} takipli link · ${droppedCount} indirim`}</div>
+              ${totalBudget > 0 ? `<strong style="font-size:13px; font-weight:600; color:var(--accent); white-space:nowrap; flex-shrink:0;">${esc(formatPrice(totalBudget, priceHint))}</strong>` : ''}
+            </div>
           </div>
         `;
       })() : ''}
