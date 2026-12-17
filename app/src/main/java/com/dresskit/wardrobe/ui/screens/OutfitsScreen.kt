@@ -160,7 +160,8 @@ fun OutfitsScreen(
     onOpenItem: (String) -> Unit = {},
     remoteConfig: RemoteConfigState = RemoteConfigState(),
     onRequireFeature: (AppFeatureKey, () -> Unit) -> Unit = { _, run -> run() },
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    createOutfitTriggerNonce: Int = 0
 ) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
@@ -169,8 +170,8 @@ fun OutfitsScreen(
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
     val responsive = DressKitStyle.responsive()
-    val colLimitMod = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
-        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    val colLimitMod = if (responsive.outfitsSummaryMaxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = responsive.outfitsSummaryMaxWidth)
     } else {
         Modifier
     }
@@ -236,6 +237,11 @@ fun OutfitsScreen(
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
     var showCreatorSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(createOutfitTriggerNonce) {
+        if (createOutfitTriggerNonce > 0) {
+            showCreatorSheet = true
+        }
+    }
     var showTravelSheet by remember { mutableStateOf(false) }
     var showHourlyWeatherDialog by remember { mutableStateOf(false) }
     var wearEditorTargetItems by remember { mutableStateOf<List<ClothingItem>?>(null) }
@@ -394,11 +400,11 @@ fun OutfitsScreen(
         // Dedicated clean header + dedicated full-width CTA row (never squishes/clips text)
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .then(colLimitMod)
+                .fillMaxWidth()
                 .padding(horizontal = responsive.horizontalPadding)
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(if (responsive.isDesktopLayout) 22.dp else 16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -527,8 +533,8 @@ fun OutfitsScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
                 .then(colLimitMod)
+                .fillMaxWidth()
                 .clipToBounds()
         ) {
             LazyColumn(
@@ -540,7 +546,7 @@ fun OutfitsScreen(
                     start = responsive.horizontalPadding,
                     end = responsive.horizontalPadding,
                     top = 4.dp,
-                    bottom = responsive.bottomClearanceNoFab
+                    bottom = if (responsive.isDesktopLayout) responsive.desktopBottomClearance else responsive.bottomClearanceNoFab
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {

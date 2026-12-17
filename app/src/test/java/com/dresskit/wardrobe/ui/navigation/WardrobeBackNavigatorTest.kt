@@ -144,9 +144,13 @@ class WardrobeBackNavigatorTest {
         assertFalse(phonePortrait.isDesktopLayout)
         assertEquals(2, phonePortrait.gridColumns)
 
+        val tabletPortrait = computeResponsiveMetrics(screenWidthDp = 768, isLandscape = false)
+        assertFalse(tabletPortrait.isDesktopLayout)
+        assertEquals(3, tabletPortrait.gridColumns)
+
         val tabletLandscape = computeResponsiveMetrics(screenWidthDp = 800, isLandscape = true)
         assertTrue(tabletLandscape.isDesktopLayout)
-        assertEquals(3, tabletLandscape.gridColumns)
+        assertEquals(4, tabletLandscape.gridColumns)
 
         val wideTablet = computeResponsiveMetrics(screenWidthDp = 1024, isLandscape = true)
         assertTrue(wideTablet.isDesktopLayout)

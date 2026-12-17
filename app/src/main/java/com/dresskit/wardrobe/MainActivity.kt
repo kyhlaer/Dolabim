@@ -128,6 +128,7 @@ import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.dresskit.wardrobe.data.AccountAuthService
+import com.dresskit.wardrobe.ui.components.DesktopCtaAction
 import com.dresskit.wardrobe.ui.components.DesktopSidebar
 import com.dresskit.wardrobe.ui.navigation.AppBackAction
 import com.dresskit.wardrobe.ui.navigation.WardrobeViewState
@@ -1633,6 +1634,9 @@ private fun DressKitApp(
 
     var wardrobeViewState by remember { mutableStateOf(WardrobeViewState()) }
     var desktopSidebarCollapsed by rememberSaveable { mutableStateOf(false) }
+    var createOutfitTriggerNonce by remember { mutableIntStateOf(0) }
+    var createSocialPostTriggerNonce by remember { mutableIntStateOf(0) }
+    var openSwipeDiscoveryNonce by remember { mutableIntStateOf(0) }
     val responsive = DressKitStyle.responsive()
 
     // Hardware back navigation across sub-routes, wishlist hierarchy + confirm before closing app
@@ -1970,276 +1974,300 @@ private fun DressKitApp(
 
             else -> {
                 // Main 5-tab pager: Desktop Sidebar (tablet landscape / wide) or Mobile FloatingDock
-                Row(modifier = Modifier.fillMaxSize()) {
+                // Shared snow bridge & full-screen snowfall overlay so snow falls across both sidebar and workspace
+                val dockSnowBridge = remember { WinterDockSnowBridge() }
+                var lastDockPage by remember { mutableIntStateOf(pagerState.currentPage) }
+                LaunchedEffect(pagerState.currentPage) {
+                    if (pagerState.currentPage != lastDockPage) {
+                        lastDockPage = pagerState.currentPage
+                        if (winterThemeEnabled) {
+                            dockSnowBridge.triggerTabShake()
+                        }
+                    }
+                }
+                LaunchedEffect(responsive.isDesktopLayout) {
                     if (responsive.isDesktopLayout) {
-                        val primaryCtaLabel = when (pagerState.currentPage) {
-                            0 -> if (wardrobeViewState.wishlistOnly) {
-                                if (isEn) "Add Wishlist" else "İstek Ekle"
+                        dockSnowBridge.clearDockBounds()
+                    } else {
+                        dockSnowBridge.clearCtaBounds()
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (responsive.isDesktopLayout) {
+                            val profileLabel = if (userProfile.username.isNotBlank()) {
+                                "@${userProfile.username}"
                             } else {
-                                if (isEn) "Add Garment" else "Kıyafet Ekle"
+                                if (isEn) "Profile" else "Profil"
                             }
-                            1 -> if (isEn) "Add Garment" else "Kıyafet Ekle"
-                            2 -> if (isEn) "Discover" else "Keşfet"
-                            3 -> if (isEn) "Style Discovery" else "Stil Keşfi"
-                            else -> if (isEn) "Add Garment" else "Kıyafet Ekle"
-                        }
-                        val profileLabel = userProfile.displayName.ifBlank {
-                            userProfile.username.ifBlank { if (isEn) "Profile" else "Profil" }
-                        }
-                        DesktopSidebar(
-                            currentPage = pagerState.currentPage,
-                            collapsed = desktopSidebarCollapsed,
-                            onToggleCollapsed = { desktopSidebarCollapsed = !desktopSidebarCollapsed },
-                            onTabSelected = { targetPage ->
-                                scope.launch {
-                                    if (pagerState.currentPage == targetPage) {
-                                        handleSmartScrollToggle(
-                                            tabIndex = targetPage,
-                                            wardrobeGridState = wardrobeGridState,
-                                            outfitsListState = outfitsListState,
-                                            socialListState = socialListState,
-                                            inspirationListState = inspirationListState,
-                                            summaryListState = summaryListState,
-                                            savedScrollPositions = savedScrollPositions
-                                        )
-                                    } else {
-                                        pagerState.animateScrollToPage(
-                                            page = targetPage,
-                                            animationSpec = androidx.compose.animation.core.tween(
-                                                durationMillis = 380,
-                                                easing = androidx.compose.animation.core.FastOutSlowInEasing
+                            DesktopSidebar(
+                                currentPage = pagerState.currentPage,
+                                collapsed = desktopSidebarCollapsed,
+                                dockBridge = dockSnowBridge,
+                                socialIcon = SocialCommunityIcon,
+                                onToggleCollapsed = { desktopSidebarCollapsed = !desktopSidebarCollapsed },
+                                onTabSelected = { targetPage ->
+                                    scope.launch {
+                                        if (pagerState.currentPage == targetPage) {
+                                            handleSmartScrollToggle(
+                                                tabIndex = targetPage,
+                                                wardrobeGridState = wardrobeGridState,
+                                                outfitsListState = outfitsListState,
+                                                socialListState = socialListState,
+                                                inspirationListState = inspirationListState,
+                                                summaryListState = summaryListState,
+                                                savedScrollPositions = savedScrollPositions
                                             )
+                                        } else {
+                                            pagerState.animateScrollToPage(
+                                                page = targetPage,
+                                                animationSpec = androidx.compose.animation.core.tween(
+                                                    durationMillis = 380,
+                                                    easing = androidx.compose.animation.core.FastOutSlowInEasing
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                onPrimaryCtaClick = { action ->
+                                    when (action) {
+                                        DesktopCtaAction.ADD_GARMENT -> launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME)
+                                        DesktopCtaAction.CREATE_OUTFIT -> createOutfitTriggerNonce += 1
+                                        DesktopCtaAction.CREATE_SOCIAL_POST -> createSocialPostTriggerNonce += 1
+                                        DesktopCtaAction.STYLE_DISCOVERY -> openSwipeDiscoveryNonce += 1
+                                    }
+                                },
+                                onOpenProfile = { social.showProfileHub = true },
+                                onOpenSettings = { showSettingsDialog = true },
+                                profileLabel = profileLabel,
+                                profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
+                                unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount
+                            )
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            BalancedHorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = if (winterThemeEnabled) 10.dp else 0.dp),
+                                beyondViewportPageCount = 1
+                            ) { page ->
+                                when (page) {
+                                    0 -> WardrobeScreen(
+                                        items = items,
+                                        onItemClick = { selectedItemId = it.id },
+                                        onToggleFavorite = { id -> scope.launch { repository.toggleFavorite(id) } },
+                                        onShareItem = { social.sharingItemTarget = it },
+                                        onReorderItem = { fromId, toId ->
+                                            scope.launch { repository.reorderItem(fromId, toId) }
+                                        },
+                                        onAddFromCamera = { launchCameraFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
+                                        onAddFromGallery = { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
+                                        onOpenSettings = { showSettingsDialog = true },
+                                        onCheckAllWishlistPrices = { checkAllWishlistPricesNow() },
+                                        onWishlistOpened = { maybeRunForegroundWishlistPriceCheck() },
+                                        isCheckingPrices = isCheckingPrices,
+                                        priceCheckProgress = priceCheckProgress,
+                                        gridState = wardrobeGridState,
+                                        viewState = wardrobeViewState,
+                                        onViewStateChange = { wardrobeViewState = it },
+                                        sidebarCollapsed = desktopSidebarCollapsed
+                                    )
+
+                                    1 -> OutfitsScreen(
+                                        items = items,
+                                        savedOutfits = outfits,
+                                        onOpenTryOn2D = { chosen ->
+                                            AnalyticsService.trackFeature("tryon_3d", "outfits")
+                                            tryOnInitialItems = chosen
+                                            showTryOnDialog = true
+                                        },
+                                        onOpenOutfitDetail = { title, pieceList, existingId ->
+                                            AnalyticsService.trackFeature("outfit_builder")
+                                            activeOutfitDetail = OutfitDetailState(title, pieceList, existingId)
+                                        },
+                                        onSaveOutfit = { title, pieceList, score ->
+                                            AnalyticsService.trackFeature("outfit_save")
+                                            scope.launch {
+                                                val sorted = OutfitRecommendationEngine.sortTopToBottom(pieceList)
+                                                repository.addOutfit(
+                                                    Outfit(
+                                                        id = repository.generateId(),
+                                                        title = title,
+                                                        itemIds = sorted.map { it.id },
+                                                        season = Season.ALL,
+                                                        harmonyScore = score
+                                                    )
+                                                )
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isEn) "Outfit saved" else "Kombin kaydedildi",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        onMarkOutfitWorn = { worn ->
+                                            AnalyticsService.trackFeature("wear_mark", "outfit")
+                                            scope.launch {
+                                                repository.markItemsWorn(worn.map { it.id })
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isEn) "Marked as worn" else "Giyildi olarak işaretlendi",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        onUpdateWearCounts = { updates ->
+                                            scope.launch {
+                                                repository.setItemsWearCounts(updates)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isEn) "Wear count updated" else "Giyilme sayısı güncellendi",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        onDeleteOutfit = { id -> scope.launch { repository.deleteOutfit(id) } },
+                                        onShareOutfit = { t, ps, sc, wl -> social.sharingOutfitTarget = ShareOutfitRequest(t, ps, sc, wl) },
+                                        onOpenSettings = { showSettingsDialog = true },
+                                        onOpenProfile = { social.showProfileHub = true },
+                                        profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
+                                        pendingRequestsCount = social.pendingRequestsCount,
+                                        unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount,
+                                        onOpenActivity = {
+                                            ensureNotificationPermission()
+                                            social.showActivityHeartDialog = true
+                                        },
+                                        genderPref = activeGender,
+                                        flatteringColors = flatteringColors,
+                                        onOpenItem = { itemId -> selectedItemId = itemId },
+                                        remoteConfig = remoteConfig,
+                                        onRequireFeature = ::runGatedFeature,
+                                        listState = outfitsListState,
+                                        createOutfitTriggerNonce = createOutfitTriggerNonce
+                                    )
+
+                                    2 -> SocialFeedScreen(
+                                        items = items,
+                                        outfits = outfits,
+                                        myProfile = userProfile,
+                                        repository = repository,
+                                        profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
+                                        pendingRequestsCount = social.pendingRequestsCount,
+                                        unreadActivityCount = social.unreadNotificationsCount,
+                                        unreadDmCount = social.unreadDmCount,
+                                        onOpenActivity = {
+                                            ensureNotificationPermission()
+                                            social.showActivityHeartDialog = true
+                                        },
+                                        onOpenDiscover = { social.showDiscoverDialog = true },
+                                        onOpenDmInbox = { social.showDmInboxDialog = true },
+                                        onOpenProfile = { social.showProfileHub = true },
+                                        onOpenOtherProfile = { uid -> social.activeOtherProfile = uid to false },
+                                        onProfileUpdated = { next -> userProfile = next },
+                                        onReplyPostInDm = { post -> social.replyPostInDmTarget = post },
+                                        onForwardPostInDm = { post -> social.forwardPostInDmTarget = post },
+                                        accountSessionNonce = social.accountSessionNonce,
+                                        listState = socialListState,
+                                        createPostTriggerNonce = createSocialPostTriggerNonce
+                                    )
+
+                                    3 -> InspirationScreen(
+                                        isActiveTab = pagerState.currentPage == 3,
+                                        onOpenSettings = { showSettingsDialog = true },
+                                        onOpenProfile = { social.showProfileHub = true },
+                                        profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
+                                        pendingRequestsCount = social.pendingRequestsCount,
+                                        unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount,
+                                        onOpenActivity = {
+                                            ensureNotificationPermission()
+                                            social.showActivityHeartDialog = true
+                                        },
+                                        preferredGender = activeGender,
+                                        persistedGender = activeLookGender,
+                                        onSelectGender = onChangeLookGender,
+                                        items = items,
+                                        facePhotoVersion = facePhotoVersion,
+                                        onPickFaceFromGallery = { faceGalleryLauncher.launch("image/*") },
+                                        onCaptureFaceFromCamera = { launchCameraFor(PhotoTarget.USER_FACE_PHOTO) },
+                                        likedLookIds = likedLookIds,
+                                        dislikedLookIds = dislikedLookIds,
+                                        visitNonce = inspirationVisitNonce,
+                                        onRecordLookSwipe = ::recordLookSwipe,
+                                        remoteConfig = remoteConfig,
+                                        onRequireFeature = ::runGatedFeature,
+                                        listState = inspirationListState,
+                                        openSwipeDiscoveryNonce = openSwipeDiscoveryNonce,
+                                        sidebarCollapsed = desktopSidebarCollapsed
+                                    )
+
+                                    else -> PaletteStatsScreen(
+                                        items = items,
+                                        outfits = outfits,
+                                        onOpenSettings = { showSettingsDialog = true },
+                                        onOpenProfile = { social.showProfileHub = true },
+                                        profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
+                                        pendingRequestsCount = social.pendingRequestsCount,
+                                        unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount,
+                                        onOpenActivity = {
+                                            ensureNotificationPermission()
+                                            social.showActivityHeartDialog = true
+                                        },
+                                        facePhotoVersion = facePhotoVersion,
+                                        genderPref = activeGender,
+                                        onPickBodyFromGallery = { bodyGalleryLauncher.launch("image/*") },
+                                        onCaptureBodyFromCamera = { launchCameraFor(PhotoTarget.USER_BODY_PHOTO) },
+                                        onOpenItem = { itemId -> selectedItemId = itemId },
+                                        remoteConfig = remoteConfig,
+                                        listState = summaryListState
+                                    )
+                                }
+                            }
+
+                            // Gallery Add FAB on Wardrobe tab (hidden on Desktop layout where sidebar holds CTA)
+                            if (pagerState.currentPage == 0 && !responsive.isDesktopLayout) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 20.dp, bottom = 92.dp)
+                                        .size(56.dp)
+                                        .clickable { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
+                                    shape = CircleShape,
+                                    color = DressKitStyle.buttonBg(),
+                                    shadowElevation = 6.dp
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_tshirt_add),
+                                            contentDescription = strings.pickFromGallery,
+                                            tint = DressKitStyle.buttonFg(),
+                                            modifier = Modifier.size(28.dp)
                                         )
                                     }
                                 }
-                            },
-                            onPrimaryCtaClick = {
-                                when (pagerState.currentPage) {
-                                    2 -> social.showDiscoverDialog = true
-                                    3 -> social.showDiscoverDialog = true
-                                    else -> launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME)
-                                }
-                            },
-                            primaryCtaLabel = primaryCtaLabel,
-                            onOpenDiscover = { social.showDiscoverDialog = true },
-                            onOpenProfile = { social.showProfileHub = true },
-                            onOpenSettings = { showSettingsDialog = true },
-                            profileLabel = profileLabel,
-                            profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
-                            unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount
-                        )
-                    }
-
-                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        BalancedHorizontalPager(
-                            state = pagerState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = if (winterThemeEnabled) 10.dp else 0.dp),
-                            beyondViewportPageCount = 1
-                        ) { page ->
-                            when (page) {
-                                0 -> WardrobeScreen(
-                                    items = items,
-                                    onItemClick = { selectedItemId = it.id },
-                                    onToggleFavorite = { id -> scope.launch { repository.toggleFavorite(id) } },
-                                    onShareItem = { social.sharingItemTarget = it },
-                                    onReorderItem = { fromId, toId ->
-                                        scope.launch { repository.reorderItem(fromId, toId) }
-                                    },
-                                    onAddFromCamera = { launchCameraFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
-                                    onAddFromGallery = { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
-                                    onOpenSettings = { showSettingsDialog = true },
-                                    onCheckAllWishlistPrices = { checkAllWishlistPricesNow() },
-                                    onWishlistOpened = { maybeRunForegroundWishlistPriceCheck() },
-                                    isCheckingPrices = isCheckingPrices,
-                                    priceCheckProgress = priceCheckProgress,
-                                    gridState = wardrobeGridState,
-                                    viewState = wardrobeViewState,
-                                    onViewStateChange = { wardrobeViewState = it }
-                                )
-
-                            1 -> OutfitsScreen(
-                                items = items,
-                                savedOutfits = outfits,
-                                onOpenTryOn2D = { chosen ->
-                                    AnalyticsService.trackFeature("tryon_3d", "outfits")
-                                    tryOnInitialItems = chosen
-                                    showTryOnDialog = true
-                                },
-                                onOpenOutfitDetail = { title, pieceList, existingId ->
-                                    AnalyticsService.trackFeature("outfit_builder")
-                                    activeOutfitDetail = OutfitDetailState(title, pieceList, existingId)
-                                },
-                                onSaveOutfit = { title, pieceList, score ->
-                                    AnalyticsService.trackFeature("outfit_save")
-                                    scope.launch {
-                                        val sorted = OutfitRecommendationEngine.sortTopToBottom(pieceList)
-                                        repository.addOutfit(
-                                            Outfit(
-                                                id = repository.generateId(),
-                                                title = title,
-                                                itemIds = sorted.map { it.id },
-                                                season = Season.ALL,
-                                                harmonyScore = score
-                                            )
-                                        )
-                                        Toast.makeText(
-                                            context,
-                                            if (isEn) "Outfit saved" else "Kombin kaydedildi",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                onMarkOutfitWorn = { worn ->
-                                    AnalyticsService.trackFeature("wear_mark", "outfit")
-                                    scope.launch {
-                                        repository.markItemsWorn(worn.map { it.id })
-                                        Toast.makeText(
-                                            context,
-                                            if (isEn) "Marked as worn" else "Giyildi olarak işaretlendi",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                onUpdateWearCounts = { updates ->
-                                    scope.launch {
-                                        repository.setItemsWearCounts(updates)
-                                        Toast.makeText(
-                                            context,
-                                            if (isEn) "Wear count updated" else "Giyilme sayısı güncellendi",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                onDeleteOutfit = { id -> scope.launch { repository.deleteOutfit(id) } },
-                                onShareOutfit = { t, ps, sc, wl -> social.sharingOutfitTarget = ShareOutfitRequest(t, ps, sc, wl) },
-                                onOpenSettings = { showSettingsDialog = true },
-                                onOpenProfile = { social.showProfileHub = true },
-                                profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
-                                pendingRequestsCount = social.pendingRequestsCount,
-                                unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount,
-                                onOpenActivity = {
-                                    ensureNotificationPermission()
-                                    social.showActivityHeartDialog = true
-                                },
-                                genderPref = activeGender,
-                                flatteringColors = flatteringColors,
-                                onOpenItem = { itemId -> selectedItemId = itemId },
-                                remoteConfig = remoteConfig,
-                                onRequireFeature = ::runGatedFeature,
-                                listState = outfitsListState
-                            )
-
-                            2 -> SocialFeedScreen(
-                                items = items,
-                                outfits = outfits,
-                                myProfile = userProfile,
-                                repository = repository,
-                                profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
-                                pendingRequestsCount = social.pendingRequestsCount,
-                                unreadActivityCount = social.unreadNotificationsCount,
-                                unreadDmCount = social.unreadDmCount,
-                                onOpenActivity = {
-                                    ensureNotificationPermission()
-                                    social.showActivityHeartDialog = true
-                                },
-                                onOpenDiscover = { social.showDiscoverDialog = true },
-                                onOpenDmInbox = { social.showDmInboxDialog = true },
-                                onOpenProfile = { social.showProfileHub = true },
-                                onOpenOtherProfile = { uid -> social.activeOtherProfile = uid to false },
-                                onProfileUpdated = { next -> userProfile = next },
-                                onReplyPostInDm = { post -> social.replyPostInDmTarget = post },
-                                onForwardPostInDm = { post -> social.forwardPostInDmTarget = post },
-                                accountSessionNonce = social.accountSessionNonce,
-                                listState = socialListState
-                            )
-
-                            3 -> InspirationScreen(
-                                isActiveTab = pagerState.currentPage == 3,
-                                onOpenSettings = { showSettingsDialog = true },
-                                onOpenProfile = { social.showProfileHub = true },
-                                profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
-                                pendingRequestsCount = social.pendingRequestsCount,
-                                unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount,
-                                onOpenActivity = {
-                                    ensureNotificationPermission()
-                                    social.showActivityHeartDialog = true
-                                },
-                                preferredGender = activeGender,
-                                persistedGender = activeLookGender,
-                                onSelectGender = onChangeLookGender,
-                                items = items,
-                                facePhotoVersion = facePhotoVersion,
-                                onPickFaceFromGallery = { faceGalleryLauncher.launch("image/*") },
-                                onCaptureFaceFromCamera = { launchCameraFor(PhotoTarget.USER_FACE_PHOTO) },
-                                likedLookIds = likedLookIds,
-                                dislikedLookIds = dislikedLookIds,
-                                visitNonce = inspirationVisitNonce,
-                                onRecordLookSwipe = ::recordLookSwipe,
-                                remoteConfig = remoteConfig,
-                                onRequireFeature = ::runGatedFeature,
-                                listState = inspirationListState
-                            )
-
-                            else -> PaletteStatsScreen(
-                                items = items,
-                                outfits = outfits,
-                                onOpenSettings = { showSettingsDialog = true },
-                                onOpenProfile = { social.showProfileHub = true },
-                                profileAvatarBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 },
-                                pendingRequestsCount = social.pendingRequestsCount,
-                                unreadActivityCount = social.pendingRequestsCount + social.unreadNotificationsCount,
-                                onOpenActivity = {
-                                    ensureNotificationPermission()
-                                    social.showActivityHeartDialog = true
-                                },
-                                facePhotoVersion = facePhotoVersion,
-                                genderPref = activeGender,
-                                onPickBodyFromGallery = { bodyGalleryLauncher.launch("image/*") },
-                                onCaptureBodyFromCamera = { launchCameraFor(PhotoTarget.USER_BODY_PHOTO) },
-                                onOpenItem = { itemId -> selectedItemId = itemId },
-                                remoteConfig = remoteConfig,
-                                listState = summaryListState
-                            )
-                        }
-                    }
-
-                    // Gallery Add FAB on Wardrobe tab (hidden on Desktop layout where sidebar holds CTA)
-                    if (pagerState.currentPage == 0 && !responsive.isDesktopLayout) {
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 20.dp, bottom = 92.dp)
-                                .size(56.dp)
-                                .clickable { launchGalleryFor(PhotoTarget.NEW_SEPARATE_ITEMS_FROM_HOME) },
-                            shape = CircleShape,
-                            color = DressKitStyle.buttonBg(),
-                            shadowElevation = 6.dp
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_tshirt_add),
-                                    contentDescription = strings.pickFromGallery,
-                                    tint = DressKitStyle.buttonFg(),
-                                    modifier = Modifier.size(28.dp)
-                                )
                             }
+
+                            MainDockAndWinterOverlays(
+                                pagerState = pagerState,
+                                dockSnowBridge = dockSnowBridge,
+                                showBottomDock = !responsive.isDesktopLayout,
+                                wardrobeGridState = wardrobeGridState,
+                                outfitsListState = outfitsListState,
+                                socialListState = socialListState,
+                                inspirationListState = inspirationListState,
+                                summaryListState = summaryListState,
+                                savedScrollPositions = savedScrollPositions
+                            )
                         }
                     }
 
-                    MainDockAndWinterOverlays(
-                        pagerState = pagerState,
-                        winterThemeEnabled = winterThemeEnabled,
-                        showBottomDock = !responsive.isDesktopLayout,
-                        wardrobeGridState = wardrobeGridState,
-                        outfitsListState = outfitsListState,
-                        socialListState = socialListState,
-                        inspirationListState = inspirationListState,
-                        summaryListState = summaryListState,
-                        savedScrollPositions = savedScrollPositions
+                    // Full-screen snowfall covering both left sidebar (accumulates on CTA) and main content
+                    WinterSnowfallOverlay(
+                        dockBridge = dockSnowBridge,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    }
                 }
             }
         }
@@ -2567,7 +2595,7 @@ private fun SocialAndShareModals(
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.MainDockAndWinterOverlays(
     pagerState: androidx.compose.foundation.pager.PagerState,
-    winterThemeEnabled: Boolean,
+    dockSnowBridge: WinterDockSnowBridge,
     showBottomDock: Boolean,
     wardrobeGridState: LazyGridState,
     outfitsListState: LazyListState,
@@ -2577,16 +2605,6 @@ private fun androidx.compose.foundation.layout.BoxScope.MainDockAndWinterOverlay
     savedScrollPositions: MutableMap<Int, Pair<Int, Int>>
 ) {
     val scope = rememberCoroutineScope()
-    val dockSnowBridge = remember { WinterDockSnowBridge() }
-    var lastDockPage by remember { mutableIntStateOf(pagerState.currentPage) }
-    LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage != lastDockPage) {
-            lastDockPage = pagerState.currentPage
-            if (winterThemeEnabled) {
-                dockSnowBridge.triggerTabShake()
-            }
-        }
-    }
 
     if (showBottomDock) {
         // Floating Bottom Dock with Smart Scroll-to-Top, Position Restore & Winter Snow Physics
@@ -2622,10 +2640,6 @@ private fun androidx.compose.foundation.layout.BoxScope.MainDockAndWinterOverlay
         )
     }
 
-    WinterSnowfallOverlay(
-        dockBridge = dockSnowBridge,
-        modifier = Modifier.fillMaxSize()
-    )
     WinterTopGarlandOverlay(modifier = Modifier.align(Alignment.TopCenter))
 }
 
@@ -2729,7 +2743,7 @@ private suspend fun handleSmartScrollToggle(
     }
 }
 
-private val SocialCommunityIcon: ImageVector by lazy {
+internal val SocialCommunityIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "SocialCommunity",
         defaultWidth = 24.dp,
@@ -3817,11 +3831,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.305",
+        version = "v1.43.306",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.305",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Arkadaşlarından Ödünç İste: Karşılıklı takipleştiğin arkadaşlarının profilindeki kıyafetler için doğrudan ödünç isteği gönderebilir, DM üzerinden tek dokunuşla yanıtlayıp iade sürecini takip edebilirsin.",
+            "Yenilenen Parça Detay Penceresi: Başkasının profilindeki parça detay penceresinde 'İstek Listeme Ekle' ve 'Kapat' butonları eşit genişlikte ve kesilmeden görünecek şekilde düzenlendi; tablet yatay ve kısa ekranlarda alt çubuk her zaman sabit kalır.",
+            "1:1 Mobil & Web Eşitliği: Ödünç isteme kartları, sohbet bildirimleri ve parça detay görünümü Android ve Web/PWA arasında birebir eşitlendi."
+        ),
+        bulletsEn = listOf(
+            "Borrow from Friends: Send borrow requests directly from mutual friends' profile showcases and manage approvals, declines, or returns in a single tap via DM.",
+            "Refined Piece Detail Modal: 'Add to Wishlist' and 'Close' buttons now share equal widths with crisp centering and zero text clipping; on landscape tablets and compact screens, the action bar stays pinned while the body scrolls.",
+            "1:1 Mobile & Web Parity: Borrow request cards, chat notifications, and piece detail modals now behave identically across Android and Web/PWA."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.304",

@@ -110,15 +110,15 @@ object AppUpdateManager {
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
     val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Arkadaşlarından Ödünç İste: Karşılıklı takipleştiğin arkadaşlarının profilindeki kıyafetler için doğrudan ödünç isteği gönderebilir, DM üzerinden tek dokunuşla yanıtlayıp iade sürecini takip edebilirsin.",
-        "Yenilenen Parça Detay Penceresi: Başkasının profilindeki parça detay penceresinde 'İstek Listeme Ekle' ve 'Kapat' butonları eşit genişlikte ve kesilmeden görünecek şekilde düzenlendi; tablet yatay ve kısa ekranlarda alt çubuk her zaman sabit kalır.",
-        "1:1 Mobil & Web Eşitliği: Ödünç isteme kartları, sohbet bildirimleri ve parça detay görünümü Android ve Web/PWA arasında birebir eşitlendi."
+        "Tablet Yatay Modda 1:1 Web Masaüstü Deneyimi: Sol menü, marka başlığı, 5 sekme sırası, sekme başına değişen ana aksiyon tuşu (Kombinler'de 'Kombin Oluştur', Sosyal'de 'Paylaş', İlham'da 'Stil Keşfi') ve sayfa hizalamaları Web PC sürümüyle birebir eşitlendi.",
+        "Dolabım Ana Ekranında Yatayda 4 Kıyafet: Hem Web hem Android tablet yatay modunda Dolabım ekranı artık yan yana 4 kıyafet kartı sığacak şekilde geniş ızgarayla açılır.",
+        "Sol Menü Tuşunda Kış & Kar Birikimi: Web masaüstündeki kar birikintisi, 4 mini yılbaşı süslemesi ve sekme geçişinde kar silkelenmesi animasyonu Android tablet yatay moduna birebir taşındı."
     )
 
     val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "Borrow from Friends: Send borrow requests directly from mutual friends' profile showcases and manage approvals, declines, or returns in a single tap via DM.",
-        "Refined Piece Detail Modal: 'Add to Wishlist' and 'Close' buttons now share equal widths with crisp centering and zero text clipping; on landscape tablets and compact screens, the action bar stays pinned while the body scrolls.",
-        "1:1 Mobile & Web Parity: Borrow request cards, chat notifications, and piece detail modals now behave identically across Android and Web/PWA."
+        "1:1 Desktop Experience on Landscape Tablets: The left sidebar, brand header, 5-tab navigation order, context-aware primary button ('Create Outfit' on Outfits, 'Post' on Social, 'Style Discovery' on Inspiration), and page widths now match Web PC identically.",
+        "4-Column Wardrobe Grid in Tablet Landscape: Both Web and Android display 4 clothing cards per row on the Wardrobe home screen in landscape tablet mode.",
+        "Winter Snow & Holiday Ornaments on Sidebar CTA: Curved snow accumulation, 4 miniature holiday ornaments (single pine tree when collapsed), and tab-switch snow shedding now mirror Web PC on Android landscape tablets."
     )
 
     /**

@@ -167,7 +167,9 @@ fun InspirationScreen(
     onRecordLookSwipe: (String, Boolean?) -> Unit = { _, _ -> },
     remoteConfig: RemoteConfigState = RemoteConfigState(),
     onRequireFeature: (AppFeatureKey, () -> Unit) -> Unit = { _, run -> run() },
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    openSwipeDiscoveryNonce: Int = 0,
+    sidebarCollapsed: Boolean = false
 ) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
@@ -175,8 +177,13 @@ fun InspirationScreen(
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
     val responsive = DressKitStyle.responsive()
-    val headerLimitMod = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
-        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    val headerLimitMod = if (responsive.wardrobeMaxWidth != Dp.Unspecified) {
+        val maxW = if (responsive.isDesktopLayout && sidebarCollapsed) {
+            maxOf(responsive.wardrobeMaxWidth, 1180.dp)
+        } else {
+            responsive.wardrobeMaxWidth
+        }
+        Modifier.widthIn(max = maxW)
     } else {
         Modifier
     }
@@ -197,6 +204,11 @@ fun InspirationScreen(
     var zoomedLook by remember { mutableStateOf<LookbookItem?>(null) }
     var selectedColorForShop by remember { mutableStateOf<GarmentColor?>(null) }
     var showSwipeDiscovery by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openSwipeDiscoveryNonce) {
+        if (openSwipeDiscoveryNonce > 0) {
+            showSwipeDiscovery = true
+        }
+    }
 
     var isAnalyzingFace by remember(facePhotoVersion, lang) { mutableStateOf(true) }
     val personalProfile by produceState<PersonalColorProfile?>(
@@ -347,11 +359,11 @@ fun InspirationScreen(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .then(headerLimitMod)
+                .fillMaxWidth()
                 .padding(horizontal = responsive.horizontalPadding)
         ) {
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(if (responsive.isDesktopLayout) 22.dp else 18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -455,6 +467,7 @@ fun InspirationScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .then(headerLimitMod)
                 .fillMaxWidth()
                 .clipToBounds()
         ) {
@@ -467,7 +480,7 @@ fun InspirationScreen(
                     start = responsive.horizontalPadding,
                     end = responsive.horizontalPadding,
                     top = 0.dp,
-                    bottom = responsive.bottomClearanceNoFab
+                    bottom = if (responsive.isDesktopLayout) responsive.desktopBottomClearance else responsive.bottomClearanceNoFab
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -483,8 +496,8 @@ fun InspirationScreen(
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .then(headerLimitMod),
+                            .then(headerLimitMod)
+                            .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // 3. Yüz & Ten Rengi Uyum Analizi kartı (Stil Keşfi'nin hemen üstünde)

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -77,6 +78,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -118,7 +120,8 @@ fun WardrobeScreen(
     priceCheckProgress: Pair<Int, Int>? = null,
     gridState: LazyGridState = rememberLazyGridState(),
     viewState: WardrobeViewState? = null,
-    onViewStateChange: ((WardrobeViewState) -> Unit)? = null
+    onViewStateChange: ((WardrobeViewState) -> Unit)? = null,
+    sidebarCollapsed: Boolean = false
 ) {
     val lang = LocalAppLanguage.current
     val strings = appStrings()
@@ -126,6 +129,16 @@ fun WardrobeScreen(
     val secondaryInk = DressKitStyle.secondaryInk()
     val responsive = DressKitStyle.responsive()
     val isEn = lang != AppLanguage.TR
+    val containerLimitMod = if (responsive.wardrobeMaxWidth != Dp.Unspecified) {
+        val maxW = if (responsive.isDesktopLayout && sidebarCollapsed) {
+            maxOf(responsive.wardrobeMaxWidth, 1180.dp)
+        } else {
+            responsive.wardrobeMaxWidth
+        }
+        Modifier.widthIn(max = maxW)
+    } else {
+        Modifier
+    }
 
     var internalState by remember { mutableStateOf(WardrobeViewState()) }
     val activeState = viewState ?: internalState
@@ -223,15 +236,17 @@ fun WardrobeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DressKitStyle.canvasBg())
+            .background(DressKitStyle.canvasBg()),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top header bar (pure title on left, action icons on right — zero phantom oval pills)
+        // Top header bar (pure title on left, action icons on right — aligned 1:1 with grid container)
         Column(
             modifier = Modifier
+                .then(containerLimitMod)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = responsive.horizontalPadding)
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(if (responsive.isDesktopLayout) 22.dp else 16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -557,6 +572,7 @@ fun WardrobeScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .then(containerLimitMod)
                 .fillMaxWidth()
                 .clipToBounds()
         ) {
@@ -782,10 +798,10 @@ fun WardrobeScreen(
                             start = responsive.horizontalPadding,
                             end = responsive.horizontalPadding,
                             top = 4.dp,
-                            bottom = responsive.bottomClearanceWithFab
+                            bottom = if (responsive.isDesktopLayout) responsive.desktopBottomClearance else responsive.bottomClearanceWithFab
                         ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (responsive.isDesktopLayout) 16.dp else 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (responsive.isDesktopLayout) 16.dp else 14.dp)
                     ) {
                         items(filteredItems, key = { it.id }) { item ->
                             val isDragging = draggingItemId == item.id

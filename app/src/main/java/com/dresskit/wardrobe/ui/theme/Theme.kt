@@ -85,17 +85,27 @@ data class ResponsiveMetrics(
     val gridColumns: Int,
     val inspirationColumns: Int,
     val singleColumnMaxWidth: Dp,
+    val wardrobeMaxWidth: Dp = Dp.Unspecified,
+    val outfitsSummaryMaxWidth: Dp = singleColumnMaxWidth,
+    val socialFeedMaxWidth: Dp = singleColumnMaxWidth,
     val dockMaxWidth: Dp,
     val modalMaxWidth: Dp,
     val horizontalPadding: Dp,
     val fontScaleFactor: Float,
     val bottomClearanceWithFab: Dp,
-    val bottomClearanceNoFab: Dp
+    val bottomClearanceNoFab: Dp,
+    val desktopBottomClearance: Dp = 48.dp
 )
 
-fun computeResponsiveMetrics(screenWidthDp: Int, isLandscape: Boolean = false): ResponsiveMetrics {
+fun computeResponsiveMetrics(
+    screenWidthDp: Int,
+    isLandscape: Boolean = false,
+    screenHeightDp: Int = 800
+): ResponsiveMetrics {
     val w = screenWidthDp.coerceAtLeast(240)
-    val isDesktop = w >= 840 || (w >= 768 && isLandscape)
+    val h = screenHeightDp.coerceAtLeast(320)
+    // Match Web CSS: >= 1024dp OR tablet landscape (>= 768dp wide & >= 480dp tall & landscape)
+    val isDesktop = w >= 1024 || (h >= 480 && (w >= 840 || (w >= 768 && isLandscape)))
     return when {
         w < 600 -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.COMPACT,
@@ -103,6 +113,9 @@ fun computeResponsiveMetrics(screenWidthDp: Int, isLandscape: Boolean = false): 
             gridColumns = 2,
             inspirationColumns = 1,
             singleColumnMaxWidth = Dp.Unspecified,
+            wardrobeMaxWidth = Dp.Unspecified,
+            outfitsSummaryMaxWidth = Dp.Unspecified,
+            socialFeedMaxWidth = Dp.Unspecified,
             dockMaxWidth = 452.dp,
             modalMaxWidth = 480.dp,
             horizontalPadding = 20.dp,
@@ -113,25 +126,31 @@ fun computeResponsiveMetrics(screenWidthDp: Int, isLandscape: Boolean = false): 
         w < 840 -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.MEDIUM,
             isDesktopLayout = isDesktop,
-            gridColumns = 3,
+            gridColumns = if (isDesktop) 4 else 3,
             inspirationColumns = 3,
             singleColumnMaxWidth = 700.dp,
+            wardrobeMaxWidth = if (isDesktop) 1080.dp else 960.dp,
+            outfitsSummaryMaxWidth = if (isDesktop) 860.dp else 720.dp,
+            socialFeedMaxWidth = if (isDesktop) 580.dp else 640.dp,
             dockMaxWidth = 480.dp,
             modalMaxWidth = if (isDesktop) 680.dp else 640.dp,
-            horizontalPadding = if (isDesktop) 28.dp else 24.dp,
+            horizontalPadding = 24.dp,
             fontScaleFactor = 1.05f,
             bottomClearanceWithFab = 172.dp,
             bottomClearanceNoFab = 124.dp
         )
         else -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.EXPANDED,
-            isDesktopLayout = true,
-            gridColumns = if (w >= 1024) 4 else 3,
+            isDesktopLayout = isDesktop,
+            gridColumns = if (isDesktop) 4 else 3,
             inspirationColumns = if (w >= 1024) 4 else 3,
             singleColumnMaxWidth = 800.dp,
+            wardrobeMaxWidth = if (w >= 1440) 1160.dp else 1080.dp,
+            outfitsSummaryMaxWidth = if (isDesktop) 860.dp else 720.dp,
+            socialFeedMaxWidth = if (isDesktop) 580.dp else 640.dp,
             dockMaxWidth = 520.dp,
             modalMaxWidth = if (w >= 1024) 760.dp else 720.dp,
-            horizontalPadding = if (w >= 1024) 32.dp else 28.dp,
+            horizontalPadding = if (w >= 1024) 32.dp else 24.dp,
             fontScaleFactor = 1.08f,
             bottomClearanceWithFab = 172.dp,
             bottomClearanceNoFab = 124.dp
@@ -492,9 +511,10 @@ fun DressKitTheme(
 ) {
     val configuration = LocalConfiguration.current
     val screenWidthDp = configuration.screenWidthDp
+    val screenHeightDp = configuration.screenHeightDp
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val responsive = remember(screenWidthDp, isLandscape) {
-        computeResponsiveMetrics(screenWidthDp, isLandscape)
+    val responsive = remember(screenWidthDp, screenHeightDp, isLandscape) {
+        computeResponsiveMetrics(screenWidthDp, isLandscape, screenHeightDp)
     }
     val typography = remember(responsive.fontScaleFactor) {
         scaledCatalogTypography(responsive.fontScaleFactor)

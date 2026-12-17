@@ -165,7 +165,8 @@ function stepDisplayDockHeights(dt) {
 
 function getMainContentBounds() {
   const vw = Math.max(320, Math.round(window.innerWidth || 390));
-  const isDesktop = vw >= 1024;
+  const vh = Math.max(320, Math.round(window.innerHeight || 844));
+  const isDesktop = vw >= 1024 || (vw >= 768 && vh >= 480 && vw > vh);
   const target = isDesktop
     ? (document.getElementById('mainContent') || document.querySelector('.app-shell'))
     : (document.querySelector('.app-shell') || document.getElementById('mainContent'));

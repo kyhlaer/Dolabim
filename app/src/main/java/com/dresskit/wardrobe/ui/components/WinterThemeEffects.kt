@@ -45,6 +45,7 @@ import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
@@ -94,14 +95,17 @@ object WinterThemePreferences {
 class DockSnowSimulation(
     val bins: Int = 56,
     val maxHeightDp: Float = 7.4f,
-    private val slopeThresholdDp: Float = 0.85f
+    private val slopeThresholdDp: Float = 0.85f,
+    initialDustingScale: Float = 0.24f
 ) {
     private val kernel = floatArrayOf(0.14f, 0.38f, 0.72f, 1.0f, 0.72f, 0.38f, 0.14f)
     val heightsDp = FloatArray(bins)
     val displayHeightsDp = FloatArray(bins)
 
     init {
-        seedInitialDusting(0.24f)
+        if (initialDustingScale > 0f) {
+            seedInitialDusting(initialDustingScale)
+        }
     }
 
     fun maxCapDpAt(u: Float): Float {
@@ -234,12 +238,23 @@ class DockSnowSimulation(
  */
 class WinterDockSnowBridge {
     val sim = DockSnowSimulation()
+    val ctaSim = DockSnowSimulation(initialDustingScale = 0f)
     var dockLeftPx: Float = 0f
     var dockRightPx: Float = 0f
     var dockTopPx: Float = 0f
+    var ctaLeftPx: Float = 0f
+    var ctaRightPx: Float = 0f
+    var ctaTopPx: Float = 0f
+    var ctaHeightPx: Float = 0f
+    var ctaCornerRadiusPx: Float = 0f
+    var ctaIsCompact: Boolean = false
     var overlayOriginXPx: Float = 0f
     var overlayOriginYPx: Float = 0f
     var hasBounds: Boolean = false
+    var hasCtaBounds: Boolean = false
+    var ctaHitCarry: Float = 0f
+    var ctaHitCursor: Float = 0.27f
+    var ctaFrameTick by mutableLongStateOf(0L)
     var pendingShakeNonce: Int = 0
         private set
 
@@ -248,6 +263,31 @@ class WinterDockSnowBridge {
         dockTopPx = topPx
         dockRightPx = rightPx
         hasBounds = (rightPx - leftPx) > 40f && topPx > 0f
+    }
+
+    fun clearDockBounds() {
+        hasBounds = false
+    }
+
+    fun updateCtaBounds(
+        leftPx: Float,
+        topPx: Float,
+        rightPx: Float,
+        heightPx: Float,
+        cornerRadiusPx: Float,
+        isCompact: Boolean
+    ) {
+        ctaLeftPx = leftPx
+        ctaTopPx = topPx
+        ctaRightPx = rightPx
+        ctaHeightPx = heightPx
+        ctaCornerRadiusPx = cornerRadiusPx
+        ctaIsCompact = isCompact
+        hasCtaBounds = (rightPx - leftPx) >= 32f && heightPx >= 28f
+    }
+
+    fun clearCtaBounds() {
+        hasCtaBounds = false
     }
 
     fun updateOverlayOrigin(xPx: Float, yPx: Float) {
@@ -259,12 +299,17 @@ class WinterDockSnowBridge {
     fun localDockRightPx(): Float = dockRightPx - overlayOriginXPx
     fun localDockTopPx(): Float = dockTopPx - overlayOriginYPx
 
+    fun localCtaLeftPx(): Float = ctaLeftPx - overlayOriginXPx
+    fun localCtaRightPx(): Float = ctaRightPx - overlayOriginXPx
+    fun localCtaTopPx(): Float = ctaTopPx - overlayOriginYPx
+
     fun triggerTabShake() {
         pendingShakeNonce += 1
+        ctaFrameTick += 1L
     }
 }
 
-private const val SNOWFLAKE_COUNT = 44
+private const val MAX_SNOWFLAKE_COUNT = 72
 private const val MAX_SHED_CLUMPS = 64
 
 private class ShedClump(
@@ -282,30 +327,32 @@ private class ShedClump(
  */
 private class SnowFieldState {
     val rng = Random(202612L)
-    val baseXNorm = FloatArray(SNOWFLAKE_COUNT)
-    val yNorm = FloatArray(SNOWFLAKE_COUNT)
-    val speedDpPerSec = FloatArray(SNOWFLAKE_COUNT)
-    val radiusDp = FloatArray(SNOWFLAKE_COUNT)
-    val driftAmpDp = FloatArray(SNOWFLAKE_COUNT)
-    val driftFreq = FloatArray(SNOWFLAKE_COUNT)
-    val phaseOffset = FloatArray(SNOWFLAKE_COUNT)
-    val alpha = FloatArray(SNOWFLAKE_COUNT)
-    val layer = IntArray(SNOWFLAKE_COUNT)
+    val baseXNorm = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val yNorm = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val speedDpPerSec = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val radiusDp = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val driftAmpDp = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val driftFreq = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val phaseOffset = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val alpha = FloatArray(MAX_SNOWFLAKE_COUNT)
+    val layer = IntArray(MAX_SNOWFLAKE_COUNT)
     val clumps = Array(MAX_SHED_CLUMPS) { ShedClump() }
 
     var lastFrameSec: Float = 0f
     var handledShakeNonce: Int = 0
 
     init {
-        for (i in 0 until SNOWFLAKE_COUNT) {
+        val l0End = (MAX_SNOWFLAKE_COUNT * 16f / 44f).roundToInt()
+        val l1End = (MAX_SNOWFLAKE_COUNT * 33f / 44f).roundToInt()
+        for (i in 0 until MAX_SNOWFLAKE_COUNT) {
             val l = when {
-                i < 16 -> 0
-                i < 33 -> 1
+                i < l0End -> 0
+                i < l1End -> 1
                 else -> 2
             }
             layer[i] = l
             baseXNorm[i] = rng.nextFloat()
-            yNorm[i] = rng.nextFloat()
+            yNorm[i] = (i + rng.nextFloat()) / MAX_SNOWFLAKE_COUNT
             speedDpPerSec[i] = when (l) {
                 0 -> 24f + rng.nextFloat() * 14f
                 1 -> 40f + rng.nextFloat() * 18f
@@ -394,6 +441,9 @@ fun WinterSnowfallOverlay(
             val dt = (now - prevFrame).coerceIn(0L, 50_000_000L)
             prevFrame = now
             elapsedSecNanos += dt
+            if (dockBridge.hasCtaBounds) {
+                dockBridge.ctaFrameTick = elapsedSecNanos
+            }
         }
     }
 
@@ -422,7 +472,13 @@ fun WinterSnowfallOverlay(
         if (w <= 0f || h <= 0f) return@Canvas
 
         val densityPx = density.coerceAtLeast(1f)
+        val wDp = w / densityPx
         val hDp = h / densityPx
+        val activeFlakeCount = if (wDp <= 520f) {
+            44
+        } else {
+            ((wDp / 390f) * 32f).roundToInt().coerceIn(44, MAX_SNOWFLAKE_COUNT)
+        }
         val nowSec = elapsedSecNanos * 1e-9f
         val dt = (nowSec - field.lastFrameSec).coerceIn(0f, 0.05f)
         field.lastFrameSec = nowSec
@@ -437,22 +493,56 @@ fun WinterSnowfallOverlay(
         val spanWidth = (spanRight - spanLeft).coerceAtLeast(1f)
         val dockTop = localTop + 1.0.dp.toPx()
 
-        // Handle pending tab-switch snow shake & shedding
+        val ctaLocalLeft = dockBridge.localCtaLeftPx()
+        val ctaLocalRight = dockBridge.localCtaRightPx()
+        val ctaLocalTop = dockBridge.localCtaTopPx()
+        val ctaBtnWidth = (ctaLocalRight - ctaLocalLeft).coerceAtLeast(0f)
+        val ctaInsetPx = if (dockBridge.ctaIsCompact) {
+            maxOf(10.dp.toPx(), ctaBtnWidth * 0.24f)
+        } else {
+            10.dp.toPx()
+        }
+        val hasCtaSpan = !hasSpan &&
+            dockBridge.hasCtaBounds &&
+            ctaBtnWidth > ctaInsetPx * 2f + 8f &&
+            ctaLocalTop > 0f
+        val ctaSpanLeft = if (hasCtaSpan) ctaLocalLeft + ctaInsetPx else 0f
+        val ctaSpanRight = if (hasCtaSpan) ctaLocalRight - ctaInsetPx else 0f
+        val ctaSpanWidth = (ctaSpanRight - ctaSpanLeft).coerceAtLeast(1f)
+        val ctaTop = ctaLocalTop + 1.0.dp.toPx()
+
+        // Handle pending tab-switch snow shake & shedding (both dock and desktop CTA)
         if (field.handledShakeNonce != dockBridge.pendingShakeNonce) {
             field.handledShakeNonce = dockBridge.pendingShakeNonce
             val raw = dockBridge.sim.shakeAndClear()
             if (hasSpan && raw.isNotEmpty()) {
                 field.spawnShedClumps(raw, spanLeft, spanWidth, dockTop, densityPx)
             }
+            val rawCta = dockBridge.ctaSim.shakeAndClear()
+            dockBridge.ctaHitCarry = 0f
+            if (hasCtaSpan && rawCta.isNotEmpty()) {
+                field.spawnShedClumps(rawCta, ctaSpanLeft, ctaSpanWidth, ctaTop, densityPx)
+            }
         }
 
-        // Smoothly ease displayed snow heights toward target heights (prevents any sudden mass spawn)
+        // Smoothly ease displayed snow heights toward target heights (1:1 with Web winter-theme.js)
         if (dt > 0f) {
             dockBridge.sim.stepSmooth(dt)
+            if (hasCtaSpan) {
+                dockBridge.ctaHitCarry += dt * 1.65f
+                while (dockBridge.ctaHitCarry >= 1.0f) {
+                    dockBridge.ctaHitCarry -= 1.0f
+                    dockBridge.ctaHitCursor = (dockBridge.ctaHitCursor + 0.61803398875f) % 1.0f
+                    val u = 0.06f + dockBridge.ctaHitCursor * 0.88f
+                    val r = 1.7f + ((sin((nowSec * 2.7f + dockBridge.ctaHitCursor * 11f).toDouble()).toFloat() + 1f) * 0.5f) * 1.4f
+                    dockBridge.ctaSim.deposit(u, r)
+                }
+                dockBridge.ctaSim.stepSmooth(dt)
+            }
         }
 
         // Update & draw falling snowflakes (unchanged gentle 3-layer aesthetic)
-        for (i in 0 until SNOWFLAKE_COUNT) {
+        for (i in 0 until activeFlakeCount) {
             val prevY = field.yNorm[i] * h
             if (dt > 0f) {
                 field.yNorm[i] += (field.speedDpPerSec[i] * dt) / hDp
@@ -462,6 +552,17 @@ fun WinterSnowfallOverlay(
             val px = ((field.baseXNorm[i] * w + swayPx) % w + w) % w
             val radPx = field.radiusDp[i].dp.toPx()
             val py = field.yNorm[i] * h
+
+            // Collide with Desktop Primary CTA top edge (1:1 with Web winter-theme.js)
+            if (dt > 0f && hasCtaSpan && px in ctaSpanLeft..ctaSpanRight) {
+                val uCta = ((px - ctaSpanLeft) / ctaSpanWidth).coerceIn(0f, 1f)
+                val ctaSurfaceY = ctaTop - dockBridge.ctaSim.sampleHeightDp(uCta).dp.toPx()
+                if (prevY <= ctaTop + 8.dp.toPx() && py + radPx >= ctaSurfaceY && prevY >= ctaTop - 28.dp.toPx()) {
+                    dockBridge.ctaSim.deposit(uCta, field.radiusDp[i])
+                    field.respawnFlake(i, hDp)
+                    continue
+                }
+            }
 
             // Collide with FloatingDock top rim
             if (dt > 0f && hasSpan && px in spanLeft..spanRight) {
@@ -590,11 +691,181 @@ fun WinterSnowfallOverlay(
 }
 
 /**
+ * 1:1 Android Compose port of Web winter-theme.js `pillTopYAt` + `drawCurvedSnowBlanket` +
+ * `renderDesktopCtaSnowCanvas`: draws the opaque curved organic snow cushion along the rounded
+ * upper corners of the DesktopSidebar Primary CTA button (both expanded rounded-rect & collapsed circle).
+ */
+private fun pillTopYAtPx(
+    x: Float,
+    pillLeft: Float,
+    pillWidth: Float,
+    pillTop: Float,
+    cornerRadiusPx: Float
+): Float {
+    if (cornerRadiusPx <= 0.5f) return pillTop
+    val r = minOf(cornerRadiusPx, pillWidth * 0.5f)
+    val leftCenter = pillLeft + r
+    val rightCenter = pillLeft + pillWidth - r
+    val dx = when {
+        x < leftCenter -> leftCenter - x
+        x > rightCenter -> x - rightCenter
+        else -> 0f
+    }
+    if (dx <= 0f) return pillTop
+    val clampedDx = minOf(r, dx)
+    return pillTop + (r - sqrt((r * r - clampedDx * clampedDx).coerceAtLeast(0f)))
+}
+
+@Composable
+fun WinterDesktopCtaSnowOverlay(
+    dockBridge: WinterDockSnowBridge,
+    cornerRadiusDp: androidx.compose.ui.unit.Dp,
+    isCompact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!LocalWinterThemeEnabled.current) return
+    val isDark = DressKitStyle.isDark()
+    val shadowPath = remember { Path() }
+    val frontPath = remember { Path() }
+    val crestPath = remember { Path() }
+
+    val canvasHeightDp = if (isCompact) 24.dp else 26.dp
+    val topBarOffsetDp = if (isCompact) 14.dp else 16.dp
+    val heightScale = if (isCompact) 0.68f else 0.94f
+
+    val shadowRimColor = if (isDark) Color(0xFFAAC8EA) else Color(0xFF88ACD2)
+    val shadowRimBaseAlpha = if (isDark) 0.30f else 0.36f
+    val snowTopColor = if (isDark) Color(0xFFFCFEFF) else Color(0xFFFFFFFF)
+    val snowMidColor = if (isDark) Color(0xFFE8F2FE) else Color(0xFFEEF6FF)
+    val snowBotColor = if (isDark) Color(0xFFC4D8F0) else Color(0xFFCADFF4)
+    val crestColor = if (isDark) Color.White else Color(0xFF9ABCE0)
+    val crestBaseAlpha = if (isDark) 0.72f else 0.65f
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(canvasHeightDp)
+    ) {
+        // Subscribe draw phase to simulation ticks without recomposing
+        @Suppress("UNUSED_VARIABLE")
+        val tick = dockBridge.ctaFrameTick
+
+        val w = size.width
+        val h = size.height
+        if (w < 32f || h <= 0f) return@Canvas
+
+        val sim = dockBridge.ctaSim
+        val bins = sim.bins
+        var peakDp = 0f
+        for (i in 0 until bins) {
+            val v = sim.displayHeightsDp[i] * heightScale
+            if (v > peakDp) peakDp = v
+        }
+        if (peakDp < 0.04f) return@Canvas
+
+        val rawT = ((peakDp - 0.04f) / 1.45f).coerceIn(0f, 1f)
+        val smoothT = rawT * rawT * (3f - 2f * rawT)
+        val barTop = topBarOffsetDp.toPx()
+        val btnHeightPx = 44.dp.toPx()
+        val cornerPx = if (isCompact) {
+            minOf(w, btnHeightPx) * 0.5f
+        } else {
+            minOf(cornerRadiusDp.toPx(), btnHeightPx * 0.5f)
+        }
+        val insetPx = if (isCompact) {
+            maxOf(9.5.dp.toPx(), w * 0.21f)
+        } else {
+            maxOf(10.5.dp.toPx(), cornerPx - 1.dp.toPx())
+        }
+        val spanLeft = insetPx
+        val spanRight = w - insetPx
+        val spanWidth = (spanRight - spanLeft).coerceAtLeast(6f)
+        val stepX = spanWidth / (bins - 1)
+
+        val xs = FloatArray(bins)
+        val surfYs = FloatArray(bins)
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (i in 0 until bins) {
+            val x = spanLeft + i * stepX
+            val sy = pillTopYAtPx(x, 0f, w, barTop, cornerPx)
+            xs[i] = x
+            surfYs[i] = sy
+            val topY = sy - (sim.displayHeightsDp[i] * heightScale).dp.toPx()
+            if (topY < minY) minY = topY
+            if (sy + 2.2.dp.toPx() > maxY) maxY = sy + 2.2.dp.toPx()
+        }
+
+        fun traceCurved(target: Path, offsetDp: Float, closeBottom: Boolean, extraDepthDp: Float = 0f) {
+            target.reset()
+            val lipStart = surfYs[0] + (1.35f * smoothT).dp.toPx()
+            val lipEnd = surfYs[bins - 1] + (1.35f * smoothT).dp.toPx()
+            target.moveTo(xs[0], lipStart)
+            for (i in 0 until bins - 1) {
+                val x0 = xs[i]
+                val y0 = surfYs[i] - (sim.displayHeightsDp[i] * heightScale + offsetDp).coerceAtLeast(0f).dp.toPx()
+                val x1 = xs[i + 1]
+                val y1 = surfYs[i + 1] - (sim.displayHeightsDp[i + 1] * heightScale + offsetDp).coerceAtLeast(0f).dp.toPx()
+                target.quadraticTo(x0, y0, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f)
+            }
+            target.lineTo(xs[bins - 1], lipEnd)
+            if (closeBottom) {
+                for (i in bins - 1 downTo 1) {
+                    val u0 = i.toFloat() / (bins - 1)
+                    val u1 = (i - 1).toFloat() / (bins - 1)
+                    val d0 = ((1.35f + 0.55f * sin(u0.toDouble() * PI).toFloat() + extraDepthDp) * smoothT).dp.toPx()
+                    val d1 = ((1.35f + 0.55f * sin(u1.toDouble() * PI).toFloat() + extraDepthDp) * smoothT).dp.toPx()
+                    val x0 = xs[i]
+                    val y0 = surfYs[i] + d0
+                    val x1 = xs[i - 1]
+                    val y1 = surfYs[i - 1] + d1
+                    target.quadraticTo(x0, y0, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f)
+                }
+                target.lineTo(xs[0], lipStart)
+                target.close()
+            }
+        }
+
+        // 1) Soft shadow rim behind crest
+        traceCurved(shadowPath, offsetDp = 0.75f * smoothT, closeBottom = true, extraDepthDp = 0.15f)
+        drawPath(path = shadowPath, color = shadowRimColor.copy(alpha = shadowRimBaseAlpha * smoothT))
+
+        // 2) Main smooth organic snow cushion (100% opaque theme colors matching Web)
+        traceCurved(frontPath, offsetDp = 0f, closeBottom = true)
+        drawPath(
+            path = frontPath,
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to snowTopColor,
+                    0.60f to snowMidColor,
+                    1.0f to snowBotColor
+                ),
+                startY = minY - 1.dp.toPx(),
+                endY = maxY + 1.dp.toPx()
+            )
+        )
+
+        // 3) Upper edge frost highlight contour
+        traceCurved(crestPath, offsetDp = 0f, closeBottom = false)
+        drawPath(
+            path = crestPath,
+            color = crestColor.copy(alpha = crestBaseAlpha * smoothT),
+            style = Stroke(width = 0.95.dp.toPx(), cap = StrokeCap.Round)
+        )
+    }
+}
+
+/**
  * 4 sweet, softly rounded miniature vector holiday ornaments seated gently along the top edge
- * of the FloatingDock (shakes together with the dock on tab change, never intercepts touch input).
+ * of the FloatingDock or DesktopSidebar primary CTA button (compactSingle renders 1 centered
+ * pine tree when the sidebar is collapsed to 72dp rail).
  */
 @Composable
-fun WinterDockMiniOrnamentsOverlay(modifier: Modifier = Modifier) {
+fun WinterDockMiniOrnamentsOverlay(
+    modifier: Modifier = Modifier,
+    compactSingle: Boolean = false,
+    ctaLayout: Boolean = false
+) {
     if (!LocalWinterThemeEnabled.current) return
     val isDark = DressKitStyle.isDark()
     val pineColor = if (isDark) Color(0xFF4CA86B) else Color(0xFF2B6F4B)
@@ -609,16 +880,20 @@ fun WinterDockMiniOrnamentsOverlay(modifier: Modifier = Modifier) {
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(if (compactSingle) 20.dp else 22.dp)
     ) {
         val w = size.width
         val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
+        if (w <= 28f || h <= 0f) return@Canvas
         val sy = h / 22f
         val base = h - 1.5f * sy
 
-        // 1) Left (~11%): Snow-dusted mini pine tree with star & micro lights
-        val tx = w * 0.11f
+        // 1) Left (~11% dock, 13% desktop CTA, or 50% on collapsed circle): Snow-dusted mini pine tree
+        val tx = when {
+            compactSingle -> w * 0.50f
+            ctaLayout -> w * 0.13f
+            else -> w * 0.11f
+        }
         drawRoundRect(
             color = trunkColor,
             topLeft = Offset(tx - 1.4f * sy, base - 3f * sy),
@@ -646,8 +921,10 @@ fun WinterDockMiniOrnamentsOverlay(modifier: Modifier = Modifier) {
         drawCircle(color = Color(0xFFE5484D), radius = 1.0f * sy, center = Offset(tx - 1.8f * sy, base - 7.2f * sy))
         drawCircle(color = ribbonGold, radius = 1.0f * sy, center = Offset(tx + 2.1f * sy, base - 5.4f * sy))
 
-        // 2) Mid-left (~34%): Playful miniature Santa cap + tiny snowball
-        val hx = w * 0.34f
+        if (compactSingle) return@Canvas
+
+        // 2) Mid-left (~34% dock / 35% CTA): Playful miniature Santa cap + tiny snowball
+        val hx = w * (if (ctaLayout) 0.35f else 0.34f)
         rotate(degrees = -12f, pivot = Offset(hx, base - 3f * sy)) {
             p.reset()
             p.moveTo(hx - 5.2f * sy, base - 2.8f * sy)
@@ -665,8 +942,8 @@ fun WinterDockMiniOrnamentsOverlay(modifier: Modifier = Modifier) {
         }
         drawCircle(color = snowWhite, radius = 2.0f * sy, center = Offset(hx + 9.2f * sy, base - 2.0f * sy))
 
-        // 3) Mid-right (~74%): Cute mini reindeer with delicate antlers & tiny red Rudolph nose
-        val dx = w * 0.74f
+        // 3) Mid-right (~74% dock / 72% CTA): Cute mini reindeer with delicate antlers & tiny red Rudolph nose
+        val dx = w * (if (ctaLayout) 0.72f else 0.74f)
         p.reset()
         p.moveTo(dx - 5.2f * sy, base)
         p.lineTo(dx - 4.6f * sy, base - 5.4f * sy)
@@ -687,8 +964,8 @@ fun WinterDockMiniOrnamentsOverlay(modifier: Modifier = Modifier) {
         drawLine(deerColor, Offset(dx + 2.5f * sy, base - 13.5f * sy), Offset(dx + 4.2f * sy, base - 15.0f * sy), strokeWidth = 1.0f * sy, cap = StrokeCap.Round)
         drawCircle(color = Color(0xFFE53935), radius = 1.15f * sy, center = Offset(dx + 7.1f * sy, base - 11.1f * sy))
 
-        // 4) Right (~88%): Wrapped mini gift box with ribbon & double-loop bow
-        val gx = w * 0.88f
+        // 4) Right (~88% dock / 86% CTA): Wrapped mini gift box with ribbon & double-loop bow
+        val gx = w * (if (ctaLayout) 0.86f else 0.88f)
         val gw = 11.2f * sy
         val gh = 9.6f * sy
         drawRoundRect(

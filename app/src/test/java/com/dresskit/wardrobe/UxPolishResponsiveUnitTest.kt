@@ -3,8 +3,13 @@ package com.dresskit.wardrobe
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dresskit.wardrobe.data.PriceTrackerService
+import com.dresskit.wardrobe.model.AppLanguage
+import com.dresskit.wardrobe.ui.components.DesktopCtaAction
 import com.dresskit.wardrobe.ui.components.SwipeAxis
 import com.dresskit.wardrobe.ui.components.SwipeAxisLock
+import com.dresskit.wardrobe.ui.components.WinterDockSnowBridge
+import com.dresskit.wardrobe.ui.components.resolveDesktopPrimaryCta
+import com.dresskit.wardrobe.ui.components.resolveDesktopSidebarNavLabels
 import com.dresskit.wardrobe.ui.theme.AppWindowSizeClass
 import com.dresskit.wardrobe.ui.theme.computeResponsiveMetrics
 import com.dresskit.wardrobe.ui.theme.scaledCatalogTypography
@@ -165,5 +170,74 @@ class UxPolishResponsiveUnitTest {
         val expandedType = scaledCatalogTypography(tabletLandscape.fontScaleFactor)
         assertTrue(expandedType.bodyMedium.fontSize.value > phoneType.bodyMedium.fontSize.value)
         assertTrue(expandedType.displaySmall.fontSize.value <= 33f)
+    }
+
+    @Test
+    fun desktopSidebarParity_exactFiveTabsPerTabCtaAndTabletLandscape4ColGrid() {
+        // Exact 5 nav tabs in Web PC order (no buggy "Stil Keşfi" menu item)
+        val trTabs = resolveDesktopSidebarNavLabels(AppLanguage.TR)
+        assertEquals(
+            listOf("Dolabım", "Kombinler", "Sosyal", "Kombin İlhamı", "Dolap Özeti"),
+            trTabs
+        )
+        assertFalse(trTabs.any { it.contains("Stil Keşfi", ignoreCase = true) })
+
+        val enTabs = resolveDesktopSidebarNavLabels(AppLanguage.EN)
+        assertEquals(
+            listOf("My Wardrobe", "Outfits", "Social", "Inspiration", "Summary"),
+            enTabs
+        )
+
+        // Exact per-tab primary CTA labels, actions & icons matching Web PC
+        val cta0 = resolveDesktopPrimaryCta(0, AppLanguage.TR)
+        assertEquals(DesktopCtaAction.ADD_GARMENT, cta0.action)
+        assertEquals("Kıyafet Ekle", cta0.label)
+        assertFalse(cta0.useSparkleIcon)
+
+        val cta1 = resolveDesktopPrimaryCta(1, AppLanguage.TR)
+        assertEquals(DesktopCtaAction.CREATE_OUTFIT, cta1.action)
+        assertEquals("Kombin Oluştur", cta1.label)
+        assertFalse(cta1.useSparkleIcon)
+
+        val cta2 = resolveDesktopPrimaryCta(2, AppLanguage.TR)
+        assertEquals(DesktopCtaAction.CREATE_SOCIAL_POST, cta2.action)
+        assertEquals("Paylaş", cta2.label)
+        assertFalse(cta2.useSparkleIcon)
+
+        val cta3 = resolveDesktopPrimaryCta(3, AppLanguage.TR)
+        assertEquals(DesktopCtaAction.STYLE_DISCOVERY, cta3.action)
+        assertEquals("Stil Keşfi", cta3.label)
+        assertTrue(cta3.useSparkleIcon)
+
+        val cta4 = resolveDesktopPrimaryCta(4, AppLanguage.TR)
+        assertEquals(DesktopCtaAction.ADD_GARMENT, cta4.action)
+        assertEquals("Kıyafet Ekle", cta4.label)
+        assertFalse(cta4.useSparkleIcon)
+
+        // Tablet landscape widths (800..1280dp) always activate desktop sidebar + 4 wardrobe columns
+        listOf(800 to 600, 960 to 600, 1024 to 768, 1280 to 800).forEach { (w, h) ->
+            val m = computeResponsiveMetrics(screenWidthDp = w, isLandscape = true, screenHeightDp = h)
+            assertTrue("Expected desktop layout for ${w}x${h}", m.isDesktopLayout)
+            assertEquals("Expected 4 columns for ${w}x${h}", 4, m.gridColumns)
+            assertEquals(1080.dp, m.wardrobeMaxWidth)
+            assertEquals(860.dp, m.outfitsSummaryMaxWidth)
+            assertEquals(580.dp, m.socialFeedMaxWidth)
+        }
+
+        // Tall phone in landscape (e.g. 915x412) must NOT trigger desktop sidebar
+        val phoneLandscape = computeResponsiveMetrics(screenWidthDp = 915, isLandscape = true, screenHeightDp = 412)
+        assertFalse(phoneLandscape.isDesktopLayout)
+
+        // Desktop CTA snow physics starts from 0, builds gradually, and sheds cleanly to 0
+        val bridge = WinterDockSnowBridge()
+        assertEquals(0f, bridge.ctaSim.peakHeightDp(), 0.001f)
+        bridge.updateCtaBounds(leftPx = 24f, topPx = 620f, rightPx = 440f, heightPx = 88f, cornerRadiusPx = 24f, isCompact = false)
+        assertTrue(bridge.hasCtaBounds)
+        repeat(20) { bridge.ctaSim.deposit(0.5f, 2.5f) }
+        repeat(40) { bridge.ctaSim.stepSmooth(0.033f) }
+        assertTrue(bridge.ctaSim.displayPeakHeightDp() > 1.0f)
+        val clumps = bridge.ctaSim.shakeAndClear()
+        assertTrue(clumps.isNotEmpty())
+        assertEquals(0f, bridge.ctaSim.displayPeakHeightDp(), 0.001f)
     }
 }

@@ -80,7 +80,7 @@ private val TrPack = StringsPack(
     themeLabel = "Tema Seçimi",
     languageLabel = "Dil / Language",
     studioPromptBtn = "Stüdyo Fotoğraf Promptu",
-    releaseNotesBtn = "Sürüm Notları (v1.43.305)",
+    releaseNotesBtn = "Sürüm Notları (v1.43.306)",
     releaseNotesTitle = "Sürüm Notları",
     copyPrompt = "Promptu Kopyala",
     copiedMsg = "Prompt panoya kopyalandı",
@@ -137,7 +137,7 @@ private val EnPack = StringsPack(
     themeLabel = "Theme Style",
     languageLabel = "Language / Dil",
     studioPromptBtn = "Studio Photo Prompt",
-    releaseNotesBtn = "Release Notes (v1.43.305)",
+    releaseNotesBtn = "Release Notes (v1.43.306)",
     releaseNotesTitle = "Release Notes",
     copyPrompt = "Copy Prompt",
     copiedMsg = "Prompt copied to clipboard",
@@ -194,7 +194,7 @@ private val DePack = StringsPack(
     themeLabel = "Theme-Stil",
     languageLabel = "Sprache / Language",
     studioPromptBtn = "Studio-Foto-Prompt",
-    releaseNotesBtn = "Versionshinweise (v1.43.305)",
+    releaseNotesBtn = "Versionshinweise (v1.43.306)",
     releaseNotesTitle = "Versionshinweise",
     copyPrompt = "Prompt kopieren",
     copiedMsg = "Prompt in die Zwischenablage kopiert",
@@ -251,7 +251,7 @@ private val FrPack = StringsPack(
     themeLabel = "Thème",
     languageLabel = "Langue / Language",
     studioPromptBtn = "Prompt Photo Studio",
-    releaseNotesBtn = "Notes de version (v1.43.305)",
+    releaseNotesBtn = "Notes de version (v1.43.306)",
     releaseNotesTitle = "Notes de version",
     copyPrompt = "Copier le prompt",
     copiedMsg = "Prompt copié dans le presse-papiers",
@@ -308,7 +308,7 @@ private val EsPack = StringsPack(
     themeLabel = "Tema",
     languageLabel = "Idioma / Language",
     studioPromptBtn = "Prompt Foto Estudio",
-    releaseNotesBtn = "Notas de versión (v1.43.305)",
+    releaseNotesBtn = "Notas de versión (v1.43.306)",
     releaseNotesTitle = "Notas de versión",
     copyPrompt = "Copiar prompt",
     copiedMsg = "Prompt copiado al portapapeles",
@@ -365,7 +365,7 @@ private val ZhPack = StringsPack(
     themeLabel = "主题风格",
     languageLabel = "语言 / Language",
     studioPromptBtn = "影棚白底图提示词",
-    releaseNotesBtn = "更新日志 (v1.43.305)",
+    releaseNotesBtn = "更新日志 (v1.43.306)",
     releaseNotesTitle = "更新日志",
     copyPrompt = "复制提示词",
     copiedMsg = "已复制到剪贴板",
@@ -402,9 +402,8 @@ private val ZhPack = StringsPack(
     movedToWardrobeMsg = "已移入你的衣橱"
 )
 
-@Composable
-fun appStrings(): StringsPack {
-    return when (LocalAppLanguage.current) {
+fun stringsFor(lang: AppLanguage): StringsPack {
+    return when (lang) {
         AppLanguage.TR -> TrPack
         AppLanguage.EN -> EnPack
         AppLanguage.DE -> DePack
@@ -413,6 +412,9 @@ fun appStrings(): StringsPack {
         AppLanguage.ZH -> ZhPack
     }
 }
+
+@Composable
+fun appStrings(): StringsPack = stringsFor(LocalAppLanguage.current)
 
 const val STUDIO_ECOMMERCE_PROMPT =
     "Edit this photo into a straight top-down e-commerce flat-lay product photograph of the exact same garment on a pure solid white (#FFFFFF) background. Keep the exact same viewing side of the garment facing the camera as shown in the original photo (back view stays back view, front view stays front view, maintaining the exact same hood, collar, seams, and construction). Keep every graphic print, illustration, artwork, pattern, embroidery, logo, and text completely faithful to the original garment in exact full size, coverage area, placement, proportions, colors, and intricate details. Keep the exact fabric color, tone, weave texture, ribbing, cuffs, hem, and cut unchanged. Completely remove the entire surrounding background, furniture, floor, objects, and shadows so only pure solid white (#FFFFFF) remains. Flatten camera perspective and gently smooth heavy creases while neatly laying the garment flat and symmetrical with both sleeves extended evenly at natural downward angles, lit by soft even commercial studio lighting. Center the garment large in a 1:1 square frame filling about 85% of the canvas with balanced white margins."

@@ -124,8 +124,8 @@ fun PaletteStatsScreen(
     val secondaryInk = DressKitStyle.secondaryInk()
     val cardCorner = DressKitStyle.cardCorner()
     val responsive = DressKitStyle.responsive()
-    val colLimitMod = if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
-        Modifier.widthIn(max = responsive.singleColumnMaxWidth)
+    val colLimitMod = if (responsive.outfitsSummaryMaxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = responsive.outfitsSummaryMaxWidth)
     } else {
         Modifier
     }
@@ -328,11 +328,11 @@ fun PaletteStatsScreen(
         // Header
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .then(colLimitMod)
+                .fillMaxWidth()
                 .padding(horizontal = responsive.horizontalPadding)
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(if (responsive.isDesktopLayout) 22.dp else 16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -366,8 +366,8 @@ fun PaletteStatsScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
                 .then(colLimitMod)
+                .fillMaxWidth()
                 .clipToBounds()
         ) {
             LazyColumn(
@@ -379,7 +379,7 @@ fun PaletteStatsScreen(
                     start = responsive.horizontalPadding,
                     end = responsive.horizontalPadding,
                     top = 4.dp,
-                    bottom = responsive.bottomClearanceNoFab
+                    bottom = if (responsive.isDesktopLayout) responsive.desktopBottomClearance else responsive.bottomClearanceNoFab
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {

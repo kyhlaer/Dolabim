@@ -804,7 +804,8 @@ fun SocialFeedScreen(
     onReplyPostInDm: (SocialPostData) -> Unit = {},
     onForwardPostInDm: (SocialPostData) -> Unit = {},
     accountSessionNonce: Int = 0,
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    createPostTriggerNonce: Int = 0
 ) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
@@ -830,6 +831,15 @@ fun SocialFeedScreen(
     var photoLightbox by remember { mutableStateOf<PhotoLightboxRequest?>(null) }
     var zoomAvatarTarget by remember { mutableStateOf<AvatarZoomRequest?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(createPostTriggerNonce) {
+        if (createPostTriggerNonce > 0) {
+            if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                usernameGateReason = localizedText(lang, "Gönderi paylaşmak için önce kullanıcı adı oluşturmalısın.", "Create a username before posting.")
+            } else {
+                showCreateDialog = true
+            }
+        }
+    }
     val myUid = remember(accountSessionNonce, myProfile) { AnalyticsService.getCurrentUid(context) }
 
     val likeCounts = remember {
@@ -1101,16 +1111,7 @@ fun SocialFeedScreen(
     }
 
     val responsive = DressKitStyle.responsive()
-    val isTabletFeed = responsive.sizeClass != AppWindowSizeClass.COMPACT
-    val feedColumnMaxWidth = if (isTabletFeed) {
-        if (responsive.singleColumnMaxWidth != Dp.Unspecified) {
-            minOf(responsive.singleColumnMaxWidth, 640.dp)
-        } else {
-            640.dp
-        }
-    } else {
-        Dp.Unspecified
-    }
+    val feedColumnMaxWidth = responsive.socialFeedMaxWidth
     val colLimitMod = if (feedColumnMaxWidth != Dp.Unspecified) {
         Modifier.widthIn(max = feedColumnMaxWidth)
     } else {
@@ -1121,9 +1122,9 @@ fun SocialFeedScreen(
             modifier = Modifier
                 .then(colLimitMod)
                 .fillMaxSize()
-                .padding(horizontal = responsive.horizontalPadding)
+                .padding(horizontal = if (responsive.isDesktopLayout) 16.dp else responsive.horizontalPadding)
         ) {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(if (responsive.isDesktopLayout) 22.dp else 14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1287,7 +1288,9 @@ fun SocialFeedScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .bouncyOverscroll(),
-                    contentPadding = PaddingValues(bottom = responsive.bottomClearanceWithFab),
+                    contentPadding = PaddingValues(
+                        bottom = if (responsive.isDesktopLayout) responsive.desktopBottomClearance else responsive.bottomClearanceWithFab
+                    ),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(displayedPosts, key = { it.postId }) { post ->
@@ -1420,35 +1423,38 @@ fun SocialFeedScreen(
         }
         }
 
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 92.dp)
-                .height(48.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .clickable {
-                    if (!SocialProfileService.isValidUsername(currentProfile.username)) {
-                        usernameGateReason = localizedText(lang, "Gönderi paylaşmak için önce kullanıcı adı oluşturmalısın.", "Create a username before posting.")
-                    } else {
-                        showCreateDialog = true
-                    }
-                },
-            shape = RoundedCornerShape(999.dp),
-            color = DressKitStyle.buttonBg(),
-            shadowElevation = 6.dp
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Floating "+ Paylaş" FAB hidden on Desktop layout where sidebar holds "+ Paylaş" CTA (1:1 with Web)
+        if (!responsive.isDesktopLayout) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 92.dp)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                            usernameGateReason = localizedText(lang, "Gönderi paylaşmak için önce kullanıcı adı oluşturmalısın.", "Create a username before posting.")
+                        } else {
+                            showCreateDialog = true
+                        }
+                    },
+                shape = RoundedCornerShape(999.dp),
+                color = DressKitStyle.buttonBg(),
+                shadowElevation = 6.dp
             ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, tint = DressKitStyle.buttonFg(), modifier = Modifier.size(19.dp))
-                Text(
-                    text = localizedText(lang, "Paylaş", "Post"),
-                    color = DressKitStyle.buttonFg(),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, tint = DressKitStyle.buttonFg(), modifier = Modifier.size(19.dp))
+                    Text(
+                        text = localizedText(lang, "Paylaş", "Post"),
+                        color = DressKitStyle.buttonFg(),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
