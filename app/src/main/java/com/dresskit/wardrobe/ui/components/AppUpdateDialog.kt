@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -74,6 +75,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.dresskit.wardrobe.BuildConfig
 import com.dresskit.wardrobe.data.AppUpdateInfo
 import com.dresskit.wardrobe.data.AppUpdateManager
+import com.dresskit.wardrobe.data.StoreUpdateNotice
 import com.dresskit.wardrobe.data.UpdateDownloadState
 import com.dresskit.wardrobe.data.WhatsNewCatalog
 import com.dresskit.wardrobe.model.localizedText
@@ -953,4 +955,164 @@ fun WhatsNewDialog(
             }
         }
     }
+}
+
+/**
+ * Play Store flavor update notice dialog: never downloads APKs or requests package-install
+ * permissions. Directs the user cleanly to the official Google Play Store listing.
+ */
+@Composable
+fun PlayStoreUpdateDialog(
+    notice: StoreUpdateNotice,
+    onOpenPlayStore: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val lang = LocalAppLanguage.current
+    val primaryInk = DressKitStyle.primaryInk()
+    val secondaryInk = DressKitStyle.secondaryInk()
+    var showNotesModal by remember { mutableStateOf(false) }
+
+    val fallbackBullets = remember(lang) {
+        if (lang == com.dresskit.wardrobe.model.AppLanguage.TR) {
+            AppUpdateManager.DEFAULT_WHATS_NEW_TR
+        } else {
+            AppUpdateManager.DEFAULT_WHATS_NEW_EN
+        }
+    }
+    val parsedHighlights = remember(notice.releaseNotes, fallbackBullets) {
+        AppUpdateManager.parseReleaseNotesHighlights(notice.releaseNotes, fallbackBullets)
+    }
+
+    if (showNotesModal) {
+        WhatsNewDialog(
+            versionTag = "v${notice.latestVersionName}",
+            releaseBullets = parsedHighlights,
+            onDismiss = { showNotesModal = false }
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DressKitStyle.cardSurface(),
+        titleContentColor = primaryInk,
+        textContentColor = secondaryInk,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.NewReleases,
+                contentDescription = null,
+                tint = DressKitStyle.accentColor(),
+                modifier = Modifier.size(30.dp)
+            )
+        },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = localizedText(
+                        lang,
+                        "Yeni Güncelleme Hazır!",
+                        "New Update Available!",
+                        "Neues Update verfügbar!",
+                        "Nouvelle mise à jour disponible !",
+                        "¡Nueva actualización disponible!",
+                        "发现新版本！"
+                    ),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = primaryInk
+                )
+                Text(
+                    text = "Dolabım v${notice.latestVersionName}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = DressKitStyle.accentColor()
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = localizedText(
+                        lang,
+                        "Dolabım v${notice.latestVersionName} sürümü yayında. En güncel özellikler ve iyileştirmeler için Google Play üzerinden güncelleyebilirsin.",
+                        "Dolabım v${notice.latestVersionName} is available. Update on Google Play for the latest features and improvements.",
+                        "Dolabım v${notice.latestVersionName} ist verfügbar. Aktualisiere die App über Google Play.",
+                        "Dolabım v${notice.latestVersionName} est disponible. Mets à jour l'application sur Google Play.",
+                        "Dolabım v${notice.latestVersionName} está disponible. Actualiza desde Google Play.",
+                        "Dolabım v${notice.latestVersionName} 已发布，请前往 Google Play 更新。"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = primaryInk
+                )
+
+                OutlinedButton(
+                    onClick = { showNotesModal = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                    border = BorderStroke(1.dp, DressKitStyle.accentColor().copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = DressKitStyle.accentColor(),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = localizedText(
+                            lang,
+                            "Güncelleme Notları",
+                            "Update Notes",
+                            "Update-Hinweise",
+                            "Notes de mise à jour",
+                            "Notas de actualización",
+                            "更新说明"
+                        ),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = DressKitStyle.accentColor()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onOpenPlayStore()
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DressKitStyle.buttonBg(),
+                    contentColor = DressKitStyle.buttonFg()
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = localizedText(
+                        lang,
+                        "Google Play'de Güncelle",
+                        "Update on Google Play",
+                        "Bei Google Play aktualisieren",
+                        "Mettre à jour sur Google Play",
+                        "Actualizar en Google Play",
+                        "在 Google Play 更新"
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = localizedText(lang, "Sonra", "Later", "Später", "Plus tard", "Luego", "稍后"),
+                    color = secondaryInk,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    )
 }

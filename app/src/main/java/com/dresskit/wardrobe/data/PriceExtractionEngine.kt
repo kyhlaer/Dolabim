@@ -570,7 +570,7 @@ object PriceExtractionEngine {
 
     fun formatPrice(value: Double, template: String = ""): String {
         if (value.isNaN() || value.isInfinite() || value <= 0.0) return ""
-        val symbols = DecimalFormatSymbols(Locale("tr", "TR")).apply {
+        val symbols = DecimalFormatSymbols(Locale.forLanguageTag("tr-TR")).apply {
             groupingSeparator = '.'
             decimalSeparator = ','
         }
@@ -1085,7 +1085,7 @@ object PriceExtractionEngine {
 
     private fun foldTurkishForMatch(input: String): String {
         if (input.isEmpty()) return ""
-        val lower = input.lowercase(Locale("tr", "TR"))
+        val lower = input.lowercase(Locale.forLanguageTag("tr-TR"))
         val sb = StringBuilder(lower.length)
         for (ch in lower) {
             when (ch) {
@@ -2325,7 +2325,7 @@ object PriceExtractionEngine {
         val colorHint: GarmentColor?
     )
 
-    private val TR_LOCALE = Locale("tr", "TR")
+    private val TR_LOCALE = Locale.forLanguageTag("tr-TR")
 
     private fun toCleanTitleCase(slug: String): String {
         val words = slug

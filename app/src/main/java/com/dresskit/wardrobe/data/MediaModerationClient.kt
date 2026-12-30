@@ -615,6 +615,9 @@ object MediaModerationClient {
 
             val verdict = parseModerationHttpResponse(httpRes.httpCode, httpRes.body, lang)
             if (!verdict.allowed) {
+                if (verdict.code == "policy_rejected") {
+                    AnalyticsService.trackFeature("media_moderation_block", verdict.reason)
+                }
                 throw MediaModerationException(
                     code = verdict.code,
                     reason = verdict.reason,
@@ -622,6 +625,7 @@ object MediaModerationClient {
                     message = verdict.message
                 )
             }
+            AnalyticsService.trackFeature("media_moderation_pass", contextTag)
             return verdict
         }
 

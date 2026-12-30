@@ -16,6 +16,7 @@ import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -1392,7 +1393,7 @@ fun DirectMessageChatDialog(
         }
     }
 
-    val pickPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val pickPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val target = conv ?: return@rememberLauncherForActivityResult
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1465,7 +1466,7 @@ fun DirectMessageChatDialog(
         else Toast.makeText(context, localizedText(lang, "Kamera izni gerekli", "Camera permission required"), Toast.LENGTH_SHORT).show()
     }
 
-    val pickVideoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val pickVideoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val cNow = conv ?: return@rememberLauncherForActivityResult
         if (uri == null || sending) return@rememberLauncherForActivityResult
         scope.launch {
@@ -2396,7 +2397,7 @@ fun DirectMessageChatDialog(
                                             modifier = Modifier.size(32.dp)
                                         ) { Icon(Icons.Outlined.PhotoCamera, contentDescription = "Kamera", tint = primaryInk, modifier = Modifier.size(19.dp)) }
                                         IconButton(
-                                            onClick = { pickPhotoLauncher.launch("image/*") },
+                                            onClick = { pickPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                             enabled = !sending,
                                             modifier = Modifier.size(32.dp)
                                         ) { Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Galeri", tint = primaryInk, modifier = Modifier.size(19.dp)) }
@@ -2410,7 +2411,7 @@ fun DirectMessageChatDialog(
                                             modifier = Modifier.size(32.dp)
                                         ) { Icon(Icons.Outlined.Videocam, contentDescription = "Video Çek", tint = primaryInk, modifier = Modifier.size(19.dp)) }
                                         IconButton(
-                                            onClick = { pickVideoLauncher.launch("video/*") },
+                                            onClick = { pickVideoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                                             enabled = !sending,
                                             modifier = Modifier.size(32.dp)
                                         ) { Icon(Icons.Outlined.VideoLibrary, contentDescription = "Video Seç", tint = primaryInk, modifier = Modifier.size(19.dp)) }
@@ -2879,7 +2880,7 @@ fun ReplyPostInDmDialog(
         if (encoded != null) photoBase64 = encoded
     }
 
-    val galLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+    val galLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u ->
         if (u != null) {
             scope.launch {
                 val enc = withContext(Dispatchers.IO) { DirectMessageService.encodePhotoUriForDm(context, u) }
@@ -2947,7 +2948,7 @@ fun ReplyPostInDmDialog(
                         Text(localizedText(lang, "Kamera", "Camera"), color = primaryInk, fontSize = 12.sp)
                     }
                     OutlinedButton(
-                        onClick = { galLauncher.launch("image/*") },
+                        onClick = { galLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = primaryInk)
@@ -3166,6 +3167,6 @@ private fun fmtDmShortRel(ms: Long): String {
         diff < 60L -> "az önce"
         diff < 3600L -> "${diff / 60L} dk"
         diff < 86400L -> "${diff / 3600L} sa"
-        else -> SimpleDateFormat("dd MMM", Locale("tr", "TR")).format(Date(ms))
+        else -> SimpleDateFormat("dd MMM", Locale.forLanguageTag("tr-TR")).format(Date(ms))
     }
 }

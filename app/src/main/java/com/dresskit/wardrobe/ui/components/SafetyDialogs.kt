@@ -77,6 +77,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.dresskit.wardrobe.data.AiOutputReportReason
 import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.BanStatusRecord
 import com.dresskit.wardrobe.data.ReportReason
@@ -91,6 +92,7 @@ import kotlinx.coroutines.launch
 
 const val PRIVACY_WEB_URL = "https://kyhlaer.github.io/Dolabim/privacy.html"
 const val DELETE_ACCOUNT_WEB_URL = "https://kyhlaer.github.io/Dolabim/delete-account.html"
+const val CHILD_SAFETY_WEB_URL = "https://kyhlaer.github.io/Dolabim/child-safety.html"
 
 /**
  * Exact 1:1 Web/PWA safety modal & report sheet geometry constants mirrored from
@@ -741,15 +743,29 @@ fun CommunityGuidelinesConsentDialog(
                 fontSize = 11.5.sp,
                 lineHeight = 16.5.sp
             )
-            Text(
-                text = localizedText(lang, "Gizlilik & Kurallar", "Privacy & Guidelines"),
-                color = accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable {
-                    SecurityGuards.openExternalUrlSafely(context, PRIVACY_WEB_URL)
-                }
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = localizedText(lang, "Gizlilik & Kurallar", "Privacy & Guidelines"),
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable {
+                        SecurityGuards.openExternalUrlSafely(context, PRIVACY_WEB_URL)
+                    }
+                )
+                Text(
+                    text = localizedText(lang, "Çocuk Güvenliği", "Child Safety"),
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable {
+                        SecurityGuards.openExternalUrlSafely(context, CHILD_SAFETY_WEB_URL)
+                    }
+                )
+            }
         }
 
         Row(
@@ -1236,6 +1252,233 @@ fun PermanentDeleteAccountDialog(
                     color = danger,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact flag button placed beside AI-generated outputs so users can report inappropriate
+ * or inaccurate AI images in one tap (Google Play AI-Generated Content Policy).
+ */
+@Composable
+fun AiOutputReportButton(
+    lang: AppLanguage,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val secondaryInk = DressKitStyle.secondaryInk()
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(DressKitStyle.chipCorner()),
+        color = DressKitStyle.secondarySurface(),
+        border = BorderStroke(1.dp, DressKitStyle.borderColor())
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = PwaFlagIcon,
+                contentDescription = null,
+                tint = secondaryInk,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = localizedText(
+                    lang,
+                    "Sonucu Bildir",
+                    "Report Output",
+                    "Ergebnis melden",
+                    "Signaler le résultat",
+                    "Informar resultado",
+                    "举报生成结果"
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = secondaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Google Play AI-Generated Content Policy report modal for AI Studio & 3D Try-On outputs.
+ * Allows any user to flag inappropriate or inaccurate AI outputs and immediately hides the
+ * reported AI output on submission without deleting the user's original garment photos.
+ */
+@Composable
+fun AiOutputReportDialog(
+    lang: AppLanguage,
+    surfaceKey: String,
+    onReported: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val primaryInk = DressKitStyle.primaryInk()
+    val secondaryInk = DressKitStyle.secondaryInk()
+    val accent = DressKitStyle.accentColor()
+
+    var selectedReason by remember { mutableStateOf(AiOutputReportReason.INAPPROPRIATE) }
+    var details by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
+
+    SafetyModalSheetContainer(
+        title = localizedText(
+            lang,
+            "AI Sonucunu Bildir",
+            "Report AI Output",
+            "KI-Ergebnis melden",
+            "Signaler le résultat IA",
+            "Informar resultado de IA",
+            "举报 AI 生成结果"
+        ),
+        closeContentDescription = localizedText(lang, "Kapat", "Close"),
+        dismissEnabled = true,
+        onDismiss = onDismiss,
+        footer = {
+            if (submitted) {
+                SafetyPrimaryButton(
+                    text = ReportContentUiCopy.doneLabel(lang),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss
+                )
+            } else {
+                SafetySecondaryButton(
+                    text = ReportContentUiCopy.cancelLabel(lang),
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss
+                )
+                SafetyDangerOutlineButton(
+                    text = localizedText(
+                        lang,
+                        "Bildir",
+                        "Report",
+                        "Melden",
+                        "Signaler",
+                        "Informar",
+                        "提交举报"
+                    ),
+                    icon = PwaFlagIcon,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        SafetyAndModerationService.submitAiOutputReport(
+                            context = context,
+                            surface = surfaceKey,
+                            reason = selectedReason,
+                            details = details
+                        )
+                        submitted = true
+                        onReported()
+                    }
+                )
+            }
+        }
+    ) {
+        if (submitted) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(DressKitStyle.cardCorner()),
+                color = DressKitStyle.accentSoft(),
+                border = BorderStroke(1.dp, accent)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = PwaCheckCircleIcon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = localizedText(
+                            lang,
+                            "Bildirimin Alındı",
+                            "Feedback Received",
+                            "Meldung erhalten",
+                            "Signalement reçu",
+                            "Informe recibido",
+                            "已收到举报"
+                        ),
+                        color = primaryInk,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = localizedText(
+                            lang,
+                            "Yapay zeka sonuçlarını güvenli ve doğru tutmamıza yardım ettiğin için teşekkürler. Bu AI çıktısı ekranından gizlendi.",
+                            "Thank you for helping keep AI outputs safe and accurate. This AI output has been hidden from your view.",
+                            "Danke für deine Hilfe. Dieses KI-Ergebnis wurde ausgeblendet.",
+                            "Merci pour votre aide. Ce résultat IA a été masqué.",
+                            "Gracias por ayudarnos. Este resultado de IA se ha ocultado.",
+                            "感谢你的反馈，该 AI 生成结果已从当前视图隐藏。"
+                        ),
+                        color = primaryInk,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = localizedText(
+                    lang,
+                    "Uygunsuz, hatalı veya beklenmedik bir yapay zeka sonucu gördüysen sebebini seçerek bildirebilirsin. Bildirildiğinde bu AI çıktısı ekranından kaldırılır.",
+                    "If an AI-generated image looks inappropriate, unsafe, or inaccurate, select a reason to report it. The AI output will be hidden immediately.",
+                    "Wenn ein KI-Bild unangemessen oder fehlerhaft ist, wähle einen Grund zum Melden aus.",
+                    "Si une image IA semble inappropriée ou inexacte, sélectionnez une raison pour la signaler.",
+                    "Si una imagen generada por IA es inapropiada o incorrecta, selecciona un motivo para informarla.",
+                    "如果 AI 生成的图片存在不当或异常内容，请选择原因并举报。"
+                ),
+                color = secondaryInk,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AiOutputReportReason.entries.forEach { reason ->
+                    ReportReasonPillRow(
+                        label = localizedText(lang, reason.labelTr, reason.labelEn),
+                        selected = selectedReason == reason,
+                        enabled = true,
+                        onClick = { selectedReason = reason }
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = ReportContentUiCopy.detailsLabel(lang),
+                    color = secondaryInk,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+                SafetyStyledTextField(
+                    value = details,
+                    onValueChange = { details = it.take(SafetyModalSpec.DETAILS_MAX_LENGTH) },
+                    placeholder = ReportContentUiCopy.detailsPlaceholder(lang),
+                    enabled = true,
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4
                 )
             }
         }

@@ -154,6 +154,7 @@ import {
   getAuthAccountState,
   storedNotificationSession,
   isAnalyticsEnabled,
+  recordWebStartupMs,
   setAnalyticsEnabled,
   startFeatureTimer,
   startWebTelemetry,
@@ -336,6 +337,7 @@ async function checkSingleWishlistItemPrice(targetItemId) {
     showToast(localizedText(lang, 'Önce geçerli bir genel http:// veya https:// ürün linki ekle', 'Add a valid public http:// or https:// product link first'));
     return;
   }
+  trackFeature('price_check', 'single');
   const meta = await fetchProductMetadata(target.productUrl);
   const fetched = meta?.price;
   if (fetched && fetched > 0) {
@@ -395,6 +397,9 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
   if (tracked.length === 0) {
     if (!silent) showToast(localizedText(lang, 'Link ekli istek listesi ürünü yok', 'No tracked wishlist items with links'));
     return;
+  }
+  if (!silent) {
+    trackFeature('price_check', 'bulk');
   }
   isCheckingWishlistPrices = true;
   wishlistCheckProgress = { completed: 0, total: tracked.length };
@@ -2949,6 +2954,7 @@ async function openAddEditItemModal({
 function openItemDetailModal(itemId) {
   const item = (appState.items || []).find((i) => i.id === itemId);
   if (!item) return;
+  trackFeature('item_detail_modal_open', item.category || 'TOP');
   const lang = getLang();
   const st = S();
   let pageIdx = 0;
@@ -5968,6 +5974,7 @@ async function openSettingsModal(opts) {
         <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:2px;">
           <a href="./privacy.html" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none; flex:1 1 140px; justify-content:center;">${svgIcon('shield', 14)} ${localizedText(lang, 'Gizlilik & Kurallar', 'Privacy & Guidelines')}</a>
           <a href="./delete-account.html" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none; flex:1 1 140px; justify-content:center;">${svgIcon('deleteOutline', 14)} ${localizedText(lang, 'Hesap Silme Bilgisi', 'Account Deletion Info')}</a>
+          <a href="./child-safety.html" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none; flex:1 1 100%; justify-content:center;">${svgIcon('shield', 14)} ${localizedText(lang, 'Çocuk Güvenliği Standartları', 'Child Safety Standards')}</a>
         </div>
       </div>
 
@@ -6813,6 +6820,7 @@ async function bootstrap() {
     outfitsCount: (appState.outfits || []).length
   });
   window.__DOLABIM_BOOTED__ = true;
+  recordWebStartupMs();
   loadForecastAsync();
   syncCuratedLookbookAsync();
   startActivityPolling();
@@ -6871,7 +6879,8 @@ function markWhatsNewSeen() {
   }
 }
 
-function openWhatsNewModal({ replaceHistory = false } = {}) {
+function openWhatsNewModal({ replaceHistory = false, source = 'manual' } = {}) {
+  trackFeature('whats_new_open', source);
   const lang = getLang();
   const isTr = lang === 'TR';
   const items = WHATS_NEW_HIGHLIGHTS || [];
@@ -6920,7 +6929,7 @@ function maybeShowWhatsNewOnFirstLoad() {
   }
   if (seen === APP_VERSION) return;
   if (document.querySelector('#modalRoot .modal-panel')) return;
-  openWhatsNewModal();
+  openWhatsNewModal({ source: 'auto' });
 }
 
 function installKeyboardViewportAvoidance() {

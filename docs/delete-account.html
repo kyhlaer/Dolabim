@@ -18,6 +18,7 @@
       --muted: #5A6068;
       --border: #E2E5E8;
       --accent: #3F5A45;
+      --accent-soft: rgba(63, 90, 69, 0.10);
       --btn-fg: #FFFFFF;
       --danger: #DC2626;
     }
@@ -29,6 +30,7 @@
         --muted: #9AA3AD;
         --border: #262C33;
         --accent: #7EB389;
+        --accent-soft: rgba(126, 179, 137, 0.14);
         --btn-fg: #0E1012;
       }
     }
@@ -54,19 +56,39 @@
       display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;
       border-radius: 10px; border: 1px solid var(--border); background: var(--card);
       color: var(--ink); font-weight: 600; font-size: 13px; cursor: pointer; text-decoration: none;
-      white-space: nowrap;
+      white-space: nowrap; max-width: 100%;
     }
     .btn.active, .btn.primary { background: var(--accent); color: var(--btn-fg); border-color: var(--accent); }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 18px;
       padding: 22px 24px; margin-bottom: 16px;
     }
-    .card a:not(.btn) { color: var(--accent); font-weight: 600; text-underline-offset: 2px; }
+    .card a:not(.btn) { color: var(--accent); font-weight: 600; text-underline-offset: 2px; overflow-wrap: anywhere; word-break: break-word; }
     h1 { font-size: 24px; margin: 0 0 8px; }
     h2 { font-size: 17px; margin: 0 0 10px; color: var(--accent); }
-    p, li { font-size: 14px; }
+    p, li { font-size: 14px; overflow-wrap: break-word; }
+    p { margin: 0 0 10px; }
     ol, ul { margin: 6px 0 10px 20px; padding: 0; }
     li { margin-bottom: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--accent-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
     .warn {
       border-left: 4px solid var(--danger);
       background: rgba(220, 38, 38, 0.08);
@@ -75,8 +97,14 @@
       font-size: 13.5px;
       margin-top: 10px;
     }
+    .link-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
     .hidden { display: none; }
-    footer { text-align: center; font-size: 12.5px; color: var(--muted); margin-top: 24px; }
+    footer { text-align: center; font-size: 12.5px; color: var(--muted); margin-top: 24px; line-height: 1.8; }
     footer a { color: var(--accent); font-weight: 600; }
   </style>
 </head>
@@ -94,33 +122,48 @@
         <button type="button" class="btn active" id="btnTr">Türkçe</button>
         <button type="button" class="btn" id="btnEn">English</button>
         <a class="btn" href="./privacy.html">Gizlilik / Privacy</a>
+        <a class="btn" href="./child-safety.html">Çocuk Güvenliği / Child Safety</a>
       </div>
     </header>
 
     <!-- TURKISH -->
     <main id="contentTr">
       <div class="card">
+        <span class="badge">Son Güncelleme: Aralık 2026</span>
         <h1>Hesap ve Veri Silme</h1>
-        <p><strong>Dolabım</strong> uygulamasındaki sosyal hesabınızı ve buluttaki kişisel verilerinizi Android uygulamasından veya Web/PWA üzerinden anında ve kalıcı olarak silebilirsiniz.</p>
+        <p><strong>Dolabım</strong> uygulamasındaki sosyal hesabınızı ve buluttaki kişisel verilerinizi Android uygulamasından veya Web/PWA üzerinden anında ve kalıcı olarak silebilirsiniz. Uygulamaya erişemiyorsanız aşağıdaki e-posta prosedürüyle de kalıcı silme talebi iletebilirsiniz.</p>
       </div>
 
       <div class="card">
-        <h2>Uygulama İçinden Hesap Silme Adımları (Android &amp; Web)</h2>
+        <h2>1. Uygulama İçinden Kalıcı Hesap Silme (Android &amp; Web)</h2>
         <ol>
           <li>Dolabım Android uygulamasını veya <a href="./">Dolabım Web Uygulamasını</a> açın ve hesabınıza giriş yapın.</li>
           <li>Sağ üstteki <strong>Ayarlar</strong> (veya Profil → Profili Düzenle) menüsünü açın.</li>
           <li><strong>Hesap &amp; Oturum</strong> kartında <strong>Hesabımı Kalıcı Olarak Sil</strong> düğmesine dokunun.</li>
           <li>Uyarı özetini onaylayın ve güvenlik doğrulamasını tamamlayın (E-posta/Şifre hesaplarında mevcut şifrenizi girin; Google/Facebook hesaplarında onay kutusuna <code>SİL</code> yazın).</li>
         </ol>
-        <p style="margin-top:12px;"><a class="btn primary" href="./">Dolabım Web Uygulamasını Aç</a></p>
+        <div class="link-row">
+          <a class="btn primary" href="./">Dolabım Web Uygulamasını Aç</a>
+        </div>
       </div>
 
       <div class="card">
-        <h2>Silinen Veriler ve Saklama Süresi</h2>
+        <h2>2. Uygulamaya Erişemiyorsanız E-posta ile Hesap Silme</h2>
+        <p>Cihazınıza veya uygulamadaki oturumunuza erişemiyorsanız sosyal hesabınızın ve bulut verilerinizin kalıcı olarak silinmesini e-posta yoluyla talep edebilirsiniz:</p>
+        <ol>
+          <li>Dolabım hesabınıza kayıtlı e-posta adresinizden <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a> adresine e-posta gönderin.</li>
+          <li>Konu satırına <strong>Dolabım Hesap Silme Talebi</strong> yazın ve mesajda <code>@kullanıcı_adınız</code> ile hesabınıza bağlı e-posta adresini belirtin.</li>
+          <li>Hesap sahipliği doğrulandıktan sonra sosyal hesabınız ve ilişkili bulut verileriniz <strong>en geç 7 iş günü</strong> içinde kalıcı olarak silinir ve size e-posta ile onay bilgisi iletilir.</li>
+        </ol>
+        <p>Teknik güvenlik bildirimleri için ayrıca <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim/security/advisories</a> kanalımız da açıktır.</p>
+      </div>
+
+      <div class="card">
+        <h2>3. Silinen ve Saklanan Veri Kapsamı</h2>
         <ul>
-          <li><strong>Anında Kalıcı Silinen Veriler:</strong> Firebase Authentication kimlik hesabınız, kullanıcı adı rezervasyonunuz, sosyal profiliniz, biyografiniz, avatarınız, vitrin parçalarınız, tüm açık/gizli gönderileriniz, bu gönderilerin yorum ve medya parçaları, takip/engelleme ilişkileriniz ve bildirim kutunuz.</li>
-          <li><strong>Cihaz İçi Yerel Veriler:</strong> Yalnızca kendi telefonunuzda veya tarayıcınızda yerel saklanan kıyafet ve kombinleriniz bulut hesabı silindiğinde otomatik silinmez; cihaz ayarlarından uygulama verilerini veya tarayıcı site verilerini temizleyerek bunları da tamamen kaldırabilirsiniz.</li>
-          <li><strong>Güvenlik / Moderasyon Kayıtları:</strong> Kötüye kullanım önleme, çocuk güvenliği ve yasal yükümlülükler kapsamında oluşturulan şikayet veya kalıcı kısıtlama kayıtları, yalnızca güvenlik amacıyla sınırlı süre boyunca saklanabilir.</li>
+          <li><strong>Anında Kalıcı Silinen Bulut Verileri:</strong> Firebase Authentication kimlik hesabınız, kullanıcı adı rezervasyonunuz, sosyal profiliniz, biyografiniz, avatarınız, vitrin parçalarınız, tüm açık/gizli gönderileriniz, bu gönderilerin yorum ve medya parçaları, takip/engelleme ilişkileriniz, ödünç istekleriniz ve bildirim kutunuz.</li>
+          <li><strong>Cihaz İçi Yerel Veriler:</strong> Yalnızca kendi telefonunuzda veya tarayıcınızda yerel saklanan kıyafet, fotoğraf, istek listesi ve kombinleriniz bulut hesabı silindiğinde otomatik silinmez; cihaz ayarlarından uygulama verilerini veya tarayıcı site verilerini temizleyerek (ya da uygulamayı kaldırarak) bunları da tamamen kaldırabilirsiniz.</li>
+          <li><strong>Güvenlik, Moderasyon ve Yasal Kayıtlar:</strong> Kötüye kullanım önleme, çocuk güvenliği (CSAE/CSAM) ve yasal yükümlülükler kapsamında oluşturulan şikayet veya kalıcı kısıtlama kayıtları, yalnızca topluluk güvenliği ve mevzuat gereği sınırlı süre boyunca saklanabilir.</li>
         </ul>
         <div class="warn">
           <strong>Dikkat:</strong> Hesap silme işlemi geri alınamaz. Silinen kullanıcı adı yeniden boşa çıkar ve bulut verileri kurtarılamaz.
@@ -131,27 +174,41 @@
     <!-- ENGLISH -->
     <main id="contentEn" class="hidden">
       <div class="card">
+        <span class="badge">Last Updated: December 2026</span>
         <h1>Account &amp; Data Deletion</h1>
-        <p>You can permanently delete your <strong>Dolabım</strong> social account and associated cloud data at any time directly inside the Android app or Web/PWA.</p>
+        <p>You can permanently delete your <strong>Dolabım</strong> social account and associated cloud data at any time directly inside the Android app or Web/PWA. If you cannot access the app, you may also submit a permanent deletion request by email using the procedure below.</p>
       </div>
 
       <div class="card">
-        <h2>How to Delete Your Account In-App (Android &amp; Web)</h2>
+        <h2>1. How to Delete Your Account In-App (Android &amp; Web)</h2>
         <ol>
           <li>Open the Dolabım Android app or <a href="./">Dolabım Web App</a> and sign in to your account.</li>
           <li>Open <strong>Settings</strong> (or Profile → Edit Profile).</li>
           <li>In the <strong>Account &amp; Session</strong> card, tap <strong>Permanently Delete Account</strong>.</li>
           <li>Review the warning and complete verification (enter your current password for Email/Password accounts, or type <code>DELETE</code> for Google/Facebook accounts).</li>
         </ol>
-        <p style="margin-top:12px;"><a class="btn primary" href="./">Open Dolabım Web App</a></p>
+        <div class="link-row">
+          <a class="btn primary" href="./">Open Dolabım Web App</a>
+        </div>
       </div>
 
       <div class="card">
-        <h2>What Data Is Deleted &amp; Retention</h2>
+        <h2>2. Requesting Deletion by Email (If You Cannot Access the App)</h2>
+        <p>If you no longer have access to your device or cannot sign in to the app, you can request permanent deletion of your social account and cloud data via email:</p>
+        <ol>
+          <li>Send an email from the email address registered to your Dolabım account to <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a>.</li>
+          <li>Use the subject line <strong>Dolabım Account Deletion Request</strong> and include your <code>@username</code> and registered account email for ownership verification.</li>
+          <li>Once account ownership is verified, your social account and associated cloud data are permanently deleted within <strong>at most 7 business days</strong>, and a confirmation email is sent to you.</li>
+        </ol>
+        <p>For technical security disclosures, our security advisory channel is also available at <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim/security/advisories</a>.</p>
+      </div>
+
+      <div class="card">
+        <h2>3. Scope of Deleted &amp; Retained Data</h2>
         <ul>
-          <li><strong>Permanently Deleted Immediately:</strong> Your Firebase Authentication user record, username claim, public profile, bio, avatar, showcase items, all public and private posts (including media chunks and comments), follow/block relationships, and notification inbox.</li>
-          <li><strong>Local On-Device Wardrobe Data:</strong> Clothes and outfits stored purely locally on your device are not uploaded to the cloud and remain on your device unless you clear app data or browser storage.</li>
-          <li><strong>Safety &amp; Abuse Records:</strong> Submitted abuse reports or active ban enforcement records may be retained strictly as needed for community safety, anti-abuse, and legal compliance.</li>
+          <li><strong>Permanently Deleted Cloud Data:</strong> Your Firebase Authentication user record, username claim, public profile, bio, avatar, showcase items, all public and private posts (including media chunks and comments), follow/block relationships, borrow requests, and notification inbox.</li>
+          <li><strong>Local On-Device Wardrobe Data:</strong> Clothes, photos, wishlist items, and outfits stored purely locally on your device are not uploaded to the cloud and remain on your device unless you clear app data, clear browser site data, or uninstall the app.</li>
+          <li><strong>Safety, Moderation &amp; Legal Compliance Records:</strong> Abuse reports, child safety (CSAE/CSAM) escalation records, or active permanent ban records may be retained strictly as needed for community safety, anti-abuse enforcement, and legal compliance.</li>
         </ul>
         <div class="warn">
           <strong>Warning:</strong> Account deletion is irreversible. Your username is released and deleted cloud data cannot be recovered.
@@ -160,7 +217,7 @@
     </main>
 
     <footer>
-      <a href="./privacy.html">Gizlilik Politikası / Privacy Policy</a> · <a href="./">← Dolabım</a>
+      <a href="./privacy.html">Gizlilik Politikası / Privacy Policy</a> · <a href="./child-safety.html">Çocuk Güvenliği / Child Safety</a> · <a href="./">← Dolabım</a>
     </footer>
   </div>
   <script>

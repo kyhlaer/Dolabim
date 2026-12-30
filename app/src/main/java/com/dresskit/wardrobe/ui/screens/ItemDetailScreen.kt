@@ -98,6 +98,8 @@ import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.Outfit
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.AiOutputReportButton
+import com.dresskit.wardrobe.ui.components.AiOutputReportDialog
 import com.dresskit.wardrobe.ui.components.BackgroundMaskEditorDialog
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
 import com.dresskit.wardrobe.ui.components.BgActionMode
@@ -249,6 +251,7 @@ fun ItemDetailScreen(
     var showWearCountEditor by remember { mutableStateOf(false) }
     var editingBgPhotoIndex by remember(item.id) { mutableStateOf<Int?>(null) }
     var photoIndexToDelete by remember { mutableStateOf<Int?>(null) }
+    var showAiReportDialog by remember { mutableStateOf(false) }
 
     val hasOrigPairs = item.originalPhotoFileNames.size == item.photoFileNames.size &&
         item.originalPhotoFileNames.isNotEmpty()
@@ -278,6 +281,19 @@ fun ItemDetailScreen(
         FullscreenPhotoDialog(
             fileName = fullscreenPhoto!!,
             onDismiss = { fullscreenPhoto = null }
+        )
+    }
+
+    if (showAiReportDialog) {
+        AiOutputReportDialog(
+            lang = lang,
+            surfaceKey = "catalog_item_detail",
+            onReported = {
+                if (isCatalogSelected) {
+                    onSelectOriginal()
+                }
+            },
+            onDismiss = { showAiReportDialog = false }
         )
     }
 
@@ -655,6 +671,18 @@ fun ItemDetailScreen(
                                                 modifier = Modifier.fillMaxWidth()
                                             )
 
+                                            if (hasCurrentCatalog) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End
+                                                ) {
+                                                    AiOutputReportButton(
+                                                        lang = lang,
+                                                        onClick = { showAiReportDialog = true }
+                                                    )
+                                                }
+                                            }
+
                                             if (photos.size > 1) {
                                                 ItemDetailMultiPhotoActions(
                                                     currentPage = pagerState.currentPage,
@@ -821,6 +849,20 @@ fun ItemDetailScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp)
                             )
+
+                            if (hasCurrentCatalog) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    AiOutputReportButton(
+                                        lang = lang,
+                                        onClick = { showAiReportDialog = true }
+                                    )
+                                }
+                            }
 
                             if (photos.size > 1) {
                                 ItemDetailThumbnailsRow(

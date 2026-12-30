@@ -97,6 +97,8 @@ import com.dresskit.wardrobe.model.GarmentColor
 import com.dresskit.wardrobe.model.Season
 import com.dresskit.wardrobe.model.StyleTag
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.AiOutputReportButton
+import com.dresskit.wardrobe.ui.components.AiOutputReportDialog
 import com.dresskit.wardrobe.ui.components.BackgroundMaskEditorDialog
 import com.dresskit.wardrobe.ui.components.BgActionMode
 import com.dresskit.wardrobe.ui.components.ColorDot
@@ -220,7 +222,20 @@ fun AddEditItemScreen(
     var isTransformingFlatLay by remember { mutableStateOf(false) }
     var isRemovingBg by remember { mutableStateOf(false) }
     var showBgMaskEditor by remember { mutableStateOf(false) }
+    var showAiReportDialog by remember { mutableStateOf(false) }
     var studioFlatLayNote by remember { mutableStateOf<String?>(null) }
+
+    if (showAiReportDialog) {
+        AiOutputReportDialog(
+            lang = lang,
+            surfaceKey = "catalog_add_edit",
+            onReported = {
+                useCatalogPhotos = false
+                studioFlatLayNote = null
+            },
+            onDismiss = { showAiReportDialog = false }
+        )
+    }
     var name by remember(existingItem?.id) { mutableStateOf(existingItem?.name ?: "") }
     var userEditedName by remember(existingItem?.id) {
         mutableStateOf(isEditing || !existingItem?.name.isNullOrBlank())
@@ -1144,12 +1159,29 @@ fun AddEditItemScreen(
                             }
                         )
                     }
-                    if (studioFlatLayNote != null) {
-                        Text(
-                            text = studioFlatLayNote!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DressKitStyle.accentColor()
-                        )
+                    if (studioFlatLayNote != null || hasCoverCatalog) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (studioFlatLayNote != null) {
+                                Text(
+                                    text = studioFlatLayNote!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DressKitStyle.accentColor(),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            if (hasCoverCatalog) {
+                                AiOutputReportButton(
+                                    lang = lang,
+                                    onClick = { showAiReportDialog = true }
+                                )
+                            }
+                        }
                     }
                 }
 

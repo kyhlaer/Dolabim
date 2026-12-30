@@ -172,6 +172,19 @@ fun VirtualTryOn3DDialog(
     var aiTryOnResultBmp by remember { mutableStateOf<Bitmap?>(null) }
     var showOriginalInsteadOfAi by remember { mutableStateOf(false) }
     var showAiKeyPrompt by remember { mutableStateOf(false) }
+    var showAiReportDialog by remember { mutableStateOf(false) }
+
+    if (showAiReportDialog) {
+        AiOutputReportDialog(
+            lang = lang,
+            surfaceKey = "tryon_3d",
+            onReported = {
+                aiTryOnResultBmp = null
+                showOriginalInsteadOfAi = false
+            },
+            onDismiss = { showAiReportDialog = false }
+        )
+    }
 
     // Reload user body photo + compute on-device silhouette segmentation & landmarks
     LaunchedEffect(bodyPhotoVersion) {
@@ -591,6 +604,12 @@ fun VirtualTryOn3DDialog(
                                             )
                                         }
                                     }
+                                }
+                                item {
+                                    AiOutputReportButton(
+                                        lang = lang,
+                                        onClick = { showAiReportDialog = true }
+                                    )
                                 }
                             }
                         }

@@ -1324,6 +1324,7 @@ export async function blockUser(targetUid) {
   invalidateProfileBundleCache(targetUid);
   invalidateProfileBundleCache(myUid);
   trackFeature('user_block');
+  trackFeature('safety_user_block');
 }
 
 export async function unblockUser(targetUid) {

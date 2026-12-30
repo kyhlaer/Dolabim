@@ -47,6 +47,437 @@ const SAFE_UID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
 const LOCALHOST_ORIGIN_RE = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/;
 const VERTEX_FALLBACK_STATUSES = new Set([400, 401, 403, 404]);
 
+// ==================== Privacy-Safe Cloudflare Geo Normalization ====================
+
+const TR_PROVINCE_CANONICAL_MAP = {
+  adana: 'Adana',
+  adiyaman: 'Adıyaman',
+  afyon: 'Afyonkarahisar',
+  afyonkarahisar: 'Afyonkarahisar',
+  agri: 'Ağrı',
+  aksaray: 'Aksaray',
+  amasya: 'Amasya',
+  ankara: 'Ankara',
+  antalya: 'Antalya',
+  ardahan: 'Ardahan',
+  artvin: 'Artvin',
+  aydin: 'Aydın',
+  balikesir: 'Balıkesir',
+  bartin: 'Bartın',
+  batman: 'Batman',
+  bayburt: 'Bayburt',
+  bilecik: 'Bilecik',
+  bingol: 'Bingöl',
+  bitlis: 'Bitlis',
+  bolu: 'Bolu',
+  burdur: 'Burdur',
+  bursa: 'Bursa',
+  canakkale: 'Çanakkale',
+  cankiri: 'Çankırı',
+  corum: 'Çorum',
+  denizli: 'Denizli',
+  diyarbakir: 'Diyarbakır',
+  duzce: 'Düzce',
+  edirne: 'Edirne',
+  elazig: 'Elazığ',
+  erzincan: 'Erzincan',
+  erzurum: 'Erzurum',
+  eskisehir: 'Eskişehir',
+  gaziantep: 'Gaziantep',
+  antep: 'Gaziantep',
+  giresun: 'Giresun',
+  gumushane: 'Gümüşhane',
+  hakkari: 'Hakkâri',
+  hatay: 'Hatay',
+  igdir: 'Iğdır',
+  isparta: 'Isparta',
+  istanbul: 'İstanbul',
+  izmir: 'İzmir',
+  kahramanmaras: 'Kahramanmaraş',
+  maras: 'Kahramanmaraş',
+  karabuk: 'Karabük',
+  karaman: 'Karaman',
+  kars: 'Kars',
+  kastamonu: 'Kastamonu',
+  kayseri: 'Kayseri',
+  kilis: 'Kilis',
+  kirikkale: 'Kırıkkale',
+  kirklareli: 'Kırklareli',
+  kirsehir: 'Kırşehir',
+  kocaeli: 'Kocaeli',
+  izmit: 'Kocaeli',
+  konya: 'Konya',
+  kutahya: 'Kütahya',
+  malatya: 'Malatya',
+  manisa: 'Manisa',
+  mardin: 'Mardin',
+  mersin: 'Mersin',
+  icel: 'Mersin',
+  mugla: 'Muğla',
+  mus: 'Muş',
+  nevsehir: 'Nevşehir',
+  nigde: 'Niğde',
+  ordu: 'Ordu',
+  osmaniye: 'Osmaniye',
+  rize: 'Rize',
+  sakarya: 'Sakarya',
+  adapazari: 'Sakarya',
+  samsun: 'Samsun',
+  sanliurfa: 'Şanlıurfa',
+  urfa: 'Şanlıurfa',
+  siirt: 'Siirt',
+  sinop: 'Sinop',
+  sirnak: 'Şırnak',
+  sivas: 'Sivas',
+  tekirdag: 'Tekirdağ',
+  tokat: 'Tokat',
+  trabzon: 'Trabzon',
+  tunceli: 'Tunceli',
+  usak: 'Uşak',
+  van: 'Van',
+  yalova: 'Yalova',
+  yozgat: 'Yozgat',
+  zonguldak: 'Zonguldak'
+};
+
+const TR_DISTRICT_TO_PROVINCE_MAP = {
+  // İstanbul
+  kadikoy: 'İstanbul',
+  besiktas: 'İstanbul',
+  sisli: 'İstanbul',
+  uskudar: 'İstanbul',
+  umraniye: 'İstanbul',
+  bakirkoy: 'İstanbul',
+  beyoglu: 'İstanbul',
+  fatih: 'İstanbul',
+  atasehir: 'İstanbul',
+  basaksehir: 'İstanbul',
+  kucukcekmece: 'İstanbul',
+  buyukcekmece: 'İstanbul',
+  bagcilar: 'İstanbul',
+  bahcelievler: 'İstanbul',
+  eyupsultan: 'İstanbul',
+  eyup: 'İstanbul',
+  maltepe: 'İstanbul',
+  kartal: 'İstanbul',
+  pendik: 'İstanbul',
+  tuzla: 'İstanbul',
+  sariyer: 'İstanbul',
+  beylikduzu: 'İstanbul',
+  esenyurt: 'İstanbul',
+  avcilar: 'İstanbul',
+  zeytinburnu: 'İstanbul',
+  kagithane: 'İstanbul',
+  sultangazi: 'İstanbul',
+  gaziosmanpasa: 'İstanbul',
+  sancaktepe: 'İstanbul',
+  cekmekoy: 'İstanbul',
+  beykoz: 'İstanbul',
+  sile: 'İstanbul',
+  silivri: 'İstanbul',
+  arnavutkoy: 'İstanbul',
+  esenler: 'İstanbul',
+  gungoren: 'İstanbul',
+  bayrampasa: 'İstanbul',
+  catalca: 'İstanbul',
+  sultanbeyli: 'İstanbul',
+  adalar: 'İstanbul',
+  // Ankara
+  cankaya: 'Ankara',
+  kecioren: 'Ankara',
+  yenimahalle: 'Ankara',
+  mamak: 'Ankara',
+  etimesgut: 'Ankara',
+  sincan: 'Ankara',
+  altindag: 'Ankara',
+  pursaklar: 'Ankara',
+  golbasi: 'Ankara',
+  polatli: 'Ankara',
+  // İzmir
+  bornova: 'İzmir',
+  karsiyaka: 'İzmir',
+  konak: 'İzmir',
+  buca: 'İzmir',
+  cigli: 'İzmir',
+  bayrakli: 'İzmir',
+  gaziemir: 'İzmir',
+  cesme: 'İzmir',
+  karabaglar: 'İzmir',
+  narlidere: 'İzmir',
+  urla: 'İzmir',
+  menemen: 'İzmir',
+  torbali: 'İzmir',
+  odemis: 'İzmir',
+  balcova: 'İzmir',
+  // Antalya
+  kepez: 'Antalya',
+  muratpasa: 'Antalya',
+  konyaalti: 'Antalya',
+  alanya: 'Antalya',
+  manavgat: 'Antalya',
+  serik: 'Antalya',
+  kemer: 'Antalya',
+  dosemealti: 'Antalya',
+  aksu: 'Antalya',
+  // Manisa
+  sehzadeler: 'Manisa',
+  yunusemre: 'Manisa',
+  turgutlu: 'Manisa',
+  akhisar: 'Manisa',
+  salihli: 'Manisa',
+  soma: 'Manisa',
+  alasehir: 'Manisa',
+  // Kayseri
+  kocasinan: 'Kayseri',
+  melikgazi: 'Kayseri',
+  talas: 'Kayseri',
+  // Bursa
+  nilufer: 'Bursa',
+  osmangazi: 'Bursa',
+  yildirim: 'Bursa',
+  inegol: 'Bursa',
+  gemlik: 'Bursa',
+  mudanya: 'Bursa',
+  // Adana
+  seyhan: 'Adana',
+  yuregir: 'Adana',
+  cukurova: 'Adana',
+  saricam: 'Adana',
+  ceyhan: 'Adana',
+  // Gaziantep
+  sahinbey: 'Gaziantep',
+  sehitkamil: 'Gaziantep',
+  nizip: 'Gaziantep',
+  // Konya
+  selcuklu: 'Konya',
+  meram: 'Konya',
+  karatay: 'Konya',
+  // Mersin
+  mezitli: 'Mersin',
+  toroslar: 'Mersin',
+  akdeniz: 'Mersin',
+  tarsus: 'Mersin',
+  erdemli: 'Mersin',
+  silifke: 'Mersin',
+  // Kocaeli
+  gebze: 'Kocaeli',
+  darica: 'Kocaeli',
+  korfez: 'Kocaeli',
+  golcuk: 'Kocaeli',
+  derince: 'Kocaeli',
+  cayirova: 'Kocaeli',
+  kartepe: 'Kocaeli',
+  basiskele: 'Kocaeli',
+  // Eskişehir
+  odunpazari: 'Eskişehir',
+  tepebasi: 'Eskişehir',
+  // Samsun
+  ilkadim: 'Samsun',
+  atakum: 'Samsun',
+  canik: 'Samsun',
+  bafra: 'Samsun',
+  carsamba: 'Samsun',
+  // Denizli
+  pamukkale: 'Denizli',
+  merkezefendi: 'Denizli',
+  // Muğla
+  bodrum: 'Muğla',
+  fethiye: 'Muğla',
+  marmaris: 'Muğla',
+  mentese: 'Muğla',
+  milas: 'Muğla',
+  datca: 'Muğla',
+  // Aydın
+  efeler: 'Aydın',
+  kusadasi: 'Aydın',
+  nazilli: 'Aydın',
+  soke: 'Aydın',
+  didim: 'Aydın',
+  // Tekirdağ
+  corlu: 'Tekirdağ',
+  cerkezkoy: 'Tekirdağ',
+  suleymanpasa: 'Tekirdağ',
+  kapakli: 'Tekirdağ',
+  // Hatay
+  iskenderun: 'Hatay',
+  antakya: 'Hatay',
+  defne: 'Hatay',
+  dortyol: 'Hatay',
+  // Trabzon
+  ortahisar: 'Trabzon',
+  akcaabat: 'Trabzon',
+  // Şanlıurfa
+  haliliye: 'Şanlıurfa',
+  eyyubiye: 'Şanlıurfa',
+  karakopru: 'Şanlıurfa',
+  siverek: 'Şanlıurfa',
+  // Diyarbakır
+  baglar: 'Diyarbakır',
+  kayapinar: 'Diyarbakır',
+  sur: 'Diyarbakır',
+  // Malatya / Erzurum / Van / Sakarya / Kahramanmaraş / Balıkesir / Ordu / Mardin
+  battalgazi: 'Malatya',
+  yakutiye: 'Erzurum',
+  palandoken: 'Erzurum',
+  aziziye: 'Erzurum',
+  ipekyolu: 'Van',
+  tusba: 'Van',
+  serdivan: 'Sakarya',
+  erenler: 'Sakarya',
+  onikisubat: 'Kahramanmaraş',
+  dulkadiroglu: 'Kahramanmaraş',
+  elbistan: 'Kahramanmaraş',
+  altieylul: 'Balıkesir',
+  karesi: 'Balıkesir',
+  bandirma: 'Balıkesir',
+  ayvalik: 'Balıkesir',
+  altinordu: 'Ordu',
+  unye: 'Ordu',
+  fatsa: 'Ordu',
+  artuklu: 'Mardin',
+  kiziltepe: 'Mardin'
+};
+
+const COUNTRY_NAME_BY_CODE = {
+  TR: 'Türkiye',
+  DE: 'Germany',
+  US: 'United States',
+  GB: 'United Kingdom',
+  NL: 'Netherlands',
+  FR: 'France',
+  AZ: 'Azerbaijan',
+  CY: 'Cyprus',
+  AT: 'Austria',
+  BE: 'Belgium',
+  CH: 'Switzerland',
+  IT: 'Italy',
+  ES: 'Spain',
+  CA: 'Canada',
+  AU: 'Australia',
+  RU: 'Russia',
+  JP: 'Japan',
+  KR: 'South Korea'
+};
+
+let regionDisplayNames = null;
+
+function foldGeoKey(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/İ/g, 'i')
+    .replace(/I/g, 'i')
+    .replace(/ı/g, 'i')
+    .replace(/Ş/g, 's')
+    .replace(/ş/g, 's')
+    .replace(/Ğ/g, 'g')
+    .replace(/ğ/g, 'g')
+    .replace(/Ü/g, 'u')
+    .replace(/ü/g, 'u')
+    .replace(/Ö/g, 'o')
+    .replace(/ö/g, 'o')
+    .replace(/Ç/g, 'c')
+    .replace(/ç/g, 'c')
+    .replace(/Â/g, 'a')
+    .replace(/â/g, 'a')
+    .replace(/Î/g, 'i')
+    .replace(/î/g, 'i')
+    .replace(/Û/g, 'u')
+    .replace(/û/g, 'u')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanGeoText(raw, maxLen = 64) {
+  return String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function resolveTurkishProvince(rawCandidate) {
+  const cleaned = cleanGeoText(rawCandidate, 64);
+  if (!cleaned) return '';
+  const stripped = foldGeoKey(cleaned)
+    .replace(/\s+(?:province|ili|il|vilayeti|merkez|district|ilcesi)$/i, '')
+    .trim();
+  if (!stripped) return '';
+  if (TR_PROVINCE_CANONICAL_MAP[stripped]) return TR_PROVINCE_CANONICAL_MAP[stripped];
+  if (TR_DISTRICT_TO_PROVINCE_MAP[stripped]) return TR_DISTRICT_TO_PROVINCE_MAP[stripped];
+  return '';
+}
+
+function resolveCountryNameFromCode(countryCode, rawCountry = '') {
+  const code = String(countryCode || '').trim().toUpperCase();
+  const foldedRaw = foldGeoKey(rawCountry);
+  if (code === 'TR' || foldedRaw === 'turkey' || foldedRaw === 'turkiye' || foldedRaw === 'republic of turkey' || foldedRaw === 'turkiye cumhuriyeti') {
+    return { country: 'Türkiye', countryCode: 'TR' };
+  }
+  if (/^[A-Z]{2}$/.test(code)) {
+    if (COUNTRY_NAME_BY_CODE[code]) {
+      return { country: COUNTRY_NAME_BY_CODE[code], countryCode: code };
+    }
+    try {
+      if (!regionDisplayNames && typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+        regionDisplayNames = new Intl.DisplayNames(['en'], { type: 'region' });
+      }
+      const display = regionDisplayNames?.of(code);
+      if (display && display !== code) {
+        return { country: cleanGeoText(display, 64), countryCode: code };
+      }
+    } catch {
+      // Fallback to code below
+    }
+    return { country: cleanGeoText(rawCountry, 64) || code, countryCode: code };
+  }
+  return { country: cleanGeoText(rawCountry, 64), countryCode: '' };
+}
+
+export function resolveCloudflareGeo(cf = null) {
+  const safeCf = cf && typeof cf === 'object' ? cf : {};
+  const rawCountry = cleanGeoText(safeCf.country, 64);
+  const rawRegion = cleanGeoText(safeCf.region, 64);
+  const rawCity = cleanGeoText(safeCf.city, 64);
+  const timezone = cleanGeoText(safeCf.timezone, 64);
+
+  const inferredCode = /^[A-Za-z]{2}$/.test(rawCountry) ? rawCountry.toUpperCase() : '';
+  const { country, countryCode } = resolveCountryNameFromCode(inferredCode, rawCountry);
+
+  if (countryCode === 'TR') {
+    const province =
+      resolveTurkishProvince(rawRegion) ||
+      resolveTurkishProvince(rawCity) ||
+      rawRegion ||
+      rawCity;
+    return {
+      ok: true,
+      province,
+      city: province,
+      region: province,
+      country: 'Türkiye',
+      countryCode: 'TR',
+      timezone,
+      source: 'cloudflare_geo'
+    };
+  }
+
+  const cleanRegion = rawRegion;
+  const cleanCity = rawCity || rawRegion;
+  const province = cleanRegion || cleanCity;
+  return {
+    ok: true,
+    province,
+    city: cleanCity,
+    region: cleanRegion || cleanCity,
+    country,
+    countryCode,
+    timezone,
+    source: 'cloudflare_geo'
+  };
+}
+
 const MODERATION_SYSTEM_PROMPT = [
   'You are the automated visual content safety moderator for Dolabim, a wardrobe management, outfit styling, and fashion community app.',
   'Inspect ALL provided images (and optional caption/context text if supplied) carefully and return ONLY a single compact JSON object with schema:',
@@ -1041,6 +1472,11 @@ export async function handleRequest(request, env = {}, _ctx = null, options = {}
       200,
       origin
     );
+  }
+
+  if (request.method === 'GET' && url.pathname === '/geo') {
+    const geo = resolveCloudflareGeo(request.cf || options.cf || null);
+    return jsonResponse(geo, 200, origin, { 'Cache-Control': 'no-store' });
   }
 
   if (request.method !== 'POST' || url.pathname !== '/moderate') {

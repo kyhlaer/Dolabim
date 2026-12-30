@@ -34,6 +34,13 @@ enum class ReportReason(val key: String, val labelTr: String, val labelEn: Strin
     OTHER("other", "Diğer", "Other")
 }
 
+enum class AiOutputReportReason(val key: String, val labelTr: String, val labelEn: String) {
+    INAPPROPRIATE("inappropriate", "Uygunsuz veya müstehcen görsel", "Inappropriate or explicit image"),
+    HARMFUL("harmful", "Zararlı, şiddet veya nefret içeriği", "Harmful, violent, or hateful content"),
+    DISTORTED("distorted", "Bozuk, hatalı veya yanıltıcı sonuç", "Distorted, inaccurate, or misleading output"),
+    OTHER("other", "Diğer", "Other")
+}
+
 data class BanStatusRecord(
     val uid: String,
     val mode: String, // "banned" | "muted"
@@ -99,6 +106,7 @@ object SafetyAndModerationService {
     private const val PREFS_RATE = "dolabim_rate_guard_v1"
     private const val PREFS_SAFETY = "dolabim_safety_v1"
     private const val KEY_HIDDEN_REPORTS = "hidden_reports_json"
+    private const val KEY_AI_OUTPUT_REPORTS = "ai_output_reports_json"
 
     private const val MIN_VALID_EPOCH_MS = 1700000000001L
     private const val MAX_VALID_EPOCH_MS = 4102444800000L
@@ -342,7 +350,7 @@ object SafetyAndModerationService {
         val expiryText = if (ban.expiresAtMs == 0L) {
             localizedText(lang, "Kalıcı", "Permanent")
         } else {
-            val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", if (lang == AppLanguage.TR) Locale("tr", "TR") else Locale.US)
+            val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", if (lang == AppLanguage.TR) Locale.forLanguageTag("tr-TR") else Locale.US)
             fmt.format(Date(ban.expiresAtMs))
         }
         return if (ban.mode == "banned") {
@@ -1067,6 +1075,7 @@ object SafetyAndModerationService {
                 )
             }
             AnalyticsService.trackFeature("ugc_report", "$targetType/${reason.key}")
+            AnalyticsService.trackFeature("safety_report_submit", "$targetType/${reason.key}")
             record
         }
     }
@@ -1331,5 +1340,43 @@ object SafetyAndModerationService {
             AccountAuthService.signOutSocialAccount(context)
             uid
         }
+    }
+
+    /**
+     * Records a user report for an inappropriate or defective AI-generated image output
+     * (Google Play AI-Generated Content Policy compliance). Works for all users regardless of
+     * whether they have configured a social profile username, never uploads photos or PII,
+     * and logs an anonymized feature counter alongside a bounded local audit trail.
+     */
+    fun submitAiOutputReport(
+        context: Context,
+        surface: String,
+        reason: AiOutputReportReason,
+        details: String = ""
+    ) {
+        val cleanSurface = surface.trim().lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_-]"), "")
+            .ifEmpty { "ai_studio" }
+            .take(32)
+        val cleanDetails = details.trim().take(240)
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_SAFETY, Context.MODE_PRIVATE)
+            val arr = runCatching { JSONArray(prefs.getString(KEY_AI_OUTPUT_REPORTS, "[]").orEmpty()) }
+                .getOrElse { JSONArray() }
+            arr.put(
+                JSONObject()
+                    .put("surface", cleanSurface)
+                    .put("reason", reason.key)
+                    .put("hasDetails", cleanDetails.isNotEmpty())
+                    .put("ts", safeNowMs())
+            )
+            val trimmed = JSONArray()
+            val start = (arr.length() - 50).coerceAtLeast(0)
+            for (i in start until arr.length()) {
+                trimmed.put(arr.get(i))
+            }
+            prefs.edit().putString(KEY_AI_OUTPUT_REPORTS, trimmed.toString()).apply()
+        }
+        AnalyticsService.trackFeature("ai_output_report", "$cleanSurface/${reason.key}")
     }
 }

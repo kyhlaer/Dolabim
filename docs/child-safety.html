@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dolabım — Çocuk Güvenliği Standartları / Child Safety Standards</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=4" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" referrerpolicy="no-referrer" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin referrerpolicy="no-referrer" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" referrerpolicy="no-referrer" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F6F6F5;
+      --card: #FFFFFF;
+      --ink: #16181A;
+      --muted: #5A6068;
+      --border: #E2E5E8;
+      --accent: #3F5A45;
+      --accent-soft: rgba(63, 90, 69, 0.10);
+      --btn-fg: #FFFFFF;
+      --danger: #DC2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0E1012;
+        --card: #161A1E;
+        --ink: #F2F4F7;
+        --muted: #9AA3AD;
+        --border: #262C33;
+        --accent: #7EB389;
+        --accent-soft: rgba(126, 179, 137, 0.14);
+        --btn-fg: #0E1012;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 28px 18px 56px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .brand img {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+    }
+    .brand strong { font-size: 18px; display: block; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .lang-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      text-decoration: none;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .btn.active, .btn.primary {
+      background: var(--accent);
+      color: var(--btn-fg);
+      border-color: var(--accent);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      margin-bottom: 16px;
+    }
+    .card a:not(.btn) {
+      color: var(--accent);
+      font-weight: 600;
+      text-underline-offset: 2px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    h1 { font-size: 24px; margin: 0 0 6px; }
+    h2 { font-size: 17px; margin: 0 0 10px; color: var(--accent); }
+    p { margin: 0 0 10px; font-size: 14px; overflow-wrap: break-word; }
+    ul, ol { margin: 6px 0 10px 20px; padding: 0; font-size: 14px; }
+    li { margin-bottom: 6px; overflow-wrap: break-word; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--accent-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    .alert {
+      border-left: 4px solid var(--danger);
+      background: rgba(220, 38, 38, 0.08);
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      margin-bottom: 10px;
+    }
+    .contact-box {
+      border: 1px solid var(--border);
+      background: var(--accent-soft);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-top: 8px;
+      font-size: 14px;
+    }
+    .link-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .hidden { display: none; }
+    footer {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 24px;
+      line-height: 1.8;
+    }
+    footer a { color: var(--accent); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <img src="./icons/icon-192.png?v=4" alt="Dolabım" />
+        <div>
+          <strong>Dolabım</strong>
+          <span>by Kyhlaer</span>
+        </div>
+      </a>
+      <div class="lang-bar">
+        <button type="button" class="btn active" id="btnTr">Türkçe</button>
+        <button type="button" class="btn" id="btnEn">English</button>
+        <a class="btn" href="./privacy.html">Gizlilik / Privacy</a>
+        <a class="btn" href="./delete-account.html">Hesap Silme / Delete Account</a>
+      </div>
+    </header>
+
+    <!-- TURKISH -->
+    <main id="contentTr">
+      <div class="card">
+        <span class="badge">Son Güncelleme: Aralık 2026</span>
+        <h1>Çocuk Güvenliği Standartları (CSAE / CSAM)</h1>
+        <p><strong>Dolabım</strong>, çocukların ve reşit olmayan kullanıcıların güvenliğini korumayı en yüksek önceliği olarak kabul eder. Bu sayfa, Google Play Çocuk Güvenliği Standartları politikası doğrultusunda Dolabım'ın Çocukların Cinsel İstismarı ve Sömürüsüne (CSAE) ile Çocuk Cinsel İstismarı Materyallerine (CSAM) karşı uyguladığı kesin standartları, önleyici denetimleri ve bildirim mekanizmalarını açıklar.</p>
+      </div>
+
+      <div class="card">
+        <h2>1. CSAE ve CSAM'a Karşı Mutlak Sıfır Tolerans Politikası</h2>
+        <div class="alert">
+          <strong>Kesin Yasak:</strong> Dolabım platformunda çocukların cinsel istismarı ve sömürüsü (CSAE), çocuk cinsel istismarı materyali (CSAM), çocuklara yönelik cinsel içerik, istismar amaçlı iletişim (grooming), şantaj/sextortion, çocuk ticareti veya reşit olmayanları tehlikeye atan her türlü metin, görsel, video, ses kaydı veya bağlantı kesinlikle yasaktır.
+        </div>
+        <ul>
+          <li>Bu sıfır tolerans politikası Dolabım'ın tüm sosyal ve etkileşimli alanlarında (sosyal akış gönderileri, kısa videolar, yorumlar, profil fotoğrafları, biyografiler, vitrinler, özel mesajlar, sesli mesajlar ve paylaşım bağlantıları) istisnasız geçerlidir.</li>
+          <li>Sosyal özellikleri kullanmadan önce her kullanıcıdan sıfır tolerans kuralını içeren Topluluk Kuralları onayı alınır.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>2. Uygulama İçi Öncelikli Şikayet, Anında Gizleme ve Güvenlik Taraması</h2>
+        <ul>
+          <li><strong>Tek Tıkla "Çocuk Güvenliği" Öncelikli Şikayet Mekanizması:</strong> Kullanıcılar herhangi bir gönderiyi, yorumu, profili, vitrin parçasını veya özel mesajı doğrudan uygulama içinden <strong>Şikayet Et → Çocuk güvenliği ihlali</strong> (<code>child_safety</code>) seçeneğiyle öncelikli olarak bildirebilir.</li>
+          <li><strong>Anında İçerik Gizleme ve Tek Dokunuşla Engelleme:</strong> Şikayet gönderildiği anda ilgili içerik bildiren kullanıcının ekranından anında gizlenir ve kullanıcı tek dokunuşla ilgili hesabı engelleyebilir.</li>
+          <li><strong>Otomatik Metin ve Görsel/Video Güvenlik Taraması:</strong> Sosyal paylaşım öncesinde otomatik metin moderasyonu ve kapalı devre (fail-closed) görsel/video kare güvenlik taraması çalışarak çıplaklık, cinsel içerik ve çocuk güvenliği ihlallerini yayınlanmadan önce engeller. Yüklenen tüm görsellerden EXIF ve GPS konum üst verileri otomatik olarak silinir.</li>
+          <li><strong>Kalıcı Hesap Engelleme:</strong> Çocuk güvenliği ihlali tespit edilen veya doğrulanan içerikler derhal kaldırılır ve ilgili hesaplar geri dönüşsüz olarak kalıcı biçimde engellenir.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. NCMEC ve Yetkili Mercilere Yasal Bildirim Taahhüdü</h2>
+        <ul>
+          <li>Dolabım, yürürlükteki tüm çocuk güvenliği yasalarına ve uluslararası düzenlemelere tam uyum sağlar.</li>
+          <li>Tespit edilen veya doğrulanan tüm CSAM / CSAE vakaları gerekli dijital deliller korunarak <strong>Ulusal Kayıp ve İstismara Uğramış Çocuklar Merkezi'ne (NCMEC)</strong> ve yetkili ulusal/uluslararası adli ve idari mercilere (Türkiye'de ilgili adli makamlar ve BTK dahil) gecikmeksizin bildirilir.</li>
+          <li>Yasal soruşturmalar kapsamında yetkili mercilerden gelen resmi taleplere hızla iş birliği sağlanır.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>4. Atanmış Çocuk Güvenliği İrtibat Noktası</h2>
+        <p>Çocuk güvenliği (CSAE/CSAM) bildirimleri, acil içerik kaldırma talepleri, Google Play inceleme ekibi iletişimi veya yetkili kurum başvuruları için atanmış resmi irtibat noktamız:</p>
+        <div class="contact-box">
+          <strong>Çocuk Güvenliği İrtibat Noktası (Dolabım):</strong><br />
+          E-posta: <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a><br />
+          Güvenlik Bildirimleri: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim/security/advisories</a>
+        </div>
+        <div class="link-row">
+          <a class="btn" href="./privacy.html">Gizlilik Politikası</a>
+          <a class="btn" href="./delete-account.html">Hesap ve Veri Silme</a>
+        </div>
+      </div>
+    </main>
+
+    <!-- ENGLISH -->
+    <main id="contentEn" class="hidden">
+      <div class="card">
+        <span class="badge">Last Updated: December 2026</span>
+        <h1>Child Safety Standards (CSAE / CSAM)</h1>
+        <p><strong>Dolabım</strong> treats the safety of children and minors as its highest priority. In compliance with Google Play's Child Safety Standards policy, this page publishes our strict standards, preventive controls, in-app reporting mechanisms, and legal reporting commitments against Child Sexual Abuse and Exploitation (CSAE) and Child Sexual Abuse Material (CSAM).</p>
+      </div>
+
+      <div class="card">
+        <h2>1. Strict Zero-Tolerance Policy Against CSAE &amp; CSAM</h2>
+        <div class="alert">
+          <strong>Absolute Prohibition:</strong> Dolabım enforces an absolute zero-tolerance policy against Child Sexual Abuse and Exploitation (CSAE), Child Sexual Abuse Material (CSAM), sexualization of minors, child grooming, sextortion, trafficking, or any text, image, video, audio recording, or external link that harms or endangers minors.
+        </div>
+        <ul>
+          <li>This zero-tolerance policy applies across every user-generated and interactive surface in Dolabım, including social feed posts, short videos, comments, profile avatars, bios, showcases, direct messages, voice notes, and shared links.</li>
+          <li>Before accessing social features, users must explicitly review and accept the Community Guidelines, which include our zero-tolerance child safety policy.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>2. Priority In-App Reporting, Immediate Hiding &amp; Automated Safety Screening</h2>
+        <ul>
+          <li><strong>One-Tap "Child Safety" Priority Reporting:</strong> Users can report any post, comment, profile, showcase item, or direct message directly in-app via <strong>Report → Child safety violation</strong> (<code>child_safety</code>), which flags the report for priority review.</li>
+          <li><strong>Immediate Content Hiding &amp; One-Tap Blocking:</strong> Immediately upon submitting a report, the reported content is hidden from the reporter's screen and the reporter can block the offending account with one tap.</li>
+          <li><strong>Automated Text &amp; Visual/Video Safety Scanning:</strong> Pre-publish automated text moderation and fail-closed visual/video-frame safety screening detect and block explicit, abusive, and child-safety-violating media before publication. EXIF and GPS location metadata are automatically stripped from uploaded images.</li>
+          <li><strong>Permanent Account Termination:</strong> Confirmed child safety violations result in immediate content removal and permanent, irreversible account bans.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. Legal Reporting to NCMEC &amp; Competent Authorities</h2>
+        <ul>
+          <li>Dolabım complies fully with all applicable child safety laws and regulations.</li>
+          <li>Any confirmed CSAM or CSAE incident is preserved as required by law and reported promptly to the <strong>National Center for Missing &amp; Exploited Children (NCMEC)</strong> and competent national or regional law enforcement and regulatory authorities.</li>
+          <li>We cooperate promptly with lawful requests from competent authorities investigating child safety offenses.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>4. Designated Child Safety Point of Contact</h2>
+        <p>For child safety (CSAE/CSAM) reports, urgent content removal inquiries, Google Play review communications, or law enforcement outreach, please contact our designated Child Safety Point of Contact:</p>
+        <div class="contact-box">
+          <strong>Designated Child Safety Point of Contact (Dolabım):</strong><br />
+          Email: <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a><br />
+          Security Advisories: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim/security/advisories</a>
+        </div>
+        <div class="link-row">
+          <a class="btn" href="./privacy.html?lang=en">Privacy Policy</a>
+          <a class="btn" href="./delete-account.html?lang=en">Account &amp; Data Deletion</a>
+        </div>
+      </div>
+    </main>
+
+    <footer>
+      <a href="./privacy.html">Gizlilik Politikası / Privacy Policy</a> · <a href="./delete-account.html">Hesap Silme / Account Deletion</a> · <a href="./">← Dolabım</a>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      const btnTr = document.getElementById('btnTr');
+      const btnEn = document.getElementById('btnEn');
+      const cTr = document.getElementById('contentTr');
+      const cEn = document.getElementById('contentEn');
+      function setLang(lang) {
+        const isEn = lang === 'en';
+        cTr.classList.toggle('hidden', isEn);
+        cEn.classList.toggle('hidden', !isEn);
+        btnTr.classList.toggle('active', !isEn);
+        btnEn.classList.toggle('active', isEn);
+        document.documentElement.lang = isEn ? 'en' : 'tr';
+      }
+      btnTr.addEventListener('click', () => setLang('tr'));
+      btnEn.addEventListener('click', () => setLang('en'));
+      if ((new URLSearchParams(location.search).get('lang') || '').toLowerCase() === 'en') setLang('en');
+    })();
+  </script>
+</body>
+</html>

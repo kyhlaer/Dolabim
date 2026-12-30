@@ -5,9 +5,13 @@ import com.dresskit.wardrobe.data.BanStatusRecord
 import com.dresskit.wardrobe.data.ContentModerationEngine
 import com.dresskit.wardrobe.data.ReportReason
 import com.dresskit.wardrobe.data.SafetyAndModerationService
+import com.dresskit.wardrobe.data.SecurityGuards
 import com.dresskit.wardrobe.data.UgcReportRecord
 import com.dresskit.wardrobe.data.UserQuotaRecord
 import com.dresskit.wardrobe.model.AppLanguage
+import com.dresskit.wardrobe.ui.components.CHILD_SAFETY_WEB_URL
+import com.dresskit.wardrobe.ui.components.DELETE_ACCOUNT_WEB_URL
+import com.dresskit.wardrobe.ui.components.PRIVACY_WEB_URL
 import com.dresskit.wardrobe.ui.components.PwaIcons
 import com.dresskit.wardrobe.ui.components.ReportContentUiCopy
 import com.dresskit.wardrobe.ui.components.SafetyModalSpec
@@ -361,6 +365,16 @@ class ModerationAndSafetyUnitTest {
                 "Found user-visible DressKit string literal in $fileName: $literalHits",
                 literalHits.isEmpty()
             )
+        }
+    }
+
+    @Test
+    fun legalWebUrls_matchExpectedGithubPagesEndpointsAndPassSafetyCheck() {
+        assertEquals("https://kyhlaer.github.io/Dolabim/privacy.html", PRIVACY_WEB_URL)
+        assertEquals("https://kyhlaer.github.io/Dolabim/delete-account.html", DELETE_ACCOUNT_WEB_URL)
+        assertEquals("https://kyhlaer.github.io/Dolabim/child-safety.html", CHILD_SAFETY_WEB_URL)
+        listOf(PRIVACY_WEB_URL, DELETE_ACCOUNT_WEB_URL, CHILD_SAFETY_WEB_URL).forEach { url ->
+            assertTrue("Expected safe public HTTPS URL: $url", SecurityGuards.isSafePublicHttpsUrl(url))
         }
     }
 }

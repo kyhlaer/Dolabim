@@ -877,6 +877,7 @@ export async function submitUgcReport({
   })).catch(() => null);
 
   trackFeature('ugc_report', `${targetType}/${reason}`);
+  trackFeature('safety_report_submit', `${targetType}/${reason}`);
   return reportObj;
 }
 

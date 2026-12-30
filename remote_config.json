@@ -17,20 +17,20 @@
   "proSubtitle": "",
   "proPurchaseUrl": "",
   "proUnlockCodes": [],
-  "minRecommendedVersion": "1.43.311",
-  "latestVersion": "1.43.311",
-  "latestVersionCode": 58,
-  "latestApkUrl": "https://github.com/kyhlaer/Dolabim/releases/download/v1.43.311/Dolabim-v1.43.311.apk",
+  "minRecommendedVersion": "1.43.312",
+  "latestVersion": "1.43.312",
+  "latestVersionCode": 59,
+  "latestApkUrl": "https://github.com/kyhlaer/Dolabim/releases/download/v1.43.312/Dolabim-v1.43.312.apk",
   "releaseNotesTr": [
-    "Yenilenen Sosyal Menüler & Şikayet Ekranı: Sosyal akış, yorumlar ve mesajlardaki 3 nokta menüleri ile şikayet ekranı Web ve mobil arasında birebir aynı, yumuşak ve ferah tasarımla yenilendi.",
-    "Daha Hafif İndirme & Yüksek Kararlılık: Android kurulum paketi optimize edilerek yarı boyutuna indirildi, tüm ekranlarda daha akıcı ve kararlı deneyim sağlandı.",
-    "Tablet & PC İçin Yeni Kıyafet Detay Ekranı: Geniş ekranlarda kıyafet detayları artık arka planı yarı saydam, tam ortalı ve dengeli iki sütunlu pencerede açılıyor.",
-    "Gelişmiş Topluluk Güvenliği & Gizlilik: Otomatik metin/görsel güvenliği, konum (EXIF) temizliği, tek tıkla şikayet ve kalıcı hesap kontrolü iyileştirildi."
+    "Daha Hızlı & Güvenli Fotoğraf Seçici: Kıyafet, profil ve gönderi fotoğrafları artık tüm galeri iznine gerek kalmadan sistem Fotoğraf Seçici ile daha hızlı ve güvenli seçilir.",
+    "Yenilenen Sosyal Menüler & Şikayet Ekranı: Sosyal akış, yorumlar, mesajlar ve yapay zeka sonuçlarındaki menüler ile şikayet ekranı Web ve mobilde birebir aynı, ferah tasarımla yenilendi.",
+    "Tablet & PC İçin Geniş Ekran Deneyimi: Geniş ekranlarda kıyafet detayları yumuşak yarı saydam arka planlı, tam ortalı ve dengeli iki sütunlu pencerede açılır; Android 16 uyumu eklendi.",
+    "Güncellenen Güvenlik & Gizlilik Standartları: Otomatik içerik güvenliği, fotoğraf konum (EXIF) temizliği, kalıcı hesap silme kontrolü ve güncellenen gizlilik standartlarıyla daha güvenli deneyim."
   ],
   "releaseNotesEn": [
-    "Refreshed Social Menus & Report Screen: The 3-dot menus and report screen across the social feed, comments, and messages have been refreshed with an identical, soft, and spacious design on Web and mobile.",
-    "Lighter Download & Higher Stability: The Android installation package has been optimized to half its previous size, delivering a smoother and more reliable experience across all screens.",
-    "New Clothing Detail View for Tablets & PC: On wide screens, clothing details now open in a centered, balanced two-column floating window with a soft translucent backdrop.",
-    "Enhanced Community Safety & Privacy: Improved automatic text and image safety checks, photo location (EXIF) stripping, one-tap reporting, and permanent account control."
+    "Faster & Safer System Photo Picker: Clothing, profile, and post photos are now selected faster and more safely through the system Photo Picker without requiring broad gallery access.",
+    "Refreshed Social Menus & Report Screen: Menus and report screens across the social feed, comments, messages, and AI previews now share an identical, clean, and spacious design on Web and mobile.",
+    "Wide-Screen Experience for Tablets & PC: On wide screens, clothing details open in a centered, balanced two-column floating window with a soft translucent backdrop, now ready for Android 16.",
+    "Updated Security & Privacy Standards: A safer experience with automatic content protection, photo location (EXIF) stripping, permanent account deletion controls, and updated privacy standards."
   ]
 }

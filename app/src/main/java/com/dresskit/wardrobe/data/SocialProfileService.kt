@@ -1692,6 +1692,7 @@ object SocialProfileService {
             invalidateProfileBundleCache(targetUid)
             invalidateProfileBundleCache(myUid)
             AnalyticsService.trackFeature("user_block")
+            AnalyticsService.trackFeature("safety_user_block")
             Result.success(Unit)
         }
 

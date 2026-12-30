@@ -27,6 +27,7 @@ import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -2130,7 +2131,7 @@ fun CreatePostDialog(
         }
     }
 
-    val galleryPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    val galleryPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
                 val decoded = withContext(Dispatchers.IO) {
@@ -2182,7 +2183,7 @@ fun CreatePostDialog(
         }
     }
 
-    val videoPickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val videoPickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
                 val copied = withContext(Dispatchers.IO) { copyVideoUriToTemp(context, uri) }
@@ -2325,7 +2326,7 @@ fun CreatePostDialog(
                             Text(localizedText(lang, "Foto Çek", "Camera"), fontSize = 11.sp, maxLines = 1)
                         }
                         OutlinedButton(
-                            onClick = { galleryPhotoLauncher.launch("image/*") },
+                            onClick = { galleryPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                         ) {
@@ -2353,7 +2354,7 @@ fun CreatePostDialog(
                             Text(localizedText(lang, "Video Çek", "Record Video"), fontSize = 11.sp, maxLines = 1)
                         }
                         OutlinedButton(
-                            onClick = { videoPickLauncher.launch("video/*") },
+                            onClick = { videoPickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                         ) {
@@ -2960,7 +2961,7 @@ fun PostCommentsDialog(
         }
     }
 
-    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
                 val (mType, dataUrl) = withContext(Dispatchers.IO) { readCommentGalleryMedia(context, uri) }
@@ -4155,7 +4156,7 @@ fun PostCommentsDialog(
                                 }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
                                     Icon(Icons.Outlined.PhotoCamera, contentDescription = localizedText(lang, "Kamera", "Camera"), tint = primaryInk, modifier = Modifier.size(20.dp))
                                 }
-                                IconButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
+                                IconButton(onClick = { galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
                                     Icon(Icons.Outlined.PhotoLibrary, contentDescription = localizedText(lang, "Galeri", "Gallery"), tint = primaryInk, modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(onClick = { showGifDrawer = !showGifDrawer }, modifier = Modifier.padding(bottom = 3.dp).size(34.dp)) {
@@ -5124,6 +5125,6 @@ private fun fmtSocialRel(ms: Long): String {
         diff < 60L -> "az önce"
         diff < 3600L -> "${diff / 60L} dk"
         diff < 86400L -> "${diff / 3600L} sa"
-        else -> SimpleDateFormat("dd MMM", Locale("tr", "TR")).format(Date(ms))
+        else -> SimpleDateFormat("dd MMM", Locale.forLanguageTag("tr-TR")).format(Date(ms))
     }
 }

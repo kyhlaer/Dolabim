@@ -17,6 +17,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -138,6 +139,7 @@ import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AppFeatureKey
 import com.dresskit.wardrobe.data.AppUpdateInfo
 import com.dresskit.wardrobe.data.AppUpdateManager
+import com.dresskit.wardrobe.data.StoreUpdateNotice
 import com.dresskit.wardrobe.data.CuratedLookbookService
 import com.dresskit.wardrobe.data.LookbookCatalog
 import com.dresskit.wardrobe.data.ImageStorage
@@ -164,9 +166,11 @@ import com.dresskit.wardrobe.model.Outfit
 import com.dresskit.wardrobe.model.Season
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.CHILD_SAFETY_WEB_URL
 import com.dresskit.wardrobe.ui.components.DELETE_ACCOUNT_WEB_URL
 import com.dresskit.wardrobe.ui.components.PRIVACY_WEB_URL
 import com.dresskit.wardrobe.ui.components.AppUpdateDialog
+import com.dresskit.wardrobe.ui.components.PlayStoreUpdateDialog
 import com.dresskit.wardrobe.ui.components.ImageCropperDialog
 import com.dresskit.wardrobe.ui.components.RemoteProGateDialog
 import com.dresskit.wardrobe.ui.components.VirtualTryOn3DDialog
@@ -310,7 +314,10 @@ class MainActivity : ComponentActivity() {
             com.dresskit.wardrobe.data.OAuthAuthService.handleIncomingCallbackIntent(applicationContext, intent)
             return
         }
-        intent.dataString?.let { pendingDeepLinkFlow.value = it }
+        intent.dataString?.let {
+            pendingDeepLinkFlow.value = it
+            AnalyticsService.recordLaunchTrafficSource(hasDeepLink = true)
+        }
         if (intent.getBooleanExtra(SocialNotificationService.EXTRA_OPEN_ACTIVITY_HEART, false)) {
             pendingOpenActivityHeartFlow.value = true
         }
@@ -326,13 +333,19 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AnalyticsService.markAppLaunchStart()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.decorView.filterTouchesWhenObscured = true
         if (com.dresskit.wardrobe.data.OAuthAuthService.isOAuthCallbackIntent(intent)) {
             com.dresskit.wardrobe.data.OAuthAuthService.handleIncomingCallbackIntent(applicationContext, intent)
+            AnalyticsService.recordLaunchTrafficSource(hasDeepLink = false)
         } else {
-            intent?.dataString?.let { pendingDeepLinkFlow.value = it }
+            val rawDeepLink = intent?.dataString?.takeIf { it.isNotBlank() }
+            if (rawDeepLink != null) {
+                pendingDeepLinkFlow.value = rawDeepLink
+            }
+            AnalyticsService.recordLaunchTrafficSource(hasDeepLink = rawDeepLink != null)
         }
         if (intent?.getBooleanExtra(SocialNotificationService.EXTRA_OPEN_ACTIVITY_HEART, false) == true) {
             pendingOpenActivityHeartFlow.value = true
@@ -524,14 +537,15 @@ private fun DressKitApp(
         }
     }
 
-    LaunchedEffect(items, outfits, themeMode, lang, userProfile.username, userProfile.displayName, userProfile.avatarThumbBase64) {
+    LaunchedEffect(isRepositoryLoaded, items, outfits, themeMode, lang, userProfile.username, userProfile.displayName, userProfile.avatarThumbBase64) {
         AnalyticsService.initContext(
             context = context,
             theme = themeMode.name,
             language = lang.code,
             itemsCount = items.count { !it.isWishlist },
             wishlistItemsCount = items.count { it.isWishlist },
-            outfitsCount = outfits.size
+            outfitsCount = outfits.size,
+            countsReady = isRepositoryLoaded
         )
         AnalyticsService.updateProfileIdentity(
             context = context,
@@ -539,6 +553,12 @@ private fun DressKitApp(
             displayName = userProfile.displayName,
             avatarThumbBase64 = userProfile.avatarThumbBase64.ifBlank { userProfile.avatarBase64 }
         )
+    }
+
+    LaunchedEffect(showSplash, isRepositoryLoaded) {
+        if (!showSplash && isRepositoryLoaded) {
+            AnalyticsService.markFirstInteractive(context)
+        }
     }
 
     fun applyOfflineRemoveBg(targetItem: ClothingItem, photoIndex: Int) {
@@ -673,6 +693,7 @@ private fun DressKitApp(
     var remoteConfig by remember { mutableStateOf(RemoteConfigManager.loadCached(context)) }
     var pendingProGate by remember { mutableStateOf<Pair<AppFeatureKey, () -> Unit>?>(null) }
     var availableUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var playStoreUpdateNotice by remember { mutableStateOf<StoreUpdateNotice?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
 
     fun runGatedFeature(feature: AppFeatureKey, action: () -> Unit) {
@@ -684,29 +705,53 @@ private fun DressKitApp(
     }
 
     fun checkAppUpdateManually(onUpdateFound: () -> Unit = {}) {
-        if (!BuildConfig.ENABLE_SELF_UPDATER || isCheckingUpdate) return
+        if (isCheckingUpdate) return
         scope.launch {
             isCheckingUpdate = true
-            val found = AppUpdateManager.checkForUpdate(context, ignoreSnooze = true)
-            isCheckingUpdate = false
-            if (found != null) {
-                onUpdateFound()
-                availableUpdateInfo = found
+            if (BuildConfig.ENABLE_SELF_UPDATER) {
+                val found = AppUpdateManager.checkForUpdate(context, ignoreSnooze = true)
+                isCheckingUpdate = false
+                if (found != null) {
+                    onUpdateFound()
+                    availableUpdateInfo = found
+                } else {
+                    val curVer = AppUpdateManager.getInstalledVersionName(context)
+                    Toast.makeText(
+                        context,
+                        localizedText(
+                            lang,
+                            "Uygulaman güncel (v$curVer)",
+                            "Your app is up to date (v$curVer)",
+                            "App ist aktuell (v$curVer)",
+                            "Application à jour (v$curVer)",
+                            "Aplicación actualizada (v$curVer)",
+                            "当前已是最新版本 (v$curVer)"
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             } else {
-                val curVer = AppUpdateManager.getInstalledVersionName(context)
-                Toast.makeText(
-                    context,
-                    localizedText(
-                        lang,
-                        "Uygulama güncel (v$curVer)",
-                        "App is up to date (v$curVer)",
-                        "App ist aktuell (v$curVer)",
-                        "Application à jour (v$curVer)",
-                        "Aplicación actualizada (v$curVer)",
-                        "当前已是最新版本 (v$curVer)"
-                    ),
-                    Toast.LENGTH_SHORT
-                ).show()
+                val notice = AppUpdateManager.checkForPlayStoreUpdate(context)
+                isCheckingUpdate = false
+                if (notice != null) {
+                    onUpdateFound()
+                    playStoreUpdateNotice = notice
+                } else {
+                    val curVer = AppUpdateManager.getInstalledVersionName(context)
+                    Toast.makeText(
+                        context,
+                        localizedText(
+                            lang,
+                            "Uygulaman güncel (v$curVer)",
+                            "Your app is up to date (v$curVer)",
+                            "App ist aktuell (v$curVer)",
+                            "Application à jour (v$curVer)",
+                            "Aplicación actualizada (v$curVer)",
+                            "当前已是最新版本 (v$curVer)"
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }
@@ -909,6 +954,9 @@ private fun DressKitApp(
         scope.launch {
             isCheckingPrices = true
             val trackedTotal = items.count { it.isWishlist && PriceTrackerService.isSafeProductUrl(it.productUrl) }
+            if (trackedTotal > 0) {
+                AnalyticsService.trackFeature("price_check", "bulk")
+            }
             priceCheckProgress = 0 to trackedTotal
             val summary = try {
                 PriceTrackerService.checkAllWishlistPrices(
@@ -957,6 +1005,12 @@ private fun DressKitApp(
     var pendingDraftPhotos by remember { mutableStateOf<List<SavedPhotoPair>>(emptyList()) }
     var pendingDraftPhotoReplacement by remember { mutableStateOf<Pair<Int, SavedPhotoPair>?>(null) }
     var inspirationVisitNonce by remember { mutableIntStateOf(1) }
+
+    LaunchedEffect(selectedItemId) {
+        val openId = selectedItemId ?: return@LaunchedEffect
+        val cat = items.firstOrNull { it.id == openId }?.category?.name ?: "TOP"
+        AnalyticsService.trackFeature("item_detail_modal_open", cat)
+    }
 
     LaunchedEffect(pagerState.currentPage) {
         val tabKey = when (pagerState.currentPage) {
@@ -1162,7 +1216,7 @@ private fun DressKitApp(
     }
 
     val avatarGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1176,7 +1230,7 @@ private fun DressKitApp(
     }
 
     val customShowcaseGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1277,7 +1331,7 @@ private fun DressKitApp(
     }
 
     val galleryMultiLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val targetSnapshot = activePhotoTarget
@@ -1304,7 +1358,7 @@ private fun DressKitApp(
     }
 
     val bodyGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1329,7 +1383,7 @@ private fun DressKitApp(
     }
 
     val faceGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1402,7 +1456,7 @@ private fun DressKitApp(
     fun launchGalleryFor(target: PhotoTarget, existingItemId: String? = null) {
         activePhotoTarget = target
         targetItemIdForPhoto = existingItemId
-        galleryMultiLauncher.launch("image/*")
+        galleryMultiLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
     fun clearUnsavedBatchAndExit() {
@@ -1460,7 +1514,7 @@ private fun DressKitApp(
             initialItems = tryOnInitialItems,
             allWardrobeItems = items,
             bodyPhotoVersion = bodyPhotoVersion,
-            onPickBodyFromGallery = { bodyGalleryLauncher.launch("image/*") },
+            onPickBodyFromGallery = { bodyGalleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onCaptureBodyFromCamera = { launchCameraFor(PhotoTarget.USER_BODY_PHOTO) },
             onOpenAiSettings = {
                 showTryOnDialog = false
@@ -1557,6 +1611,12 @@ private fun DressKitApp(
         )
     }
 
+    LaunchedEffect(showReleaseNotesDialog) {
+        if (showReleaseNotesDialog) {
+            AnalyticsService.trackFeature("whats_new_open", "manual")
+        }
+    }
+
     if (showReleaseNotesDialog) {
         com.dresskit.wardrobe.ui.components.WhatsNewDialog(
             versionTag = "v${AppUpdateManager.getInstalledVersionName(context)}",
@@ -1566,6 +1626,11 @@ private fun DressKitApp(
 
     val installedVersionName = remember(context) { AppUpdateManager.getInstalledVersionName(context) }
     var showAutoWhatsNewDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(showAutoWhatsNewDialog) {
+        if (showAutoWhatsNewDialog) {
+            AnalyticsService.trackFeature("whats_new_open", "auto")
+        }
+    }
     LaunchedEffect(showSplash, availableUpdateInfo, isAddingOrEditing, selectedItemId, incomingOpenItemId) {
         if (!showSplash && availableUpdateInfo == null && !isAddingOrEditing && !showReleaseNotesDialog && selectedItemId == null && incomingOpenItemId.isNullOrBlank()) {
             val lastSeen = AppUpdateManager.getLastSeenWhatsNewVersion(context)
@@ -1593,9 +1658,9 @@ private fun DressKitApp(
         items = items,
         outfits = outfits,
         repository = repository,
-        onPickAvatarGallery = { avatarGalleryLauncher.launch("image/*") },
+        onPickAvatarGallery = { avatarGalleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         onCaptureAvatarCamera = { launchCameraFor(PhotoTarget.USER_AVATAR_PHOTO) },
-        onRequestCustomShowcasePhoto = { customShowcaseGalleryLauncher.launch("image/*") },
+        onRequestCustomShowcasePhoto = { customShowcaseGalleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         onEnsureNotificationPermission = ::ensureNotificationPermission
     )
 
@@ -1618,6 +1683,14 @@ private fun DressKitApp(
             AppUpdateDialog(
                 updateInfo = info,
                 onDismiss = { availableUpdateInfo = null }
+            )
+        }
+    } else {
+        playStoreUpdateNotice?.let { notice ->
+            PlayStoreUpdateDialog(
+                notice = notice,
+                onOpenPlayStore = { AppUpdateManager.openPlayStoreListing(context) },
+                onDismiss = { playStoreUpdateNotice = null }
             )
         }
     }
@@ -1947,7 +2020,13 @@ private fun DressKitApp(
                 // Shared snow bridge & full-screen snowfall overlay so snow falls across both sidebar and workspace
                 val dockSnowBridge = remember { WinterDockSnowBridge() }
                 var lastDockPage by remember { mutableIntStateOf(pagerState.currentPage) }
-                LaunchedEffect(pagerState.currentPage) {
+                LaunchedEffect(selectedItemId) {
+        val openId = selectedItemId ?: return@LaunchedEffect
+        val cat = items.firstOrNull { it.id == openId }?.category?.name ?: "TOP"
+        AnalyticsService.trackFeature("item_detail_modal_open", cat)
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
                     if (pagerState.currentPage != lastDockPage) {
                         lastDockPage = pagerState.currentPage
                         if (winterThemeEnabled) {
@@ -2160,7 +2239,7 @@ private fun DressKitApp(
                                         onSelectGender = onChangeLookGender,
                                         items = items,
                                         facePhotoVersion = facePhotoVersion,
-                                        onPickFaceFromGallery = { faceGalleryLauncher.launch("image/*") },
+                                        onPickFaceFromGallery = { faceGalleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                         onCaptureFaceFromCamera = { launchCameraFor(PhotoTarget.USER_FACE_PHOTO) },
                                         likedLookIds = likedLookIds,
                                         dislikedLookIds = dislikedLookIds,
@@ -2187,7 +2266,7 @@ private fun DressKitApp(
                                         },
                                         facePhotoVersion = facePhotoVersion,
                                         genderPref = activeGender,
-                                        onPickBodyFromGallery = { bodyGalleryLauncher.launch("image/*") },
+                                        onPickBodyFromGallery = { bodyGalleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                         onCaptureBodyFromCamera = { launchCameraFor(PhotoTarget.USER_BODY_PHOTO) },
                                         onOpenItem = { itemId -> selectedItemId = itemId },
                                         remoteConfig = remoteConfig,
@@ -2304,7 +2383,7 @@ private fun DressKitApp(
                     }
                 },
                 onCheckWishlistPrice = {
-                    AnalyticsService.trackFeature("price_check")
+                    AnalyticsService.trackFeature("price_check", "single")
                     checkSingleWishlistItemPrice(item)
                 },
                 isCheckingWishlistPrice = isCheckingPrices,
@@ -2993,7 +3072,7 @@ private fun ThemeSettingsDialog(
     inferredGender: GenderPreference,
     genderUserSet: Boolean,
     isCheckingUpdate: Boolean = false,
-    showSelfUpdateCheck: Boolean = BuildConfig.ENABLE_SELF_UPDATER,
+    showSelfUpdateCheck: Boolean = true,
     analyticsEnabled: Boolean = true,
     winterThemeEnabled: Boolean = true,
     onSelectTheme: (AppThemeMode) -> Unit,
@@ -3812,6 +3891,20 @@ private fun ThemeSettingsDialog(
                                 )
                             }
                         }
+                        OutlinedButton(
+                            onClick = { SecurityGuards.openExternalUrlSafely(settingsContext, CHILD_SAFETY_WEB_URL) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                            border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                localizedText(currentLanguage, "Çocuk Güvenliği Standartları", "Child Safety Standards"),
+                                color = primaryInk,
+                                fontSize = 11.5.sp,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().toggleable(analyticsEnabled, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = onToggleAnalytics)
@@ -3960,11 +4053,28 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.311",
+        version = "v1.43.312",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.311",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Yenilenen Sosyal Menüler & Şikayet Ekranı: Sosyal akış, yorumlar ve mesajlardaki 3 nokta menüleri ile şikayet ekranı Web ve mobil arasında birebir aynı, yumuşak ve ferah tasarımla yenilendi.",
+            "Daha Hafif İndirme & Yüksek Kararlılık: Android kurulum paketi optimize edilerek yarı boyutuna indirildi, tüm ekranlarda daha akıcı ve kararlı deneyim sağlandı.",
+            "Tablet & PC İçin Yeni Kıyafet Detay Ekranı: Geniş ekranlarda kıyafet detayları artık arka planı yarı saydam, tam ortalı ve dengeli iki sütunlu pencerede açılıyor.",
+            "Gelişmiş Topluluk Güvenliği & Gizlilik: Otomatik metin/görsel güvenliği, konum (EXIF) temizliği, tek tıkla şikayet ve kalıcı hesap kontrolü iyileştirildi."
+        ),
+        bulletsEn = listOf(
+            "Refreshed Social Menus & Report Screen: The 3-dot menus and report screen across the social feed, comments, and messages have been refreshed with an identical, soft, and spacious design on Web and mobile.",
+            "Lighter Download & Higher Stability: The Android installation package has been optimized to half its previous size, delivering a smoother and more reliable experience across all screens.",
+            "New Clothing Detail View for Tablets & PC: On wide screens, clothing details now open in a centered, balanced two-column floating window with a soft translucent backdrop.",
+            "Enhanced Community Safety & Privacy: Improved automatic text and image safety checks, photo location (EXIF) stripping, one-tap reporting, and permanent account control."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.306",

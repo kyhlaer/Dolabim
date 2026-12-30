@@ -16,7 +16,7 @@ data class WhatsNewHighlight(
  */
 object WhatsNewCatalog {
 
-    const val ACTIVE_VERSION: String = "1.43.311"
+    const val ACTIVE_VERSION: String = "1.43.312"
     const val ACTIVE_VERSION_TAG: String = "v$ACTIVE_VERSION"
     const val DEFAULT_ICON_KEY: String = "sparkles"
 
@@ -37,32 +37,32 @@ object WhatsNewCatalog {
 
     val CURRENT_HIGHLIGHTS: List<WhatsNewHighlight> = listOf(
         WhatsNewHighlight(
-            iconKey = "social",
-            titleTr = "Yenilenen Sosyal Menüler & Şikayet Ekranı",
-            descTr = "Sosyal akış, yorumlar ve mesajlardaki 3 nokta menüleri ile şikayet ekranı Web ve mobil arasında birebir aynı, yumuşak ve ferah tasarımla yenilendi.",
-            titleEn = "Refreshed Social Menus & Report Screen",
-            descEn = "The 3-dot menus and report screen across the social feed, comments, and messages have been refreshed with an identical, soft, and spacious design on Web and mobile."
+            iconKey = "camera",
+            titleTr = "Daha Hızlı & Güvenli Fotoğraf Seçici",
+            descTr = "Kıyafet, profil ve gönderi fotoğrafları artık tüm galeri iznine gerek kalmadan sistem Fotoğraf Seçici ile daha hızlı ve güvenli seçilir.",
+            titleEn = "Faster & Safer System Photo Picker",
+            descEn = "Clothing, profile, and post photos are now selected faster and more safely through the system Photo Picker without requiring broad gallery access."
         ),
         WhatsNewHighlight(
-            iconKey = "rocket",
-            titleTr = "Daha Hafif İndirme & Yüksek Kararlılık",
-            descTr = "Android kurulum paketi optimize edilerek yarı boyutuna indirildi, tüm ekranlarda daha akıcı ve kararlı deneyim sağlandı.",
-            titleEn = "Lighter Download & Higher Stability",
-            descEn = "The Android installation package has been optimized to half its previous size, delivering a smoother and more reliable experience across all screens."
+            iconKey = "social",
+            titleTr = "Yenilenen Sosyal Menüler & Şikayet Ekranı",
+            descTr = "Sosyal akış, yorumlar, mesajlar ve yapay zeka sonuçlarındaki menüler ile şikayet ekranı Web ve mobilde birebir aynı, ferah tasarımla yenilendi.",
+            titleEn = "Refreshed Social Menus & Report Screen",
+            descEn = "Menus and report screens across the social feed, comments, messages, and AI previews now share an identical, clean, and spacious design on Web and mobile."
         ),
         WhatsNewHighlight(
             iconKey = "layout",
-            titleTr = "Tablet & PC İçin Yeni Kıyafet Detay Ekranı",
-            descTr = "Geniş ekranlarda kıyafet detayları artık arka planı yarı saydam, tam ortalı ve dengeli iki sütunlu pencerede açılıyor.",
-            titleEn = "New Clothing Detail View for Tablets & PC",
-            descEn = "On wide screens, clothing details now open in a centered, balanced two-column floating window with a soft translucent backdrop."
+            titleTr = "Tablet & PC İçin Geniş Ekran Deneyimi",
+            descTr = "Geniş ekranlarda kıyafet detayları yumuşak yarı saydam arka planlı, tam ortalı ve dengeli iki sütunlu pencerede açılır; Android 16 uyumu eklendi.",
+            titleEn = "Wide-Screen Experience for Tablets & PC",
+            descEn = "On wide screens, clothing details open in a centered, balanced two-column floating window with a soft translucent backdrop, now ready for Android 16."
         ),
         WhatsNewHighlight(
             iconKey = "shield",
-            titleTr = "Gelişmiş Topluluk Güvenliği & Gizlilik",
-            descTr = "Otomatik metin/görsel güvenliği, konum (EXIF) temizliği, tek tıkla şikayet ve kalıcı hesap kontrolü iyileştirildi.",
-            titleEn = "Enhanced Community Safety & Privacy",
-            descEn = "Improved automatic text and image safety checks, photo location (EXIF) stripping, one-tap reporting, and permanent account control."
+            titleTr = "Güncellenen Güvenlik & Gizlilik Standartları",
+            descTr = "Otomatik içerik güvenliği, fotoğraf konum (EXIF) temizliği, kalıcı hesap silme kontrolü ve güncellenen gizlilik standartlarıyla daha güvenli deneyim.",
+            titleEn = "Updated Security & Privacy Standards",
+            descEn = "A safer experience with automatic content protection, photo location (EXIF) stripping, permanent account deletion controls, and updated privacy standards."
         )
     )
 
@@ -110,7 +110,7 @@ object WhatsNewCatalog {
             lower.contains("hız") || lower.contains("performans") || lower.contains("launch") ||
                 lower.contains("faster") -> "rocket"
             else -> {
-                val cycle = listOf("social", "rocket", "layout", "shield")
+                val cycle = listOf("camera", "social", "layout", "shield")
                 resolveIconKey(cycle.getOrNull(fallbackIndex % cycle.size))
             }
         }

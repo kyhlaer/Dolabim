@@ -1,10 +1,11 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.311`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.312`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
   './privacy.html',
   './delete-account.html',
+  './child-safety.html',
   './manifest.webmanifest',
   './css/styles.css',
   './data/tr-places.txt',

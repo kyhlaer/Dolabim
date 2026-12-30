@@ -1,21 +1,40 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val localProperties = Properties().apply {
+    val lpFile = rootProject.file("local.properties")
+    if (lpFile.isFile) {
+        lpFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolvePlayUploadProperty(key: String): String? =
+    System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProperties.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+val playUploadStoreFilePath = resolvePlayUploadProperty("PLAY_UPLOAD_STORE_FILE")
+val playUploadStorePassword = resolvePlayUploadProperty("PLAY_UPLOAD_STORE_PASSWORD")
+val playUploadKeyAlias = resolvePlayUploadProperty("PLAY_UPLOAD_KEY_ALIAS")
+val playUploadKeyPassword = resolvePlayUploadProperty("PLAY_UPLOAD_KEY_PASSWORD")
+
 android {
     namespace = "com.dresskit.wardrobe"
-    compileSdk = 35
+    compileSdk = 36
+    buildToolsVersion = "36.1.0"
 
     sourceSets.getByName("main").assets.srcDir("../docs/data")
 
     defaultConfig {
         applicationId = "com.dresskit.wardrobe"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 58
-        versionName = "1.43.311"
+        targetSdk = 36
+        versionCode = 59
+        versionName = "1.43.312"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -23,20 +42,6 @@ android {
 
         vectorDrawables {
             useSupportLibrary = true
-        }
-    }
-
-    flavorDimensions += "distribution"
-    productFlavors {
-        create("github") {
-            dimension = "distribution"
-            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
-            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"github\"")
-        }
-        create("play") {
-            dimension = "distribution"
-            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
-            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
         }
     }
 
@@ -49,6 +54,30 @@ android {
                 keyPassword = System.getenv("DOLABIM_KEY_PASSWORD") ?: "android"
             }
         }
+        create("playRelease") {
+            if (!playUploadStoreFilePath.isNullOrBlank()) {
+                storeFile = file(playUploadStoreFilePath)
+            }
+            storePassword = playUploadStorePassword
+            keyAlias = playUploadKeyAlias
+            keyPassword = playUploadKeyPassword
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"github\"")
+            signingConfigs.findByName("dolabimKey")?.let { signingConfig = it }
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
+            signingConfig = signingConfigs.getByName("playRelease")
+        }
     }
 
     buildTypes {
@@ -57,7 +86,9 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfigs.findByName("dolabimKey")?.let { signingConfig = it }
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -98,6 +129,35 @@ androidComponents {
         // Compress JNI .so libraries (DEFLATED) in universal GitHub APK (~56 MB vs ~113 MB STORED),
         // while preserving play flavor AAB uncompressed 16 KB page alignment (useLegacyPackaging = false).
         variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val requiresPlayReleaseSigning = allTasks.any { task ->
+        task.project == project &&
+            task.name.contains("PlayRelease", ignoreCase = true) &&
+            !task.name.contains("UnitTest", ignoreCase = true)
+    }
+    if (requiresPlayReleaseSigning) {
+        val missing = listOf(
+            "PLAY_UPLOAD_STORE_FILE" to playUploadStoreFilePath,
+            "PLAY_UPLOAD_STORE_PASSWORD" to playUploadStorePassword,
+            "PLAY_UPLOAD_KEY_ALIAS" to playUploadKeyAlias,
+            "PLAY_UPLOAD_KEY_PASSWORD" to playUploadKeyPassword
+        ).filter { it.second.isNullOrBlank() }.map { it.first }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Play release signing requires ${missing.joinToString(", ")} in local.properties " +
+                    "or environment variables. Refusing to fall back to debug signing."
+            )
+        }
+        val keystoreFile = file(playUploadStoreFilePath!!)
+        if (!keystoreFile.isFile) {
+            throw GradleException(
+                "Play release keystore file not found at PLAY_UPLOAD_STORE_FILE='$playUploadStoreFilePath'. " +
+                    "Refusing to fall back to debug signing."
+            )
+        }
     }
 }
 

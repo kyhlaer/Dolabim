@@ -2,6 +2,7 @@
 // 1:1 parity with Android MediaModerationClient.kt and moderation-worker/src/index.js.
 
 import { localizedText } from './constants.js';
+import { trackFeature } from './analytics.js';
 
 export const DEFAULT_MODERATION_ENDPOINT = 'https://dolabim-moderation.dolabim-api.workers.dev/moderate';
 export const MAX_IMAGES_PER_BATCH = 4;
@@ -418,12 +419,16 @@ async function sendModerationBatch({
 
     const verdict = parseModerationHttpResponse(res.status, json, lang);
     if (!verdict.allowed) {
+      if (verdict.code === 'policy_rejected') {
+        trackFeature('media_moderation_block', verdict.reason);
+      }
       throw new MediaModerationError(verdict.message, {
         code: verdict.code,
         reason: verdict.reason,
         status: res.status
       });
     }
+    trackFeature('media_moderation_pass', context);
     return verdict;
   }
 

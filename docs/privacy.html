@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dolabım — Gizlilik Politikası & Topluluk Kuralları</title>
+  <title>Dolabım — Gizlilik Politikası &amp; Topluluk Kuralları</title>
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=4" />
   <link rel="preconnect" href="https://fonts.googleapis.com" referrerpolicy="no-referrer" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin referrerpolicy="no-referrer" />
@@ -89,6 +89,7 @@
       cursor: pointer;
       text-decoration: none;
       white-space: nowrap;
+      max-width: 100%;
     }
     .btn.active, .btn.primary {
       background: var(--accent);
@@ -99,6 +100,8 @@
       color: var(--accent);
       font-weight: 600;
       text-underline-offset: 2px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .card {
       background: var(--card);
@@ -109,9 +112,18 @@
     }
     h1 { font-size: 24px; margin: 0 0 6px; }
     h2 { font-size: 17px; margin: 0 0 10px; color: var(--accent); }
-    p { margin: 0 0 10px; font-size: 14px; }
+    p { margin: 0 0 10px; font-size: 14px; overflow-wrap: break-word; }
     ul { margin: 6px 0 10px 20px; padding: 0; font-size: 14px; }
-    li { margin-bottom: 6px; }
+    li { margin-bottom: 6px; overflow-wrap: break-word; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--accent-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     .badge {
       display: inline-block;
       padding: 4px 10px;
@@ -128,6 +140,13 @@
       padding: 12px 14px;
       border-radius: 10px;
       font-size: 13.5px;
+      margin-bottom: 10px;
+    }
+    .link-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
     }
     .hidden { display: none; }
     footer {
@@ -135,6 +154,7 @@
       font-size: 12.5px;
       color: var(--muted);
       margin-top: 24px;
+      line-height: 1.8;
     }
     footer a { color: var(--accent); font-weight: 600; }
   </style>
@@ -152,6 +172,7 @@
       <div class="lang-bar">
         <button type="button" class="btn active" id="btnTr">Türkçe</button>
         <button type="button" class="btn" id="btnEn">English</button>
+        <a class="btn" href="./child-safety.html">Çocuk Güvenliği / Child Safety</a>
         <a class="btn" href="./delete-account.html">Hesap Silme / Delete Account</a>
       </div>
     </header>
@@ -161,20 +182,40 @@
       <div class="card">
         <span class="badge">Son Güncelleme: Aralık 2026</span>
         <h1>Gizlilik Politikası ve Topluluk Kuralları</h1>
-        <p><strong>Dolabım</strong>, kişisel gardırop yönetimi ve isteğe bağlı sosyal stil paylaşımı sunan yerel-öncelikli (local-first) bir uygulamadır. Kullanıcı gizliliğini ve topluluk güvenliğini en üst düzeyde korumayı taahhüt ederiz.</p>
+        <p><strong>Dolabım</strong>, kişisel gardırop yönetimi ve isteğe bağlı sosyal stil paylaşımı sunan yerel-öncelikli (local-first) bir uygulamadır. Kullanıcı gizliliğini, minimum izin ilkesini ve topluluk güvenliğini en üst düzeyde korumayı taahhüt ederiz.</p>
       </div>
 
       <div class="card">
         <h2>1. Yerel Veriler ve Cihaz İçi Gizlilik</h2>
         <ul>
           <li><strong>Gardırop ve Kombinler:</strong> Eklediğiniz kıyafetler, fotoğraflar, kombinler, istek listesi ve kişisel renk analizleri varsayılan olarak yalnızca kendi cihazınızda (Android yerel depolama / Web IndexedDB &amp; localStorage) saklanır.</li>
-          <li><strong>EXIF / GPS Temizliği:</strong> Sosyal akışa, profile, vitrine, sohbete veya paylaşım bağlantısına yüklenen tüm görseller yeniden kodlanarak GPS konum koordinatları, kamera seri numaraları ve EXIF üst verileri otomatik olarak sıfırlanır.</li>
-          <li><strong>API Anahtarları:</strong> İsteğe bağlı girdiğiniz AI anahtarları Android'de <code>AndroidKeyStore</code> AES-256-GCM, Web'de ise çıkarılamaz WebCrypto AES-256-GCM anahtarıyla şifreli saklanır.</li>
+          <li><strong>Fotoğraf EXIF / GPS Konum Temizliği:</strong> Sosyal akışa, yoruma, profile, vitrine, özel mesajlara (DM) veya paylaşım bağlantısına yüklenen tüm görseller yeniden kodlanarak GPS konum koordinatları, kamera seri numaraları ve EXIF üst verileri otomatik olarak sıfırlanır.</li>
+          <li><strong>API Anahtarları:</strong> İsteğe bağlı girdiğiniz AI anahtarları Android'de <code>AndroidKeyStore</code> AES-256-GCM, Web'de ise çıkarılamaz WebCrypto AES-256-GCM anahtarıyla cihaz içinde şifreli saklanır.</li>
         </ul>
       </div>
 
       <div class="card">
-        <h2>2. İsteğe Bağlı Sosyal Hesap ve Bulut Verileri</h2>
+        <h2>2. Cihaz İzinleri ve Sistem Photo Picker</h2>
+        <ul>
+          <li><strong>Android Photo Picker (Geniş Galeri İzni Yok):</strong> Uygulama içinde fotoğraf ve video seçimi yalnızca sistemin yerleşik <strong>Android Photo Picker</strong> aracı üzerinden yapılır. Dolabım geniş galeri veya depolama okuma izinleri (<code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, <code>READ_EXTERNAL_STORAGE</code>) istemez ve reklam kimliği (<code>AD_ID</code>) toplamaz.</li>
+          <li><strong>İsteğe Bağlı Konum İzni (<code>ACCESS_COARSE_LOCATION</code> / <code>ACCESS_FINE_LOCATION</code>):</strong> Cihaz konum izni tamamen isteğe bağlıdır ve yalnızca kullanıcının açık onayıyla, bulunduğu yerin hava durumuna göre kombin önerisi sunmak amacıyla anlık olarak kullanılır. Hassas GPS koordinatları sosyal profile kaydedilmez ve reklam ağlarıyla paylaşılmaz.</li>
+          <li><strong>Kamera ve Mikrofon İzinleri (<code>CAMERA</code> / <code>RECORD_AUDIO</code>):</strong> Yalnızca kullanıcının bizzat başlattığı fotoğraf/video çekimi (kıyafet ekleme, yüz/vücut analizi, sosyal gönderi veya sohbet) ve özel mesajlarda sesli mesaj kaydı akışlarında kullanılır; arka planda hiçbir zaman kayıt yapılmaz.</li>
+          <li><strong>Bildirim İzni (<code>POST_NOTIFICATIONS</code>):</strong> İsteğe bağlıdır; yalnızca istek listesi fiyat düşüşü ve sosyal/sohbet bildirimleri için kullanılır.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. Anonim Kullanım İstatistikleri ve Performans Tanılama</h2>
+        <p>Uygulama kararlılığını ve deneyimini iyileştirmek için Ayarlar ekranından dilediğiniz zaman kapatabileceğiniz sınırlı, anonim kullanım ve performans istatistikleri işlenir:</p>
+        <ul>
+          <li><strong>Cloudflare Worker <code>/geo</code> (Ham IP Saklanmaz):</strong> Yaklaşık il/ülke bilgisi yalnızca Cloudflare kenar katmanı (<code>/geo</code>) üzerinden çözülür; <strong>ham IP adresi hiçbir zaman veritabanına kaydedilmez</strong> veya profilinizle eşleştirilmez.</li>
+          <li><strong>Dağıtım Kanalı:</strong> Uygulamanın hangi kanaldan çalıştığını ayırt etmek için yalnızca <code>play_store</code>, <code>github_apk</code>, <code>web_pwa</code> veya <code>web_browser</code> etiketi kaydedilir.</li>
+          <li><strong>Açılış Performansı (<code>startupMs</code>) ve Cihaz Form Faktörü:</strong> Uygulamanın açılış hızı (<code>startupMs</code>), cihaz form faktörü (<code>phone</code> / <code>tablet</code> / <code>desktop</code>), temel sürüm/dil/tema bilgisi ve dolap içi fotoğraf veya ürün adı içermeyen anonim kullanım sayaçları işlenir.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>4. İsteğe Bağlı Sosyal Hesap ve Bulut Verileri</h2>
         <p>Sosyal sekmesini kullanmayı ve bir kullanıcı adı oluşturmayı seçtiğinizde yalnızca bu özelliklerin çalışması için gereken veriler Google Firebase (Authentication &amp; Cloud Firestore) üzerinde işlenir:</p>
         <ul>
           <li>Hesap kimliği (UID), kullanıcı adı, görünen ad, biyografi, profil fotoğrafı ve gizlilik tercihi.</li>
@@ -185,25 +226,40 @@
       </div>
 
       <div class="card">
-        <h2>3. Topluluk Kuralları, UGC Moderasyonu ve Çocuk Güvenliği (CSAE)</h2>
-        <div class="alert">
-          <strong>Sıfır Tolerans Politikası:</strong> Çıplaklık, cinsel içerik, şiddet, nefret söylemi, taciz, dolandırıcılık/spam ve özellikle <strong>Çocukların Cinsel İstismarı ve Sömürüsü (CSAE)</strong> veya çocuk güvenliğini tehlikeye atan her türlü içeriğe karşı mutlak sıfır tolerans uygulanır.
-        </div>
+        <h2>5. Yapay Zeka (AI Stüdyo) ve Sonuç Bildirimi</h2>
         <ul>
-          <li>Otomatik metin moderasyonu küfür, hakaret, nefret söylemi, şiddet çağrıları ve spam/phishing desenlerini paylaşım öncesinde engeller.</li>
-          <li>Kullanıcılar her gönderiyi, yorumu, profili ve özel mesajı uygulama içinden tek dokunuşla <strong>Şikayet Et</strong> aracıyla bildirebilir ve ilgili kullanıcıyı anında engelleyebilir.</li>
-          <li>Şikayet edilen içerik bildiren kullanıcı için anında gizlenir ve moderasyon ekibi tarafından incelenir. Kural ihlali tespit edilen hesaplar kalıcı olarak kapatılır ve gerekli durumlarda yasal mercilere bildirilir.</li>
+          <li><strong>İsteğe Bağlı AI İşleme:</strong> AI Stüdyo katalog görseli iyileştirme ve 3D Sanal Kabin yapay zeka giydirme özellikleri yalnızca kullanıcının açık talebiyle çalıştırılır.</li>
+          <li><strong>Uygulama İçi AI Sonucu Bildirme:</strong> Yapay zeka tarafından üretilen uygunsuz, zararlı, bozuk veya beklenmedik herhangi bir sonuç, uygulama içindeki <strong>Sonucu Bildir</strong> düğmesiyle doğrudan bildirilebilir. Bildirilen AI çıktısı kullanıcının ekranından anında gizlenir; kullanıcının orijinal kıyafet fotoğrafları silinmez.</li>
         </ul>
       </div>
 
       <div class="card">
-        <h2>4. Veri Saklama ve Hesap Silme Haklarınız</h2>
-        <p>Sosyal hesabınızı ve ilişkili bulut verilerinizi dilediğiniz zaman uygulama içinden <strong>Ayarlar → Hesap &amp; Oturum → Hesabımı Kalıcı Olarak Sil</strong> adımlarıyla kalıcı olarak silebilirsiniz. Detaylı bilgi için <a href="./delete-account.html">Hesap ve Veri Silme Sayfası</a>nı inceleyebilirsiniz.</p>
+        <h2>6. Topluluk Kuralları, UGC Moderasyonu ve Çocuk Güvenliği (CSAE/CSAM)</h2>
+        <div class="alert">
+          <strong>Sıfır Tolerans Politikası:</strong> Çıplaklık, cinsel içerik, şiddet, nefret söylemi, taciz, dolandırıcılık/spam ve özellikle <strong>Çocukların Cinsel İstismarı ve Sömürüsü (CSAE/CSAM)</strong> veya çocuk güvenliğini tehlikeye atan her türlü içeriğe karşı mutlak sıfır tolerans uygulanır.
+        </div>
+        <ul>
+          <li>Otomatik metin moderasyonu ve görsel/video kare güvenlik taraması uygunsuz içerikleri, şiddet çağrılarını ve çocuk güvenliği ihlallerini paylaşım öncesinde engeller.</li>
+          <li>Kullanıcılar her gönderiyi, yorumu, profili, vitrini ve özel mesajı uygulama içinden tek dokunuşla <strong>Şikayet Et</strong> aracıyla (öncelikli <em>Çocuk güvenliği ihlali</em> seçeneği dahil) bildirebilir ve ilgili kullanıcıyı anında engelleyebilir.</li>
+          <li>Şikayet edilen içerik bildiren kullanıcı için anında gizlenir ve moderasyon ekibi tarafından incelenir. Kural ihlali tespit edilen hesaplar kalıcı olarak kapatılır ve gerekli durumlarda NCMEC ile yetkili yasal mercilere bildirilir.</li>
+        </ul>
+        <div class="link-row">
+          <a class="btn primary" href="./child-safety.html">Çocuk Güvenliği Standartları (CSAE/CSAM)</a>
+        </div>
       </div>
 
       <div class="card">
-        <h2>5. İletişim</h2>
-        <p>Gizlilik, güvenlik, çocuk güvenliği bildirimi veya veri talepleriniz için geliştirici ile GitHub üzerinden iletişime geçebilirsiniz: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim</a>.</p>
+        <h2>7. Veri Saklama ve Hesap Silme Haklarınız</h2>
+        <p>Sosyal hesabınızı ve ilişkili bulut verilerinizi dilediğiniz zaman uygulama içinden <strong>Ayarlar → Hesap &amp; Oturum → Hesabımı Kalıcı Olarak Sil</strong> adımlarıyla kalıcı olarak silebilirsiniz. Uygulamaya erişemiyorsanız <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a> üzerinden e-posta ile kalıcı silme talebinde bulunabilirsiniz.</p>
+        <div class="link-row">
+          <a class="btn" href="./delete-account.html">Hesap ve Veri Silme Sayfası</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>8. İletişim</h2>
+        <p>Gizlilik, veri silme talepleri, güvenlik ve <strong>Çocuk Güvenliği İrtibat Noktası</strong> için resmi iletişim e-posta adresimiz: <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a>.</p>
+        <p>Teknik güvenlik açıkları ve sorumlu bildirimler için ayrıca GitHub Security Advisories kanalımızdan da ulaşabilirsiniz: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim/security/advisories</a>.</p>
       </div>
     </main>
 
@@ -212,20 +268,40 @@
       <div class="card">
         <span class="badge">Last Updated: December 2026</span>
         <h1>Privacy Policy &amp; Community Guidelines</h1>
-        <p><strong>Dolabım</strong> is a local-first personal wardrobe manager with optional social style-sharing features. We are committed to protecting user privacy and maintaining a safe community.</p>
+        <p><strong>Dolabım</strong> is a local-first personal wardrobe manager with optional social style-sharing features. We are committed to protecting user privacy, minimizing permissions, and maintaining a safe community.</p>
       </div>
 
       <div class="card">
         <h2>1. Local-First Data &amp; On-Device Privacy</h2>
         <ul>
           <li><strong>Wardrobe &amp; Outfits:</strong> Garments, photos, outfits, wishlist items, and personal color analyses are stored locally on your device by default (Android app storage / Web IndexedDB &amp; localStorage).</li>
-          <li><strong>EXIF / GPS Stripping:</strong> All images uploaded to social posts, comments, avatars, showcases, DMs, or shared links are re-encoded to strip GPS coordinates, camera serial numbers, and EXIF metadata automatically.</li>
-          <li><strong>API Keys:</strong> Optional AI API keys are encrypted locally using <code>AndroidKeyStore</code> AES-256-GCM on Android and non-extractable WebCrypto AES-256-GCM on Web.</li>
+          <li><strong>Photo EXIF / GPS Stripping:</strong> All images uploaded to social posts, comments, profiles/avatars, showcases, direct messages (DMs), or shared links are re-encoded to strip GPS coordinates, camera serial numbers, and EXIF metadata automatically.</li>
+          <li><strong>API Keys:</strong> Optional AI API keys are encrypted locally on-device using <code>AndroidKeyStore</code> AES-256-GCM on Android and non-extractable WebCrypto AES-256-GCM on Web.</li>
         </ul>
       </div>
 
       <div class="card">
-        <h2>2. Optional Social Account &amp; Cloud Data</h2>
+        <h2>2. Device Permissions &amp; System Photo Picker</h2>
+        <ul>
+          <li><strong>Android Photo Picker (No Broad Gallery Access):</strong> All photo and video selection is performed through the system <strong>Android Photo Picker</strong>. Dolabım does not request broad gallery or storage read permissions (<code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, <code>READ_EXTERNAL_STORAGE</code>) and does not collect the advertising ID (<code>AD_ID</code>).</li>
+          <li><strong>Optional Location Permission (<code>ACCESS_COARSE_LOCATION</code> / <code>ACCESS_FINE_LOCATION</code>):</strong> Device location is strictly optional and used only with your explicit consent to provide weather-based outfit suggestions. Precise GPS coordinates are never stored on social profiles or shared with advertisers.</li>
+          <li><strong>Camera &amp; Microphone Permissions (<code>CAMERA</code> / <code>RECORD_AUDIO</code>):</strong> Used exclusively when you initiate taking a photo/video (wardrobe item, color analysis, social post, or chat) or recording a voice message in direct messages; never accessed in the background.</li>
+          <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong> Optional, used only for wishlist price-drop alerts and social/DM notifications.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. Anonymous Usage Statistics &amp; Performance Diagnostics</h2>
+        <p>To keep the app reliable and improve performance, Dolabım processes limited anonymous usage and diagnostic metrics that you can disable at any time in Settings:</p>
+        <ul>
+          <li><strong>Cloudflare Worker <code>/geo</code> (No Raw IP Storage):</strong> Approximate city/province and country are resolved at the Cloudflare edge (<code>/geo</code>); <strong>raw IP addresses are never stored</strong> in our database or linked to your profile.</li>
+          <li><strong>Distribution Channel:</strong> Only a coarse channel label (<code>play_store</code>, <code>github_apk</code>, <code>web_pwa</code>, or <code>web_browser</code>) is recorded to distinguish release channels.</li>
+          <li><strong>Startup Performance (<code>startupMs</code>) &amp; Device Form Factor:</strong> App startup latency (<code>startupMs</code>), device form factor (<code>phone</code> / <code>tablet</code> / <code>desktop</code>), basic app version/language/theme metadata, and aggregate feature counts are recorded without ever reading wardrobe photos, garment titles, or GPS coordinates.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>4. Optional Social Account &amp; Cloud Data</h2>
         <p>When you opt in to the Social tab and claim a username, only the data required to operate social features is processed via Google Firebase (Authentication &amp; Cloud Firestore):</p>
         <ul>
           <li>Account UID, username, display name, bio, avatar image, and privacy preference.</li>
@@ -236,30 +312,45 @@
       </div>
 
       <div class="card">
-        <h2>3. Community Guidelines, UGC Moderation &amp; Child Safety (CSAE)</h2>
-        <div class="alert">
-          <strong>Zero-Tolerance Policy:</strong> We enforce strict zero tolerance for nudity, sexual content, violence, hate speech, harassment, scams/spam, and especially <strong>Child Sexual Abuse and Exploitation (CSAE)</strong> or any content endangering minors.
-        </div>
+        <h2>5. AI Features (AI Studio) &amp; In-App Output Reporting</h2>
         <ul>
-          <li>Automated text moderation blocks severe profanity, hate speech, violence/self-harm calls, and spam/phishing patterns before submission.</li>
-          <li>Users can report any post, comment, profile, or direct message in-app using the <strong>Report</strong> button and block any user with one tap.</li>
-          <li>Reported content is immediately hidden for the reporter and reviewed for action. Accounts violating these rules are permanently terminated and reported to relevant authorities where required by law.</li>
+          <li><strong>User-Initiated AI Processing:</strong> AI Studio catalog enhancement and 3D Virtual Try-On AI rendering run only when explicitly triggered by the user.</li>
+          <li><strong>In-App AI Output Reporting:</strong> Users can report any inappropriate, harmful, distorted, or unexpected AI-generated image directly in-app using the <strong>Report Output</strong> button. Reported AI outputs are hidden immediately from the user's view while keeping original wardrobe photos intact.</li>
         </ul>
       </div>
 
       <div class="card">
-        <h2>4. Data Retention &amp; Account Deletion</h2>
-        <p>You can permanently delete your social account and associated cloud data at any time in-app via <strong>Settings → Account &amp; Session → Permanently Delete Account</strong>. See the <a href="./delete-account.html">Account &amp; Data Deletion Page</a> for complete details.</p>
+        <h2>6. Community Guidelines, UGC Moderation &amp; Child Safety (CSAE/CSAM)</h2>
+        <div class="alert">
+          <strong>Zero-Tolerance Policy:</strong> We enforce strict zero tolerance for nudity, sexual content, violence, hate speech, harassment, scams/spam, and especially <strong>Child Sexual Abuse and Exploitation (CSAE/CSAM)</strong> or any content endangering minors.
+        </div>
+        <ul>
+          <li>Automated text moderation and visual/video-frame safety screening block abusive, violent, explicit, and child-safety-violating content before publication.</li>
+          <li>Users can report any post, comment, profile, showcase, or direct message in-app with one tap via the <strong>Report</strong> button (including the priority <em>Child safety violation</em> category) and block any user immediately.</li>
+          <li>Reported content is immediately hidden for the reporter and reviewed for action. Accounts violating these rules are permanently terminated and reported to NCMEC and competent legal authorities where required by law.</li>
+        </ul>
+        <div class="link-row">
+          <a class="btn primary" href="./child-safety.html?lang=en">Child Safety Standards (CSAE/CSAM)</a>
+        </div>
       </div>
 
       <div class="card">
-        <h2>5. Contact</h2>
-        <p>For privacy inquiries, safety reports, or child safety concerns, contact the developer via GitHub: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim</a>.</p>
+        <h2>7. Data Retention &amp; Account Deletion</h2>
+        <p>You can permanently delete your social account and associated cloud data at any time in-app via <strong>Settings → Account &amp; Session → Permanently Delete Account</strong>. If you cannot access the app, you may also request permanent deletion by email at <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a>.</p>
+        <div class="link-row">
+          <a class="btn" href="./delete-account.html?lang=en">Account &amp; Data Deletion Page</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>8. Contact</h2>
+        <p>For privacy inquiries, data deletion requests, safety reports, and our <strong>Designated Child Safety Point of Contact</strong>, email us at: <a href="mailto:dolabim.destek@gmail.com">dolabim.destek@gmail.com</a>.</p>
+        <p>For technical vulnerability disclosures and security advisories, you can also reach us via GitHub Security Advisories: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim/security/advisories</a>.</p>
       </div>
     </main>
 
     <footer>
-      <a href="./">← Dolabım Uygulamasına Dön / Back to Dolabım</a>
+      <a href="./child-safety.html">Çocuk Güvenliği / Child Safety</a> · <a href="./delete-account.html">Hesap Silme / Account Deletion</a> · <a href="./">← Dolabım</a>
     </footer>
   </div>
   <script>

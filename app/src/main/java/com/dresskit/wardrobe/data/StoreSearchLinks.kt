@@ -9,7 +9,7 @@ import java.util.Locale
  */
 object StoreSearchLinks {
 
-    private val TR_LOCALE = Locale("tr", "TR")
+    private val TR_LOCALE = Locale.forLanguageTag("tr-TR")
 
     private val NOISE_WORDS = setOf(
         "kombin", "kombini", "kombinler", "stili", "stil", "tarz", "tarzı",

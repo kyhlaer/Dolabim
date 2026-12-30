@@ -1,10 +1,89 @@
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FIREBASE_API_KEY = 'AIzaSyDcAnCMY6oXLShrR36brMLr6_d7Dhu1DGQ';
-const APP_VERSION = '1.43.311';
+const APP_VERSION = '1.43.312';
+export const PRIMARY_GEO_ENDPOINT = 'https://dolabim-moderation.dolabim-api.workers.dev/geo';
+export const FALLBACK_GEO_ENDPOINT = 'https://ipwho.is/';
+const GEO_SCHEMA_VERSION = 2;
+const MAX_STARTUP_MS = 60_000;
 const STORAGE_KEY = 'dolabim_telemetry_v1';
 const MIN_VALID_EPOCH_MS = 1700000000001;
 const MAX_VALID_EPOCH_MS = 4102444800000;
 const UID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+
+const TR_PROVINCE_MAP = {
+  adana: 'Adana', adiyaman: 'Adıyaman', afyon: 'Afyonkarahisar', afyonkarahisar: 'Afyonkarahisar',
+  agri: 'Ağrı', aksaray: 'Aksaray', amasya: 'Amasya', ankara: 'Ankara', antalya: 'Antalya',
+  ardahan: 'Ardahan', artvin: 'Artvin', aydin: 'Aydın', balikesir: 'Balıkesir', bartin: 'Bartın',
+  batman: 'Batman', bayburt: 'Bayburt', bilecik: 'Bilecik', bingol: 'Bingöl', bitlis: 'Bitlis',
+  bolu: 'Bolu', burdur: 'Burdur', bursa: 'Bursa', canakkale: 'Çanakkale', cankiri: 'Çankırı',
+  corum: 'Çorum', denizli: 'Denizli', diyarbakir: 'Diyarbakır', duzce: 'Düzce', edirne: 'Edirne',
+  elazig: 'Elazığ', erzincan: 'Erzincan', erzurum: 'Erzurum', eskisehir: 'Eskişehir',
+  gaziantep: 'Gaziantep', antep: 'Gaziantep', giresun: 'Giresun', gumushane: 'Gümüşhane',
+  hakkari: 'Hakkâri', hatay: 'Hatay', igdir: 'Iğdır', isparta: 'Isparta', istanbul: 'İstanbul',
+  izmir: 'İzmir', kahramanmaras: 'Kahramanmaraş', maras: 'Kahramanmaraş', karabuk: 'Karabük',
+  karaman: 'Karaman', kars: 'Kars', kastamonu: 'Kastamonu', kayseri: 'Kayseri', kilis: 'Kilis',
+  kirikkale: 'Kırıkkale', kirklareli: 'Kırklareli', kirsehir: 'Kırşehir', kocaeli: 'Kocaeli',
+  izmit: 'Kocaeli', konya: 'Konya', kutahya: 'Kütahya', malatya: 'Malatya', manisa: 'Manisa',
+  mardin: 'Mardin', mersin: 'Mersin', icel: 'Mersin', mugla: 'Muğla', mus: 'Muş',
+  nevsehir: 'Nevşehir', nigde: 'Niğde', ordu: 'Ordu', osmaniye: 'Osmaniye', rize: 'Rize',
+  sakarya: 'Sakarya', adapazari: 'Sakarya', samsun: 'Samsun', sanliurfa: 'Şanlıurfa',
+  urfa: 'Şanlıurfa', siirt: 'Siirt', sinop: 'Sinop', sirnak: 'Şırnak', sivas: 'Sivas',
+  tekirdag: 'Tekirdağ', tokat: 'Tokat', trabzon: 'Trabzon', tunceli: 'Tunceli', usak: 'Uşak',
+  van: 'Van', yalova: 'Yalova', yozgat: 'Yozgat', zonguldak: 'Zonguldak'
+};
+
+const TR_DISTRICT_TO_PROVINCE_MAP = {
+  kadikoy: 'İstanbul', besiktas: 'İstanbul', sisli: 'İstanbul', uskudar: 'İstanbul',
+  umraniye: 'İstanbul', bakirkoy: 'İstanbul', beyoglu: 'İstanbul', fatih: 'İstanbul',
+  atasehir: 'İstanbul', basaksehir: 'İstanbul', kucukcekmece: 'İstanbul', buyukcekmece: 'İstanbul',
+  bagcilar: 'İstanbul', bahcelievler: 'İstanbul', eyupsultan: 'İstanbul', eyup: 'İstanbul',
+  maltepe: 'İstanbul', kartal: 'İstanbul', pendik: 'İstanbul', tuzla: 'İstanbul',
+  sariyer: 'İstanbul', beylikduzu: 'İstanbul', esenyurt: 'İstanbul', avcilar: 'İstanbul',
+  zeytinburnu: 'İstanbul', kagithane: 'İstanbul', sultangazi: 'İstanbul', gaziosmanpasa: 'İstanbul',
+  sancaktepe: 'İstanbul', cekmekoy: 'İstanbul', beykoz: 'İstanbul', sile: 'İstanbul',
+  silivri: 'İstanbul', arnavutkoy: 'İstanbul', esenler: 'İstanbul', gungoren: 'İstanbul',
+  bayrampasa: 'İstanbul', catalca: 'İstanbul', sultanbeyli: 'İstanbul', adalar: 'İstanbul',
+  cankaya: 'Ankara', kecioren: 'Ankara', yenimahalle: 'Ankara', mamak: 'Ankara',
+  etimesgut: 'Ankara', sincan: 'Ankara', altindag: 'Ankara', pursaklar: 'Ankara',
+  golbasi: 'Ankara', polatli: 'Ankara',
+  bornova: 'İzmir', karsiyaka: 'İzmir', konak: 'İzmir', buca: 'İzmir', cigli: 'İzmir',
+  bayrakli: 'İzmir', gaziemir: 'İzmir', cesme: 'İzmir', karabaglar: 'İzmir',
+  narlidere: 'İzmir', urla: 'İzmir', menemen: 'İzmir', torbali: 'İzmir', odemis: 'İzmir',
+  balcova: 'İzmir',
+  kepez: 'Antalya', muratpasa: 'Antalya', konyaalti: 'Antalya', alanya: 'Antalya',
+  manavgat: 'Antalya', serik: 'Antalya', kemer: 'Antalya', dosemealti: 'Antalya', aksu: 'Antalya',
+  sehzadeler: 'Manisa', yunusemre: 'Manisa', turgutlu: 'Manisa', akhisar: 'Manisa',
+  salihli: 'Manisa', soma: 'Manisa', alasehir: 'Manisa',
+  kocasinan: 'Kayseri', melikgazi: 'Kayseri', talas: 'Kayseri',
+  nilufer: 'Bursa', osmangazi: 'Bursa', yildirim: 'Bursa', inegol: 'Bursa',
+  gemlik: 'Bursa', mudanya: 'Bursa',
+  seyhan: 'Adana', yuregir: 'Adana', cukurova: 'Adana', saricam: 'Adana', ceyhan: 'Adana',
+  sahinbey: 'Gaziantep', sehitkamil: 'Gaziantep', nizip: 'Gaziantep',
+  selcuklu: 'Konya', meram: 'Konya', karatay: 'Konya',
+  mezitli: 'Mersin', toroslar: 'Mersin', akdeniz: 'Mersin', tarsus: 'Mersin',
+  erdemli: 'Mersin', silifke: 'Mersin',
+  gebze: 'Kocaeli', darica: 'Kocaeli', korfez: 'Kocaeli', golcuk: 'Kocaeli',
+  derince: 'Kocaeli', cayirova: 'Kocaeli', kartepe: 'Kocaeli', basiskele: 'Kocaeli',
+  odunpazari: 'Eskişehir', tepebasi: 'Eskişehir',
+  ilkadim: 'Samsun', atakum: 'Samsun', canik: 'Samsun', bafra: 'Samsun', carsamba: 'Samsun',
+  pamukkale: 'Denizli', merkezefendi: 'Denizli',
+  bodrum: 'Muğla', fethiye: 'Muğla', marmaris: 'Muğla', mentese: 'Muğla',
+  milas: 'Muğla', datca: 'Muğla',
+  efeler: 'Aydın', kusadasi: 'Aydın', nazilli: 'Aydın', soke: 'Aydın', didim: 'Aydın',
+  corlu: 'Tekirdağ', cerkezkoy: 'Tekirdağ', suleymanpasa: 'Tekirdağ', kapakli: 'Tekirdağ',
+  iskenderun: 'Hatay', antakya: 'Hatay', defne: 'Hatay', dortyol: 'Hatay',
+  ortahisar: 'Trabzon', akcaabat: 'Trabzon',
+  haliliye: 'Şanlıurfa', eyyubiye: 'Şanlıurfa', karakopru: 'Şanlıurfa', siverek: 'Şanlıurfa',
+  baglar: 'Diyarbakır', kayapinar: 'Diyarbakır', sur: 'Diyarbakır',
+  battalgazi: 'Malatya',
+  yakutiye: 'Erzurum', palandoken: 'Erzurum', aziziye: 'Erzurum',
+  ipekyolu: 'Van', tusba: 'Van',
+  serdivan: 'Sakarya', erenler: 'Sakarya',
+  onikisubat: 'Kahramanmaraş', dulkadiroglu: 'Kahramanmaraş', elbistan: 'Kahramanmaraş',
+  altieylul: 'Balıkesir', karesi: 'Balıkesir', bandirma: 'Balıkesir', ayvalik: 'Balıkesir',
+  altinordu: 'Ordu', unye: 'Ordu', fatsa: 'Ordu',
+  artuklu: 'Mardin', kiziltepe: 'Mardin'
+};
 
 let started = false;
 let isOnline = false;
@@ -13,6 +92,9 @@ let lastActiveAtMs = 0;
 let sessionId = '';
 let baseLifetimeSec = 0;
 let entrySource = 'web_load';
+let currentTrafficSource = 'direct';
+let recordedStartupMs = null;
+const MODULE_LOAD_PERF_MS = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
 let currentTab = 'wardrobe';
 let lastTabSwitchAtMs = 0;
 let currentTheme = 'MODERN';
@@ -22,6 +104,7 @@ let heartbeatTimer = null;
 let soonFlushTimer = null;
 let flushInFlight = false;
 let flushQueued = false;
+let serverRejectsExtendedFields = false;
 let pendingAuth = null;
 let sessionGeneration = 0;
 let memStore = {};
@@ -33,6 +116,7 @@ const featureTimers = new Map();
 const recentEvents = [];
 
 function isLoopbackHost() {
+  if (typeof window === 'undefined') return true;
   const h = (window.location?.hostname || '').toLowerCase();
   return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
 }
@@ -46,12 +130,236 @@ function clampInt(v, minVal, maxVal) {
   return Math.max(minVal, Math.min(maxVal, n));
 }
 
+export function normalizeLanguageCode(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'TR';
+  const primary = (trimmed.split(/[-_\s]/)[0] || trimmed)
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'I')
+    .toUpperCase()
+    .slice(0, 12);
+  return primary || 'TR';
+}
+
+export function normalizeAppVersion(raw) {
+  const cleaned = String(raw || '').trim().replace(/^[vV]+/, '').slice(0, 32);
+  return cleaned || APP_VERSION;
+}
+
+export function resolveDistributionChannel(platform = detectPlatform()) {
+  const p = String(platform || '').trim().toLowerCase();
+  if (p === 'web_pwa') return 'web_pwa';
+  if (p === 'play_store' || p === 'play') return 'play_store';
+  if (p === 'github_apk' || p === 'github') return 'github_apk';
+  return 'web_browser';
+}
+
+export function clampStartupMs(rawMs) {
+  const n = Math.round(Number(rawMs));
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(MAX_STARTUP_MS, n));
+}
+
+export function resolveFormFactor({ widthPx, isCoarseTouch = false, isTouchTabletUa = false } = {}) {
+  const w = Number(widthPx);
+  if (!Number.isFinite(w) || w < 600) return 'phone';
+  if (w >= 1024 && !isCoarseTouch && !isTouchTabletUa) return 'desktop';
+  return 'tablet';
+}
+
+function matchTrafficBucketFromToken(rawToken) {
+  const t = String(rawToken || '').trim().toLowerCase();
+  if (!t) return '';
+  if (t === 'instagram' || t === 'ig' || t === 'insta' || t.includes('instagram')) return 'instagram';
+  if (t === 'whatsapp' || t === 'wa' || t.includes('whatsapp')) return 'whatsapp';
+  if (t === 'tiktok' || t === 'tt' || t.includes('tiktok')) return 'tiktok';
+  if (t === 'youtube' || t === 'yt' || t.includes('youtube')) return 'youtube';
+  if (t === 'github' || t === 'gh' || t.includes('github')) return 'github';
+  if (t === 'google' || t.includes('google')) return 'google';
+  if (t === 'twitter' || t === 'x' || t === 'x_twitter' || t === 't.co' || t.includes('twitter')) return 'x_twitter';
+  if (t === 'pwa' || t === 'homescreen' || t === 'pwa_homescreen') return 'pwa_homescreen';
+  if (t === 'direct') return 'direct';
+  return 'other';
+}
+
+function matchTrafficBucketFromHost(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/^www\./, '');
+  if (!host) return '';
+  if (host === 'instagram.com' || host.endsWith('.instagram.com') || host === 'instagr.am') return 'instagram';
+  if (host === 'whatsapp.com' || host.endsWith('.whatsapp.com') || host === 'wa.me') return 'whatsapp';
+  if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) return 'tiktok';
+  if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') return 'youtube';
+  if (host === 'github.com' || host.endsWith('.github.com') || host === 'github.io') return 'github';
+  if (host === 't.co' || host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) return 'x_twitter';
+  if (host === 'google.com' || host.startsWith('google.') || host.includes('.google.')) return 'google';
+  return 'other';
+}
+
+export function resolveTrafficSource({ search, referrer, currentHost, isPwa } = {}) {
+  const locSearch = search !== undefined
+    ? String(search || '')
+    : (typeof window !== 'undefined' ? String(window.location?.search || '') : '');
+  const docReferrer = referrer !== undefined
+    ? String(referrer || '')
+    : (typeof document !== 'undefined' ? String(document.referrer || '') : '');
+  const ownHost = (currentHost !== undefined
+    ? String(currentHost || '')
+    : (typeof window !== 'undefined' ? String(window.location?.hostname || '') : '')
+  ).trim().toLowerCase();
+  const standalone = isPwa !== undefined ? Boolean(isPwa) : detectPlatform() === 'web_pwa';
+
+  // 1. Check utm_source (bucketized strictly — never stores raw param or URL)
+  try {
+    if (locSearch) {
+      const params = new URLSearchParams(locSearch);
+      const utm = params.get('utm_source');
+      if (utm && utm.trim()) {
+        return matchTrafficBucketFromToken(utm);
+      }
+    }
+  } catch {
+    // ignore malformed query string
+  }
+
+  // 2. Check document.referrer hostname ONLY (never stores full URL)
+  if (docReferrer.trim()) {
+    try {
+      const refUrl = new URL(docReferrer.trim());
+      if (refUrl.protocol === 'android-app:') {
+        const pkg = refUrl.hostname.toLowerCase();
+        if (pkg.includes('instagram')) return 'instagram';
+        if (pkg.includes('whatsapp')) return 'whatsapp';
+        if (pkg.includes('tiktok') || pkg.includes('musically')) return 'tiktok';
+        if (pkg.includes('youtube')) return 'youtube';
+        if (pkg.includes('google')) return 'google';
+        if (pkg.includes('twitter')) return 'x_twitter';
+        if (pkg.includes('github')) return 'github';
+        return 'other';
+      }
+      const refHost = (refUrl.hostname || '').trim().toLowerCase();
+      if (refHost && refHost !== ownHost) {
+        return matchTrafficBucketFromHost(refHost);
+      }
+    } catch {
+      // ignore unparseable referrer
+    }
+  }
+
+  return standalone ? 'pwa_homescreen' : 'direct';
+}
+
+function foldGeoKey(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/İ/g, 'i')
+    .replace(/I/g, 'i')
+    .replace(/ı/g, 'i')
+    .replace(/Ş/g, 's')
+    .replace(/ş/g, 's')
+    .replace(/Ğ/g, 'g')
+    .replace(/ğ/g, 'g')
+    .replace(/Ü/g, 'u')
+    .replace(/ü/g, 'u')
+    .replace(/Ö/g, 'o')
+    .replace(/ö/g, 'o')
+    .replace(/Ç/g, 'c')
+    .replace(/ç/g, 'c')
+    .replace(/Â/g, 'a')
+    .replace(/â/g, 'a')
+    .replace(/Î/g, 'i')
+    .replace(/î/g, 'i')
+    .replace(/Û/g, 'u')
+    .replace(/û/g, 'u')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveTurkishProvince(rawCandidate) {
+  const cleaned = clampStr(String(rawCandidate || '').replace(/[\r\n\t]+/g, ' ').trim(), 64);
+  if (!cleaned) return '';
+  const stripped = foldGeoKey(cleaned)
+    .replace(/\s+(?:province|ili|il|vilayeti|merkez|district|ilcesi)$/i, '')
+    .trim();
+  if (!stripped) return '';
+  return TR_PROVINCE_MAP[stripped] || TR_DISTRICT_TO_PROVINCE_MAP[stripped] || '';
+}
+
+export function normalizeGeoResult({ country = '', countryCode = '', region = '', city = '', province = '' } = {}) {
+  const cleanCountry = clampStr(String(country || '').replace(/[\r\n\t]+/g, ' ').trim(), 64);
+  const cleanCode = String(countryCode || '').trim().toUpperCase();
+  const cleanRegion = clampStr(String(region || '').replace(/[\r\n\t]+/g, ' ').trim(), 64);
+  const cleanCity = clampStr(String(city || '').replace(/[\r\n\t]+/g, ' ').trim(), 64);
+  const cleanProvince = clampStr(String(province || '').replace(/[\r\n\t]+/g, ' ').trim(), 64);
+  const foldedCountry = foldGeoKey(cleanCountry);
+
+  const isTurkey = cleanCode === 'TR'
+    || foldedCountry === 'turkey'
+    || foldedCountry === 'turkiye'
+    || foldedCountry === 'tr'
+    || foldedCountry === 'republic of turkey'
+    || foldedCountry === 'turkiye cumhuriyeti';
+
+  if (isTurkey) {
+    const resolvedProvince = clampStr(
+      resolveTurkishProvince(cleanProvince)
+        || resolveTurkishProvince(cleanRegion)
+        || resolveTurkishProvince(cleanCity)
+        || cleanProvince
+        || cleanRegion
+        || cleanCity,
+      64
+    );
+    return {
+      country: 'Türkiye',
+      city: resolvedProvince,
+      region: resolvedProvince
+    };
+  }
+
+  const finalRegion = clampStr(cleanRegion || cleanProvince || cleanCity, 64);
+  const finalCity = clampStr(cleanCity || finalRegion, 64);
+  return {
+    country: cleanCountry,
+    city: finalCity,
+    region: finalRegion
+  };
+}
+
+export function recordWebStartupMs(explicitMs = null) {
+  if (recordedStartupMs !== null) return recordedStartupMs;
+  let elapsed = explicitMs;
+  if (elapsed === null || elapsed === undefined) {
+    try {
+      const navEntry = typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function'
+        ? performance.getEntriesByType('navigation')?.[0]
+        : null;
+      if (navEntry && Number.isFinite(navEntry.startTime) && typeof performance.now === 'function') {
+        elapsed = performance.now() - navEntry.startTime;
+      } else if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+        elapsed = performance.now() - MODULE_LOAD_PERF_MS;
+      } else {
+        elapsed = 0;
+      }
+    } catch {
+      elapsed = 0;
+    }
+  }
+  recordedStartupMs = clampStartupMs(elapsed);
+  if (started && isOnline && !isLoopbackHost()) {
+    scheduleSoonFlush(1000);
+  }
+  return recordedStartupMs;
+}
+
 function readLocalStore() {
   try {
-    const raw = window.localStorage?.getItem(STORAGE_KEY);
+    const raw = typeof window !== 'undefined' ? window.localStorage?.getItem(STORAGE_KEY) : null;
     if (raw === null || raw === undefined) {
-      memStore = {};
-      return {};
+      if (typeof window !== 'undefined') memStore = {};
+      return { ...memStore };
     }
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
@@ -68,8 +376,10 @@ function writeLocalStore(data) {
   const changed = data.uid !== memStore.uid || data.idToken !== memStore.idToken;
   memStore = { ...(data && typeof data === 'object' ? data : {}) };
   try {
-    window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(memStore));
-    if (changed) window.dispatchEvent(new Event('inbox-session-changed'));
+    if (typeof window !== 'undefined') {
+      window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(memStore));
+      if (changed) window.dispatchEvent(new Event('inbox-session-changed'));
+    }
   } catch {
     // ignore storage quota / Safari private errors
   }
@@ -868,17 +1178,53 @@ export function updateTelemetryProfile({ username, displayName, avatarThumb } = 
   }
 }
 
-export function updateTelemetryContext({ theme, language, itemsCount, wishlistCount, outfitsCount } = {}) {
-  if (typeof theme === 'string' && theme) currentTheme = clampStr(theme, 32);
-  if (typeof language === 'string' && language) currentLanguage = clampStr(language, 12);
-  if (Number.isFinite(itemsCount)) wardrobeCounts.items = clampInt(itemsCount, 0, 100000);
-  if (Number.isFinite(wishlistCount)) wardrobeCounts.wishlist = clampInt(wishlistCount, 0, 100000);
-  if (Number.isFinite(outfitsCount)) wardrobeCounts.outfits = clampInt(outfitsCount, 0, 100000);
+export function updateTelemetryContext({ theme, language, itemsCount, wardrobeCount, wishlistCount, outfitsCount, outfitCount } = {}) {
+  let changed = false;
+  if (typeof theme === 'string' && theme) {
+    const nextTheme = clampStr(theme, 32);
+    if (nextTheme !== currentTheme) {
+      currentTheme = nextTheme;
+      changed = true;
+    }
+  }
+  if (typeof language === 'string' && language) {
+    const nextLang = normalizeLanguageCode(language);
+    if (nextLang !== currentLanguage) {
+      currentLanguage = nextLang;
+      changed = true;
+    }
+  }
+  const rawItems = Number.isFinite(itemsCount) ? itemsCount : wardrobeCount;
+  if (Number.isFinite(rawItems)) {
+    const nextItems = clampInt(rawItems, 0, 100000);
+    if (nextItems !== wardrobeCounts.items) {
+      wardrobeCounts.items = nextItems;
+      changed = true;
+    }
+  }
+  if (Number.isFinite(wishlistCount)) {
+    const nextWish = clampInt(wishlistCount, 0, 100000);
+    if (nextWish !== wardrobeCounts.wishlist) {
+      wardrobeCounts.wishlist = nextWish;
+      changed = true;
+    }
+  }
+  const rawOutfits = Number.isFinite(outfitsCount) ? outfitsCount : outfitCount;
+  if (Number.isFinite(rawOutfits)) {
+    const nextOutfits = clampInt(rawOutfits, 0, 100000);
+    if (nextOutfits !== wardrobeCounts.outfits) {
+      wardrobeCounts.outfits = nextOutfits;
+      changed = true;
+    }
+  }
+  if (changed && started && isOnline && !isLoopbackHost()) {
+    scheduleSoonFlush(1200);
+  }
 }
 
 function detectPlatform() {
   try {
-    if (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true) {
+    if (typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true)) {
       return 'web_pwa';
     }
   } catch {
@@ -888,7 +1234,7 @@ function detectPlatform() {
 }
 
 function detectDeviceSummary() {
-  const ua = navigator.userAgent || '';
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
   let model = 'Web Browser';
   if (/iPhone/i.test(ua)) model = 'iPhone';
   else if (/iPad/i.test(ua)) model = 'iPad';
@@ -913,17 +1259,37 @@ function detectDeviceSummary() {
   }
   let netType = 'web';
   try {
-    netType = navigator.onLine === false ? 'offline' : (navigator.connection?.effectiveType || 'web');
+    netType = typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'offline'
+      : ((typeof navigator !== 'undefined' ? navigator.connection?.effectiveType : '') || 'web');
   } catch {
     netType = 'web';
   }
 
+  const widthPx = typeof window !== 'undefined'
+    ? (window.innerWidth || window.screen?.width || 0)
+    : 0;
+  let isCoarseTouch = false;
+  try {
+    const coarse = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+    const fineHover = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(hover: hover)')?.matches);
+    isCoarseTouch = coarse && !fineHover;
+  } catch {
+    isCoarseTouch = false;
+  }
+  const maxTouch = typeof navigator !== 'undefined' ? (Number(navigator.maxTouchPoints) || 0) : 0;
+  const isTouchTabletUa = /iPad|Tablet/i.test(ua)
+    || (/Macintosh/i.test(ua) && maxTouch > 1)
+    || (/Android/i.test(ua) && !/Mobile/i.test(ua));
+  const formFactor = resolveFormFactor({ widthPx, isCoarseTouch, isTouchTabletUa });
+
   return {
     deviceModel: clampStr(`${model} (${browser})`, 120),
-    osInfo: clampStr(navigator.platform || browser, 100),
-    screenSize: clampStr(`${window.screen?.width || window.innerWidth || 0}x${window.screen?.height || window.innerHeight || 0}`, 32),
+    osInfo: clampStr((typeof navigator !== 'undefined' ? navigator.platform : '') || browser, 100),
+    screenSize: clampStr(`${typeof window !== 'undefined' ? (window.screen?.width || window.innerWidth || 0) : 0}x${typeof window !== 'undefined' ? (window.screen?.height || window.innerHeight || 0) : 0}`, 32),
     timezone: clampStr(tz, 64),
-    networkType: clampStr(netType, 32)
+    networkType: clampStr(netType, 32),
+    formFactor
   };
 }
 
@@ -1045,11 +1411,11 @@ export function buildDeviceFirestoreDoc(input) {
     uid: strVal(clampStr(input.uid, 128)),
     anonTag: strVal(clampStr(input.anonTag || 'W-USER', 24) || 'W-USER'),
     platform: strVal(platform),
-    appVersion: strVal(clampStr(input.appVersion || APP_VERSION, 32) || APP_VERSION),
+    appVersion: strVal(normalizeAppVersion(input.appVersion)),
     deviceModel: strVal(clampStr(input.deviceModel, 120)),
     osInfo: strVal(clampStr(input.osInfo, 100)),
     screenSize: strVal(clampStr(input.screenSize, 32)),
-    language: strVal(clampStr(input.language || 'TR', 12) || 'TR'),
+    language: strVal(normalizeLanguageCode(input.language)),
     theme: strVal(clampStr(input.theme || 'MODERN', 32) || 'MODERN'),
     timezone: strVal(clampStr(input.timezone, 64)),
     country: strVal(clampStr(input.country, 64)),
@@ -1079,6 +1445,15 @@ export function buildDeviceFirestoreDoc(input) {
   if (profUser) fields.profileUsername = strVal(profUser);
   if (profDisp) fields.profileDisplayName = strVal(profDisp);
   if (profAv) fields.profileAvatar = strVal(profAv);
+  const distChan = clampStr(input.distributionChannel || '', 32);
+  const trafSrc = clampStr(input.trafficSource || '', 32);
+  const fFactor = clampStr(input.formFactor || '', 16);
+  if (distChan) fields.distributionChannel = strVal(distChan);
+  if (trafSrc) fields.trafficSource = strVal(trafSrc);
+  if (input.startupMs !== null && input.startupMs !== undefined && Number.isFinite(Number(input.startupMs))) {
+    fields.startupMs = intVal(clampStartupMs(input.startupMs));
+  }
+  if (fFactor) fields.formFactor = strVal(fFactor);
   return { fields };
 }
 
@@ -1094,11 +1469,11 @@ export function buildSessionFirestoreDoc(input) {
     sessionId: strVal(clampStr(input.sessionId, 160)),
     anonTag: strVal(clampStr(input.anonTag || 'W-USER', 24) || 'W-USER'),
     platform: strVal(platform),
-    appVersion: strVal(clampStr(input.appVersion || APP_VERSION, 32) || APP_VERSION),
+    appVersion: strVal(normalizeAppVersion(input.appVersion)),
     deviceModel: strVal(clampStr(input.deviceModel, 120)),
     osInfo: strVal(clampStr(input.osInfo, 100)),
     screenSize: strVal(clampStr(input.screenSize, 32)),
-    language: strVal(clampStr(input.language || 'TR', 12) || 'TR'),
+    language: strVal(normalizeLanguageCode(input.language)),
     theme: strVal(clampStr(input.theme || 'MODERN', 32) || 'MODERN'),
     timezone: strVal(clampStr(input.timezone, 64)),
     country: strVal(clampStr(input.country, 64)),
@@ -1121,6 +1496,15 @@ export function buildSessionFirestoreDoc(input) {
   const profDisp = clampStr(input.profileDisplayName || '', 60);
   if (profUser) fields.profileUsername = strVal(profUser);
   if (profDisp) fields.profileDisplayName = strVal(profDisp);
+  const distChan = clampStr(input.distributionChannel || '', 32);
+  const trafSrc = clampStr(input.trafficSource || '', 32);
+  const fFactor = clampStr(input.formFactor || '', 16);
+  if (distChan) fields.distributionChannel = strVal(distChan);
+  if (trafSrc) fields.trafficSource = strVal(trafSrc);
+  if (input.startupMs !== null && input.startupMs !== undefined && Number.isFinite(Number(input.startupMs))) {
+    fields.startupMs = intVal(clampStartupMs(input.startupMs));
+  }
+  if (fFactor) fields.formFactor = strVal(fFactor);
   return { fields };
 }
 
@@ -1210,34 +1594,83 @@ async function loadAnonymousSession(forceRefresh) {
   return (st.uid || st.refreshToken || st.authEmail) ? null : signUpNewAnonUid();
 }
 
-async function fetchCoarseGeoIfStale() {
-  const st = readLocalStore();
-  if (Date.now() - (Number(st.geoFetchedMs) || 0) < 24 * 3600_000) return false;
+async function fetchJsonWithTimeout(url, fetchImpl = globalThis.fetch, timeoutMs = 3500) {
   let timerId = null;
   try {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    if (ctrl) timerId = setTimeout(() => ctrl.abort(), 3500);
-    const res = await fetch('https://ipwho.is/', ctrl ? { signal: ctrl.signal } : undefined);
-    if (!res.ok) return false;
-    const j = await res.json();
-    if (j?.success) {
-      const latest = readLocalStore();
-      latest.geoCountry = clampStr(j.country || '', 64);
-      latest.geoCity = clampStr(j.city || '', 64);
-      latest.geoRegion = clampStr(j.region || '', 64);
-      latest.geoFetchedMs = Date.now();
-      writeLocalStore(latest);
-      return true;
-    }
-    return false;
+    if (ctrl) timerId = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetchImpl(url, {
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+      cache: 'no-store'
+    });
+    if (!res || !res.ok) return null;
+    return await res.json();
   } catch {
-    return false;
+    return null;
   } finally {
     if (timerId) clearTimeout(timerId);
   }
 }
 
-export function getLocalTelemetrySnapshot(onlineState = isOnline, overrideUid = '', stripProfileFields = false) {
+export async function fetchGeoWithFallback({
+  fetchImpl = globalThis.fetch,
+  primaryUrl = PRIMARY_GEO_ENDPOINT,
+  fallbackUrl = FALLBACK_GEO_ENDPOINT,
+  timeoutMs = 3500
+} = {}) {
+  const primary = await fetchJsonWithTimeout(primaryUrl, fetchImpl, timeoutMs);
+  if (primary && primary.ok === true) {
+    const norm = normalizeGeoResult({
+      country: primary.country,
+      countryCode: primary.countryCode,
+      region: primary.region,
+      city: primary.city,
+      province: primary.province
+    });
+    if (norm.country || norm.city || norm.region) {
+      return { ...norm, source: 'cloudflare_geo' };
+    }
+  }
+
+  const fallback = await fetchJsonWithTimeout(fallbackUrl, fetchImpl, timeoutMs);
+  if (fallback && fallback.success === true) {
+    const norm = normalizeGeoResult({
+      country: fallback.country,
+      countryCode: fallback.country_code,
+      region: fallback.region,
+      city: fallback.city
+    });
+    if (norm.country || norm.city || norm.region) {
+      return { ...norm, source: 'fallback_geo' };
+    }
+  }
+
+  return null;
+}
+
+async function fetchCoarseGeoIfStale() {
+  const st = readLocalStore();
+  if (Number(st.geoSchemaVer) >= GEO_SCHEMA_VERSION && Date.now() - (Number(st.geoFetchedMs) || 0) < 24 * 3600_000) {
+    return false;
+  }
+  const resolved = await fetchGeoWithFallback();
+  if (!resolved) return false;
+  const latest = readLocalStore();
+  latest.geoCountry = resolved.country;
+  latest.geoCity = resolved.city;
+  latest.geoRegion = resolved.region;
+  latest.geoFetchedMs = Date.now();
+  latest.geoSchemaVer = GEO_SCHEMA_VERSION;
+  writeLocalStore(latest);
+  return true;
+}
+
+export function getLocalTelemetrySnapshot(
+  onlineState = isOnline,
+  overrideUid = '',
+  stripProfileFields = false,
+  stripExtendedFields = false
+) {
   const st = readLocalStore();
   const uid = (overrideUid && UID_REGEX.test(overrideUid))
     ? overrideUid
@@ -1252,6 +1685,15 @@ export function getLocalTelemetrySnapshot(onlineState = isOnline, overrideUid = 
   const curSessId = sessionId && sessionId.startsWith(`${uid}_`) ? sessionId : `${uid}_${startMs}`;
   const env = detectDeviceSummary();
   const platform = detectPlatform();
+  const distributionChannel = stripExtendedFields ? '' : resolveDistributionChannel(platform);
+  const trafficSource = stripExtendedFields ? '' : (currentTrafficSource || resolveTrafficSource({ isPwa: platform === 'web_pwa' }));
+  const startupMs = stripExtendedFields ? null : recordedStartupMs;
+  const formFactor = stripExtendedFields ? '' : env.formFactor;
+  const normGeo = normalizeGeoResult({
+    country: st.geoCountry || '',
+    region: st.geoRegion || '',
+    city: st.geoCity || ''
+  });
   const anonTag = clampStr(`W-${uid.slice(0, 6).toUpperCase()}`, 24);
   const pUser = stripProfileFields ? '' : (st.profileUsername || '');
   const pDisp = stripProfileFields ? '' : (st.profileDisplayName || '');
@@ -1265,12 +1707,12 @@ export function getLocalTelemetrySnapshot(onlineState = isOnline, overrideUid = 
     deviceModel: env.deviceModel,
     osInfo: env.osInfo,
     screenSize: env.screenSize,
-    language: currentLanguage,
+    language: normalizeLanguageCode(currentLanguage),
     theme: currentTheme,
     timezone: env.timezone,
-    country: st.geoCountry || '',
-    city: st.geoCity || '',
-    region: st.geoRegion || '',
+    country: normGeo.country,
+    city: normGeo.city,
+    region: normGeo.region,
     firstSeenAtMs,
     lastSeenAtMs: lastActiveAtMs,
     sessionCount: Math.max(1, Number(st.sessionCount) || 1),
@@ -1288,7 +1730,11 @@ export function getLocalTelemetrySnapshot(onlineState = isOnline, overrideUid = 
     lastError: st.lastError || '',
     profileUsername: pUser,
     profileDisplayName: pDisp,
-    profileAvatar: pAv
+    profileAvatar: pAv,
+    distributionChannel,
+    trafficSource,
+    startupMs,
+    formFactor
   });
 
   const sessDoc = buildSessionFirestoreDoc({
@@ -1300,12 +1746,12 @@ export function getLocalTelemetrySnapshot(onlineState = isOnline, overrideUid = 
     deviceModel: env.deviceModel,
     osInfo: env.osInfo,
     screenSize: env.screenSize,
-    language: currentLanguage,
+    language: normalizeLanguageCode(currentLanguage),
     theme: currentTheme,
     timezone: env.timezone,
-    country: st.geoCountry || '',
-    city: st.geoCity || '',
-    region: st.geoRegion || '',
+    country: normGeo.country,
+    city: normGeo.city,
+    region: normGeo.region,
     entrySource,
     networkType: env.networkType,
     startedAtMs: startMs,
@@ -1323,7 +1769,11 @@ export function getLocalTelemetrySnapshot(onlineState = isOnline, overrideUid = 
       outfits: wardrobeCounts.outfits
     },
     profileUsername: pUser,
-    profileDisplayName: pDisp
+    profileDisplayName: pDisp,
+    distributionChannel,
+    trafficSource,
+    startupMs,
+    formFactor
   });
 
   return { uid, sessionId: curSessId, devDoc, sessDoc, lastActiveAtMs, totalDur };
@@ -1363,19 +1813,29 @@ async function flushNow(onlineState, useKeepalive = false) {
     let auth = await ensureAnonAuth(false);
     if (!auth) return;
     let stripProfile = false;
-    let snap = getLocalTelemetrySnapshot(onlineState, auth.uid, stripProfile);
+    let stripExtended = serverRejectsExtendedFields;
+    let snap = getLocalTelemetrySnapshot(onlineState, auth.uid, stripProfile, stripExtended);
     let { devStatus, sessStatus } = await patchTelemetryPair(auth, snap, useKeepalive);
 
     if ((devStatus === 401 || sessStatus === 401) && !useKeepalive) {
       auth = await ensureAnonAuth(true);
       if (!auth) return;
-      snap = getLocalTelemetrySnapshot(onlineState, auth.uid, stripProfile);
+      snap = getLocalTelemetrySnapshot(onlineState, auth.uid, stripProfile, stripExtended);
       ({ devStatus, sessStatus } = await patchTelemetryPair(auth, snap, false));
+    }
+
+    if ((devStatus === 403 || sessStatus === 403) && !stripExtended && !useKeepalive) {
+      stripExtended = true;
+      snap = getLocalTelemetrySnapshot(onlineState, auth.uid, stripProfile, stripExtended);
+      ({ devStatus, sessStatus } = await patchTelemetryPair(auth, snap, false));
+      if (devStatus >= 200 && devStatus < 300 && sessStatus >= 200 && sessStatus < 300) {
+        serverRejectsExtendedFields = true;
+      }
     }
 
     if ((devStatus === 403 || sessStatus === 403) && !stripProfile && !useKeepalive) {
       stripProfile = true;
-      snap = getLocalTelemetrySnapshot(onlineState, auth.uid, true);
+      snap = getLocalTelemetrySnapshot(onlineState, auth.uid, true, stripExtended);
       ({ devStatus, sessStatus } = await patchTelemetryPair(auth, snap, false));
     }
 
@@ -1426,7 +1886,9 @@ export function startWebTelemetry({ theme, language, wardrobeCounts: wc } = {}) 
   sessionStartedAtMs = now;
   lastActiveAtMs = now;
   lastTabSwitchAtMs = now;
-  entrySource = detectPlatform() === 'web_pwa' ? 'pwa_launch' : 'web_load';
+  const detectedPlatform = detectPlatform();
+  entrySource = detectedPlatform === 'web_pwa' ? 'pwa_launch' : 'web_load';
+  currentTrafficSource = resolveTrafficSource({ isPwa: detectedPlatform === 'web_pwa' });
 
   const st = readLocalStore();
   st.sessionCount = clampInt((Number(st.sessionCount) || 0) + 1, 1, 1000000);

@@ -36,6 +36,14 @@ data class AppUpdateInfo(
     val deltaPatchSizeBytes: Long = 0L
 )
 
+data class StoreUpdateNotice(
+    val latestVersionName: String,
+    val tagName: String,
+    val releaseTitle: String,
+    val releaseNotes: String,
+    val storeUrl: String
+)
+
 sealed class UpdateDownloadState {
     data object Idle : UpdateDownloadState()
     data class Downloading(
@@ -83,6 +91,104 @@ object AppUpdateManager {
         get() = BuildConfig.DISTRIBUTION_CHANNEL
 
     fun shouldRunSelfUpdateFlow(enabled: Boolean = isSelfUpdaterEnabled): Boolean = enabled
+
+    fun playStoreListingUrl(packageName: String = BuildConfig.APPLICATION_ID): String {
+        val cleanPkg = packageName.trim().ifEmpty { BuildConfig.APPLICATION_ID }
+        return "https://play.google.com/store/apps/details?id=$cleanPkg"
+    }
+
+    fun openPlayStoreListing(context: Context): Boolean {
+        val url = playStoreListingUrl(context.packageName)
+        return SecurityGuards.openExternalUrlSafely(context, url)
+    }
+
+    internal fun buildStoreUpdateNotice(
+        tagName: String,
+        releaseTitle: String,
+        releaseNotes: String,
+        isDraft: Boolean,
+        installedVersion: String,
+        packageName: String = BuildConfig.APPLICATION_ID
+    ): StoreUpdateNotice? {
+        if (isDraft) return null
+        val cleanTag = tagName.trim()
+        val cleanVersion = cleanTag.removePrefix("v").removePrefix("V")
+        if (cleanVersion.isEmpty() || !isVersionNewer(cleanVersion, installedVersion)) {
+            return null
+        }
+        val titleText = releaseTitle.trim().ifEmpty { "Dolabım $cleanTag" }.take(120)
+        val bodyText = releaseNotes.trim().take(4000)
+        return StoreUpdateNotice(
+            latestVersionName = cleanVersion,
+            tagName = cleanTag,
+            releaseTitle = titleText,
+            releaseNotes = bodyText,
+            storeUrl = playStoreListingUrl(packageName)
+        )
+    }
+
+    internal fun parseStoreUpdateNotice(
+        rawJson: String,
+        installedVersion: String,
+        packageName: String = BuildConfig.APPLICATION_ID
+    ): StoreUpdateNotice? {
+        return try {
+            val obj = JSONObject(rawJson)
+            buildStoreUpdateNotice(
+                tagName = obj.optString("tag_name", ""),
+                releaseTitle = obj.optString("name", ""),
+                releaseNotes = obj.optString("body", ""),
+                isDraft = obj.optBoolean("draft", false),
+                installedVersion = installedVersion,
+                packageName = packageName
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Play Store flavor manual version check: reads only the latest release version metadata
+     * without downloading any APK or touching package-installer APIs, and returns a notice
+     * directing the user to the official Google Play Store listing when a newer version exists.
+     */
+    suspend fun checkForPlayStoreUpdate(context: Context): StoreUpdateNotice? = withContext(Dispatchers.IO) {
+        val installedVer = getInstalledVersionName(context)
+        val conn = SecurityGuards.openSafeHttpsGet(
+            initialUrl = RELEASE_API_URL,
+            allowedHosts = API_ALLOWED_HOSTS,
+            maxRedirects = 2,
+            connectTimeoutMs = 5500,
+            readTimeoutMs = 5500,
+            headers = mapOf(
+                "Accept" to "application/vnd.github+json",
+                "User-Agent" to "Dolabim-Android/$installedVer"
+            )
+        ) ?: return@withContext null
+
+        val rawJson = try {
+            val buf = CharArray(MAX_JSON_CHARS)
+            var total = 0
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (total < MAX_JSON_CHARS) {
+                    val n = reader.read(buf, total, MAX_JSON_CHARS - total)
+                    if (n <= 0) break
+                    total += n
+                }
+            }
+            if (total > 0) String(buf, 0, total) else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        } ?: return@withContext null
+
+        parseStoreUpdateNotice(
+            rawJson = rawJson,
+            installedVersion = installedVer,
+            packageName = context.packageName
+        )
+    }
 
     /**
      * Returns true when the installed [currentVersion] has not yet been acknowledged in the

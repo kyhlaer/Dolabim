@@ -75,6 +75,7 @@ export async function ensureCommunityGuidelinesConsent({ openModal, showToast, l
             'You can report objectionable content and block users with one tap. Accounts violating these rules are permanently suspended.'
           )}
           <a href="./privacy.html" target="_blank" rel="noopener noreferrer" style="color:var(--accent); font-weight:600; margin-left:4px;">${localizedText(lang, 'Gizlilik & Kurallar', 'Privacy & Guidelines')}</a>
+          <a href="./child-safety.html" target="_blank" rel="noopener noreferrer" style="color:var(--accent); font-weight:600; margin-left:8px;">${localizedText(lang, 'Çocuk Güvenliği', 'Child Safety')}</a>
         </p>
         <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:12.5px; padding:6px 2px;">
           <input type="checkbox" id="cgAcceptCheck" style="margin-top:2px; width:17px; height:17px; accent-color:var(--accent);" />

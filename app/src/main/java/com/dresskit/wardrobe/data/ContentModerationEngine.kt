@@ -53,7 +53,7 @@ object ContentModerationEngine {
         "kurallar"
     )
 
-    private val TR_LOCALE = Locale("tr", "TR")
+    private val TR_LOCALE = Locale.forLanguageTag("tr-TR")
 
     private val INVISIBLE_CHARS_REGEX =
         Regex("[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u2028-\u202F\u2060-\u206F\u3164\uFEFF\uFFA0]")

@@ -1,9 +1,13 @@
 package com.dresskit.wardrobe
 
+import com.dresskit.wardrobe.data.AiOutputReportReason
 import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AppUpdateManager
+import com.dresskit.wardrobe.data.SecurityGuards
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,5 +68,53 @@ class DistributionFlavorUnitTest {
         )
         assertEquals("android", deviceMap["platform"])
         assertEquals("com.dresskit.wardrobe", BuildConfig.APPLICATION_ID)
+    }
+
+    @Test
+    fun `play store listing url and release notice builder work without apk download dependencies`() {
+        val storeUrl = AppUpdateManager.playStoreListingUrl()
+        assertEquals("https://play.google.com/store/apps/details?id=com.dresskit.wardrobe", storeUrl)
+        assertTrue(SecurityGuards.isSafePublicHttpsUrl(storeUrl))
+
+        val notice = AppUpdateManager.buildStoreUpdateNotice(
+            tagName = "v1.44.0",
+            releaseTitle = "Dolabım v1.44.0",
+            releaseNotes = "- Yeni özellikler",
+            isDraft = false,
+            installedVersion = "1.43.312",
+            packageName = "com.dresskit.wardrobe"
+        )
+        assertNotNull(notice)
+        assertEquals("1.44.0", notice!!.latestVersionName)
+        assertEquals(storeUrl, notice.storeUrl)
+
+        assertNull(
+            AppUpdateManager.buildStoreUpdateNotice(
+                tagName = "v1.43.312",
+                releaseTitle = "Dolabım v1.43.312",
+                releaseNotes = "- Aynı sürüm",
+                isDraft = false,
+                installedVersion = "1.43.312",
+                packageName = "com.dresskit.wardrobe"
+            )
+        )
+
+        assertNull(
+            AppUpdateManager.buildStoreUpdateNotice(
+                tagName = "v1.45.0",
+                releaseTitle = "Draft",
+                releaseNotes = "Draft",
+                isDraft = true,
+                installedVersion = "1.43.312",
+                packageName = "com.dresskit.wardrobe"
+            )
+        )
+    }
+
+    @Test
+    fun `ai output report reasons cover Google Play AI content policy categories`() {
+        val reasons = AiOutputReportReason.entries
+        assertEquals(4, reasons.size)
+        assertTrue(reasons.all { it.key.isNotBlank() && it.labelTr.isNotBlank() && it.labelEn.isNotBlank() })
     }
 }
