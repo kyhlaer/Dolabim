@@ -55,11 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.automirrored.outlined.VolumeOff
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoneAll
@@ -68,9 +64,7 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Gif
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -81,8 +75,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -139,7 +131,15 @@ import com.dresskit.wardrobe.data.BorrowRequestService
 import com.dresskit.wardrobe.data.DirectMessageService
 import com.dresskit.wardrobe.data.SafetyAndModerationService
 import com.dresskit.wardrobe.ui.components.CommunityGuidelinesConsentDialog
+import com.dresskit.wardrobe.ui.components.PwaBlockIcon
+import com.dresskit.wardrobe.ui.components.PwaMoreVertIcon
+import com.dresskit.wardrobe.ui.components.PwaPersonIcon
+import com.dresskit.wardrobe.ui.components.PwaSendIcon
+import com.dresskit.wardrobe.ui.components.PwaVolumeOffIcon
+import com.dresskit.wardrobe.ui.components.PwaVolumeUpIcon
 import com.dresskit.wardrobe.ui.components.ReportContentDialog
+import com.dresskit.wardrobe.ui.components.SocialOverflowMenu
+import com.dresskit.wardrobe.ui.components.SocialOverflowMenuItem
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.SocialProfileService
 import com.dresskit.wardrobe.model.AppLanguage
@@ -678,7 +678,7 @@ fun DirectMessageInboxDialog(
                                                     )
                                                     if (t.isMuted) {
                                                         Icon(
-                                                            Icons.AutoMirrored.Outlined.VolumeOff,
+                                                            PwaVolumeOffIcon,
                                                             contentDescription = "Sessiz",
                                                             tint = secondaryInk,
                                                             modifier = Modifier.size(14.dp)
@@ -1701,100 +1701,54 @@ fun DirectMessageChatDialog(
                             ).show()
                         }) {
                             Icon(
-                                imageVector = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                                imageVector = if (isMuted) PwaVolumeOffIcon else PwaVolumeUpIcon,
                                 contentDescription = "Bildirimler",
                                 tint = if (isMuted) DressKitStyle.accentColor() else primaryInk
                             )
                         }
                         Box {
                             IconButton(onClick = { showMenu = true }) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = "Menü", tint = primaryInk)
+                                Icon(PwaMoreVertIcon, contentDescription = "Menü", tint = primaryInk)
                             }
-                            DropdownMenu(
+                            SocialOverflowMenu(
                                 expanded = showMenu,
                                 onDismissRequest = { showMenu = false },
-                                containerColor = DressKitStyle.cardSurface(),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, DressKitStyle.borderColor()),
-                                modifier = Modifier.widthIn(min = 210.dp)
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            localizedText(lang, "Profili Gör", "View Profile"),
-                                            color = primaryInk,
-                                            fontSize = 15.5.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.Person,
-                                            contentDescription = null,
-                                            tint = primaryInk,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                                    onClick = { showMenu = false; onDismiss(); onOpenOtherProfile(partnerUid) }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (isMuted) localizedText(lang, "Sesi Aç", "Unmute") else localizedText(lang, "Sessize Al", "Mute"),
-                                            color = primaryInk,
-                                            fontSize = 15.5.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isMuted) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
-                                            contentDescription = null,
-                                            tint = primaryInk,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                                    onClick = {
-                                        showMenu = false
-                                        val nextMute = !isMuted
-                                        DirectMessageService.setConversationMuted(context, partnerUid, nextMute)
-                                        isMuted = nextMute
-                                        onUnreadChanged()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (isBlockedByMe) localizedText(lang, "Engeli Kaldır", "Unblock")
-                                            else localizedText(lang, "Engelle", "Block"),
-                                            color = if (isBlockedByMe) primaryInk else dangerInk,
-                                            fontSize = 15.5.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.Block,
-                                            contentDescription = null,
-                                            tint = if (isBlockedByMe) primaryInk else dangerInk,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                                    onClick = {
-                                        showMenu = false
-                                        scope.launch {
-                                            if (isBlockedByMe) {
-                                                SocialProfileService.unblockUser(context, partnerUid).onSuccess { isBlockedByMe = false }
-                                            } else {
-                                                SocialProfileService.blockUser(context, partnerUid).onSuccess { isBlockedByMe = true }
+                                items = listOf(
+                                    SocialOverflowMenuItem(
+                                        label = localizedText(lang, "Profili Gör", "View Profile"),
+                                        icon = PwaPersonIcon,
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenOtherProfile(partnerUid)
+                                        }
+                                    ),
+                                    SocialOverflowMenuItem(
+                                        label = if (isMuted) localizedText(lang, "Sesi Aç", "Unmute") else localizedText(lang, "Sessize Al", "Mute"),
+                                        icon = if (isMuted) PwaVolumeUpIcon else PwaVolumeOffIcon,
+                                        onClick = {
+                                            val nextMute = !isMuted
+                                            DirectMessageService.setConversationMuted(context, partnerUid, nextMute)
+                                            isMuted = nextMute
+                                            onUnreadChanged()
+                                        }
+                                    ),
+                                    SocialOverflowMenuItem(
+                                        label = if (isBlockedByMe) localizedText(lang, "Engeli Kaldır", "Unblock")
+                                        else localizedText(lang, "Engelle", "Block"),
+                                        icon = PwaBlockIcon,
+                                        isDanger = !isBlockedByMe,
+                                        onClick = {
+                                            scope.launch {
+                                                if (isBlockedByMe) {
+                                                    SocialProfileService.unblockUser(context, partnerUid).onSuccess { isBlockedByMe = false }
+                                                } else {
+                                                    SocialProfileService.blockUser(context, partnerUid).onSuccess { isBlockedByMe = true }
+                                                }
                                             }
                                         }
-                                    }
+                                    )
                                 )
-                            }
+                            )
                         }
                     }
                 }
@@ -2425,7 +2379,7 @@ fun DirectMessageChatDialog(
                                                     Icon(Icons.Outlined.Close, contentDescription = "İptal", tint = dangerInk)
                                                 }
                                                 IconButton(onClick = { stopRecordingAudio(sendIt = true) }, modifier = Modifier.size(34.dp)) {
-                                                    Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Gönder", tint = DressKitStyle.accentColor())
+                                                    Icon(PwaSendIcon, contentDescription = "Gönder", tint = DressKitStyle.accentColor())
                                                 }
                                             }
                                         }
@@ -2529,7 +2483,7 @@ fun DirectMessageChatDialog(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    Icons.AutoMirrored.Outlined.Send,
+                                                    PwaSendIcon,
                                                     contentDescription = "Gönder",
                                                     tint = if (!sending && textInput.isNotBlank()) DressKitStyle.buttonFg() else secondaryInk,
                                                     modifier = Modifier.size(18.dp)

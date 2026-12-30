@@ -39,7 +39,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.rememberPagerState
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
+import com.dresskit.wardrobe.ui.components.BlockUserConfirmDialog
 import com.dresskit.wardrobe.ui.components.CommunityGuidelinesConsentDialog
+import com.dresskit.wardrobe.ui.components.PwaBlockIcon
+import com.dresskit.wardrobe.ui.components.PwaFlagIcon
 import com.dresskit.wardrobe.ui.components.ReportContentDialog
 import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
 import com.dresskit.wardrobe.data.ContentModerationEngine
@@ -52,7 +55,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
@@ -62,7 +64,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -2549,7 +2550,7 @@ fun ProfileHubScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(17.dp), tint = DressKitStyle.dangerColor())
+                                            Icon(PwaBlockIcon, contentDescription = null, modifier = Modifier.size(17.dp), tint = DressKitStyle.dangerColor())
                                             Text(
                                                 text = localizedText(lang, "Engellenen Hesaplar (${blockedAccounts.size})", "Blocked Accounts (${blockedAccounts.size})"),
                                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
@@ -2786,44 +2787,27 @@ fun OtherProfileDialog(
     if (showBlockConfirm) {
         val target = bundle?.header
         if (target != null) {
-            AlertDialog(
-                onDismissRequest = { showBlockConfirm = false },
-                containerColor = DressKitStyle.cardSurface(),
-                title = { Text(localizedText(lang, "Kullanıcıyı Engelle", "Block User"), color = primaryInk) },
-                text = {
-                    Text(
-                        text = localizedText(
-                            lang,
-                            "${target.displayName.ifBlank { "@${target.username}" }} engellensin mi? Takipler kaldırılır ve birbirinizin içeriklerini göremezsiniz.",
-                            "Block ${target.displayName.ifBlank { "@${target.username}" }}? Follow relations will be removed and you won't see each other's content."
-                        ),
-                        color = secondaryInk
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            if (blockBusy) return@Button
-                            showBlockConfirm = false
-                            scope.launch {
-                                blockBusy = true
-                                SocialProfileService.blockUser(context, target.uid)
-                                    .onSuccess {
-                                        Toast.makeText(context, localizedText(lang, "Kullanıcı engellendi", "User blocked"), Toast.LENGTH_SHORT).show()
-                                        reload()
-                                    }
-                                    .onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
-                                    }
-                                blockBusy = false
+            BlockUserConfirmDialog(
+                lang = lang,
+                targetLabel = target.displayName.ifBlank { "@${target.username}" },
+                busy = blockBusy,
+                onConfirm = {
+                    if (blockBusy) return@BlockUserConfirmDialog
+                    showBlockConfirm = false
+                    scope.launch {
+                        blockBusy = true
+                        SocialProfileService.blockUser(context, target.uid)
+                            .onSuccess {
+                                Toast.makeText(context, localizedText(lang, "Kullanıcı engellendi", "User blocked"), Toast.LENGTH_SHORT).show()
+                                reload()
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = dangerInk, contentColor = Color.White)
-                    ) { Text(localizedText(lang, "Engelle", "Block")) }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_SHORT).show()
+                            }
+                        blockBusy = false
+                    }
                 },
-                dismissButton = {
-                    TextButton(onClick = { showBlockConfirm = false }) { Text(localizedText(lang, "Vazgeç", "Cancel"), color = primaryInk) }
-                }
+                onDismiss = { showBlockConfirm = false }
             )
         }
     }
@@ -3204,7 +3188,7 @@ fun OtherProfileDialog(
                                                     border = BorderStroke(1.dp, DressKitStyle.borderColor()),
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
                                                 ) {
-                                                    Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(16.dp), tint = primaryInk)
+                                                    Icon(PwaBlockIcon, contentDescription = null, modifier = Modifier.size(16.dp), tint = primaryInk)
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(localizedText(lang, "Engeli Kaldır", "Unblock User"), color = primaryInk)
                                                 }
@@ -3357,7 +3341,7 @@ fun OtherProfileDialog(
                                                         modifier = Modifier.weight(1f).height(42.dp),
                                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
                                                     ) {
-                                                        Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(15.dp), tint = dangerInk)
+                                                        Icon(PwaBlockIcon, contentDescription = null, modifier = Modifier.size(15.dp), tint = dangerInk)
                                                         Spacer(modifier = Modifier.width(5.dp))
                                                         Text(localizedText(lang, "Engelle", "Block"), color = dangerInk, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     }
@@ -3373,7 +3357,7 @@ fun OtherProfileDialog(
                                                     modifier = Modifier.fillMaxWidth().height(40.dp),
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                                 ) {
-                                                    Icon(Icons.Outlined.Flag, contentDescription = null, modifier = Modifier.size(15.dp), tint = dangerInk)
+                                                    Icon(PwaFlagIcon, contentDescription = null, modifier = Modifier.size(15.dp), tint = dangerInk)
                                                     Spacer(modifier = Modifier.width(5.dp))
                                                     Text(localizedText(lang, "Şikayet Et", "Report"), color = dangerInk, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                                 }
@@ -3431,7 +3415,7 @@ fun OtherProfileDialog(
                                     ) {
                                         val isBlockedState = b.isBlockedByMe || b.hasBlockedMe
                                         Icon(
-                                            imageVector = if (isBlockedState) Icons.Outlined.Block else Icons.Outlined.Lock,
+                                            imageVector = if (isBlockedState) PwaBlockIcon else Icons.Outlined.Lock,
                                             contentDescription = null,
                                             modifier = Modifier.size(34.dp),
                                             tint = if (isBlockedState) dangerInk else DressKitStyle.accentColor()

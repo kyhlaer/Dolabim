@@ -38,9 +38,6 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +69,9 @@ import com.dresskit.wardrobe.model.DmMessageReactionSummary
 import com.dresskit.wardrobe.model.LocalProfileConfig
 import com.dresskit.wardrobe.model.PublicProfileHeader
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.PwaDeleteOutlineIcon
+import com.dresskit.wardrobe.ui.components.PwaEditIcon
+import com.dresskit.wardrobe.ui.components.PwaFlagIcon
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
 import kotlinx.coroutines.delay
@@ -430,7 +430,7 @@ internal fun DmReactionActionOverlay(
                                 if (renderedAny) HorizontalDivider(color = DressKitStyle.borderColor())
                                 renderedAny = true
                                 DmFloatingActionRow(
-                                    icon = Icons.Outlined.Edit,
+                                    icon = PwaEditIcon,
                                     label = localizedText(
                                         lang,
                                         "Düzenle (${anchor.message.editRemainingMinutes()} dk)",
@@ -477,7 +477,7 @@ internal fun DmReactionActionOverlay(
                                 if (renderedAny) HorizontalDivider(color = DressKitStyle.borderColor())
                                 renderedAny = true
                                 DmFloatingActionRow(
-                                    icon = Icons.Outlined.Flag,
+                                    icon = PwaFlagIcon,
                                     label = localizedText(lang, "Şikayet Et", "Report"),
                                     tint = dangerInk,
                                     onClick = {
@@ -489,7 +489,7 @@ internal fun DmReactionActionOverlay(
                             if (onDeleteMessage != null) {
                                 if (renderedAny) HorizontalDivider(color = DressKitStyle.borderColor())
                                 DmFloatingActionRow(
-                                    icon = Icons.Outlined.DeleteOutline,
+                                    icon = PwaDeleteOutlineIcon,
                                     label = localizedText(lang, "Mesajı Sil", "Delete Message"),
                                     tint = dangerInk,
                                     onClick = {

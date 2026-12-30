@@ -93,6 +93,14 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withFlavor("distribution" to "github")) { variant ->
+        // Compress JNI .so libraries (DEFLATED) in universal GitHub APK (~56 MB vs ~113 MB STORED),
+        // while preserving play flavor AAB uncompressed 16 KB page alignment (useLegacyPackaging = false).
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)

@@ -89,19 +89,24 @@ import androidx.compose.foundation.pager.rememberPagerState
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
 import com.dresskit.wardrobe.ui.components.BanStatusBannerCard
 import com.dresskit.wardrobe.ui.components.CommunityGuidelinesConsentDialog
+import com.dresskit.wardrobe.ui.components.PwaDeleteOutlineIcon
+import com.dresskit.wardrobe.ui.components.PwaEditIcon
+import com.dresskit.wardrobe.ui.components.PwaFlagIcon
+import com.dresskit.wardrobe.ui.components.PwaMoreVertIcon
+import com.dresskit.wardrobe.ui.components.PwaReplyIcon
+import com.dresskit.wardrobe.ui.components.PwaSendIcon
 import com.dresskit.wardrobe.ui.components.ReportContentDialog
+import com.dresskit.wardrobe.ui.components.SocialOverflowMenu
+import com.dresskit.wardrobe.ui.components.SocialOverflowMenuItem
 import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
 import com.dresskit.wardrobe.data.BanStatusRecord
 import com.dresskit.wardrobe.data.SafetyAndModerationService
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PushPin
@@ -113,14 +118,11 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Gif
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -133,8 +135,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1619,63 +1619,69 @@ fun SocialPostCard(
                     }
                     Box {
                         IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "İşlemler", tint = secondaryInk, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = PwaMoreVertIcon,
+                                contentDescription = localizedText(lang, "İşlemler", "Actions"),
+                                tint = secondaryInk,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        val postMenuItems = buildList {
                             if (!isMine) {
-                                DropdownMenuItem(
-                                    text = { Text(localizedText(lang, "Özel Sohbetten Yanıtla", "Reply in Chat")) },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onReplyInDm()
-                                    }
+                                add(
+                                    SocialOverflowMenuItem(
+                                        label = localizedText(lang, "Özel Sohbetten Yanıtla", "Reply in Chat"),
+                                        icon = PwaReplyIcon,
+                                        onClick = onReplyInDm
+                                    )
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(localizedText(lang, "Sohbette Gönder", "Send in Chat")) },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onForwardInDm()
-                                }
+                            add(
+                                SocialOverflowMenuItem(
+                                    label = localizedText(lang, "Sohbette Gönder", "Send in Chat"),
+                                    icon = PwaSendIcon,
+                                    onClick = onForwardInDm
+                                )
                             )
                             if (!isMine) {
-                                DropdownMenuItem(
-                                    text = { Text(localizedText(lang, "Şikayet Et", "Report"), color = Color(0xFFF43F5E)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Flag, contentDescription = null, tint = Color(0xFFF43F5E)) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onReportPost()
-                                    }
+                                add(
+                                    SocialOverflowMenuItem(
+                                        label = localizedText(lang, "Şikayet Et", "Report"),
+                                        icon = PwaFlagIcon,
+                                        isDanger = true,
+                                        onClick = onReportPost
+                                    )
                                 )
                             }
                             if (isMine) {
                                 val canEdit = post.canEditCaption()
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (canEdit) localizedText(lang, "Yazıyı Düzenle (${post.editRemainingMinutes()} dk)", "Edit Caption")
-                                            else localizedText(lang, "Düzenleme süresi doldu (15 dk)", "Edit expired (15m)")
-                                        )
-                                    },
-                                    enabled = canEdit,
-                                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onEditCaption()
-                                    }
+                                add(
+                                    SocialOverflowMenuItem(
+                                        label = if (canEdit) {
+                                            localizedText(lang, "Yazıyı Düzenle (${post.editRemainingMinutes()} dk)", "Edit Caption")
+                                        } else {
+                                            localizedText(lang, "Düzenleme süresi doldu (15 dk)", "Edit expired (15m)")
+                                        },
+                                        icon = PwaEditIcon,
+                                        enabled = canEdit,
+                                        onClick = onEditCaption
+                                    )
                                 )
-                                DropdownMenuItem(
-                                    text = { Text(localizedText(lang, "Gönderiyi Sil", "Delete Post"), color = Color(0xFFF43F5E)) },
-                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color(0xFFF43F5E)) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onDeletePost()
-                                    }
+                                add(
+                                    SocialOverflowMenuItem(
+                                        label = localizedText(lang, "Gönderiyi Sil", "Delete Post"),
+                                        icon = PwaDeleteOutlineIcon,
+                                        isDanger = true,
+                                        onClick = onDeletePost
+                                    )
                                 )
                             }
                         }
+                        SocialOverflowMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            items = postMenuItems
+                        )
                     }
                 }
             }
@@ -4075,7 +4081,7 @@ fun PostCommentsDialog(
                                             .background(DressKitStyle.accentColor())
                                     )
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                        imageVector = PwaReplyIcon,
                                         contentDescription = null,
                                         tint = DressKitStyle.accentColor(),
                                         modifier = Modifier.size(15.dp)
@@ -4234,7 +4240,7 @@ fun PostCommentsDialog(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            Icons.AutoMirrored.Outlined.Send,
+                                            PwaSendIcon,
                                             contentDescription = localizedText(lang, "Gönder", "Send"),
                                             tint = Color.White,
                                             modifier = Modifier.size(17.dp)
@@ -4426,7 +4432,7 @@ private fun CommentItemCard(
                         )
                         if (comment.authorUid != myUid) {
                             Icon(
-                                Icons.Outlined.Flag,
+                                PwaFlagIcon,
                                 contentDescription = localizedText(lang, "Şikayet Et", "Report"),
                                 tint = secondaryInk,
                                 modifier = Modifier
@@ -4436,9 +4442,9 @@ private fun CommentItemCard(
                         }
                         if (canDel) {
                             Icon(
-                                Icons.Outlined.DeleteOutline,
+                                PwaDeleteOutlineIcon,
                                 contentDescription = localizedText(lang, "Sil", "Delete"),
-                                tint = Color(0xFFF43F5E),
+                                tint = DressKitStyle.dangerColor(),
                                 modifier = Modifier
                                     .size(if (isReply) 15.dp else 16.dp)
                                     .clickable(onClick = onDelete)
@@ -4486,7 +4492,7 @@ private fun CommentItemCard(
                                 }
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                imageVector = PwaReplyIcon,
                                 contentDescription = null,
                                 tint = accent,
                                 modifier = Modifier.size(12.dp)
@@ -4575,7 +4581,7 @@ private fun CommentItemCard(
                             .padding(horizontal = 4.dp, vertical = 4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Reply,
+                            imageVector = PwaReplyIcon,
                             contentDescription = null,
                             tint = secondaryInk,
                             modifier = Modifier.size(if (isReply) 13.dp else 14.dp)

@@ -3,16 +3,22 @@ package com.dresskit.wardrobe
 import com.dresskit.wardrobe.data.AnimatedGifGenerator
 import com.dresskit.wardrobe.data.BanStatusRecord
 import com.dresskit.wardrobe.data.ContentModerationEngine
+import com.dresskit.wardrobe.data.ReportReason
 import com.dresskit.wardrobe.data.SafetyAndModerationService
 import com.dresskit.wardrobe.data.UgcReportRecord
 import com.dresskit.wardrobe.data.UserQuotaRecord
 import com.dresskit.wardrobe.model.AppLanguage
+import com.dresskit.wardrobe.ui.components.PwaIcons
+import com.dresskit.wardrobe.ui.components.ReportContentUiCopy
+import com.dresskit.wardrobe.ui.components.SafetyModalSpec
+import com.dresskit.wardrobe.ui.components.SocialMenuSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ModerationAndSafetyUnitTest {
 
@@ -211,5 +217,150 @@ class ModerationAndSafetyUnitTest {
         assertFalse(AnimatedGifGenerator.isSafeExternalGifUrl("data:image/svg+xml;base64,PHN2Zz4="))
         assertFalse(AnimatedGifGenerator.isSafeExternalGifUrl("http://media.tenor.com/abc/style.gif"))
         assertNull(SafetyAndModerationService.parseBanDoc(null))
+    }
+
+    @Test
+    fun reportModalAndSocialMenu_matchPwaCopyReasonsSoftCornersAndVectorIcons1To1() {
+        // Exact 7 report reasons in exact PWA order (TR + EN)
+        val reasons = ReportContentUiCopy.reasons()
+        assertEquals(7, reasons.size)
+        assertEquals(
+            listOf(
+                ReportReason.NUDITY,
+                ReportReason.VIOLENCE,
+                ReportReason.HARASSMENT,
+                ReportReason.SPAM,
+                ReportReason.CHILD_SAFETY,
+                ReportReason.IMPERSONATION,
+                ReportReason.OTHER
+            ),
+            reasons
+        )
+        assertEquals(
+            listOf(
+                "Çıplaklık veya cinsel içerik",
+                "Şiddet veya rahatsız edici görsel",
+                "Küfür, hakaret veya taciz",
+                "Spam veya dolandırıcılık",
+                "Çocuk güvenliği ihlali",
+                "Taklit hesap",
+                "Diğer"
+            ),
+            reasons.map { it.labelTr }
+        )
+        assertEquals(
+            listOf(
+                "Nudity or sexual content",
+                "Violence or graphic content",
+                "Profanity, harassment, or abuse",
+                "Spam or scam",
+                "Child safety violation",
+                "Impersonation",
+                "Other"
+            ),
+            reasons.map { it.labelEn }
+        )
+
+        // Exact TR & EN Report modal copy (1:1 docs/js/safety-ui.js)
+        assertEquals("İçeriği Şikayet Et", ReportContentUiCopy.title(AppLanguage.TR))
+        assertEquals("Report Content", ReportContentUiCopy.title(AppLanguage.EN))
+        assertEquals(
+            "Şikayet sebebini seç. Bildirimin inceleme kuyruğuna iletilir ve bu içerik senin ekranından anında gizlenir.",
+            ReportContentUiCopy.description(AppLanguage.TR)
+        )
+        assertEquals(
+            "Select a reason. Your report will be submitted for review and this content will be hidden from your view immediately.",
+            ReportContentUiCopy.description(AppLanguage.EN)
+        )
+        assertEquals(
+            "Ek açıklama (isteğe bağlı, en fazla 240 karakter)",
+            ReportContentUiCopy.detailsLabel(AppLanguage.TR)
+        )
+        assertEquals(
+            "Additional details (optional, max 240 chars)",
+            ReportContentUiCopy.detailsLabel(AppLanguage.EN)
+        )
+        assertEquals("Kısaca ne olduğunu yazabilirsin...", ReportContentUiCopy.detailsPlaceholder(AppLanguage.TR))
+        assertEquals("Briefly describe what happened...", ReportContentUiCopy.detailsPlaceholder(AppLanguage.EN))
+        assertEquals("Vazgeç", ReportContentUiCopy.cancelLabel(AppLanguage.TR))
+        assertEquals("Cancel", ReportContentUiCopy.cancelLabel(AppLanguage.EN))
+        assertEquals("Şikayet Et", ReportContentUiCopy.submitLabel(AppLanguage.TR))
+        assertEquals("Submit Report", ReportContentUiCopy.submitLabel(AppLanguage.EN))
+
+        // Soft corner geometry & responsive breakpoint constants (no sharp 4dp menu corners)
+        assertTrue("Menu corner must be soft (>= 14dp)", SocialMenuSpec.MENU_CORNER_DP >= 14f)
+        assertEquals(14f, SocialMenuSpec.MENU_CORNER_DP, 0.001f)
+        assertEquals(10f, SocialMenuSpec.ITEM_CORNER_DP, 0.001f)
+        assertEquals(215f, SocialMenuSpec.MIN_WIDTH_DP, 0.001f)
+        assertTrue(SocialMenuSpec.ICON_SIZE_DP in 18f..20f)
+        assertEquals(12f, SocialMenuSpec.ICON_TEXT_GAP_DP, 0.001f)
+        assertEquals(1f, SocialMenuSpec.BORDER_WIDTH_DP, 0.001f)
+
+        assertEquals(840, SafetyModalSpec.WIDE_MODAL_BREAKPOINT_DP)
+        assertFalse(SafetyModalSpec.isWideModal(390))
+        assertFalse(SafetyModalSpec.isWideModal(839))
+        assertTrue(SafetyModalSpec.isWideModal(840))
+        assertTrue(SafetyModalSpec.isWideModal(1280))
+        assertEquals(24f, SafetyModalSpec.MOBILE_SHEET_TOP_CORNER_DP, 0.001f)
+        assertEquals(22f, SafetyModalSpec.DESKTOP_MODAL_CORNER_DP, 0.001f)
+        assertTrue(SafetyModalSpec.REASON_PILL_CORNER_DP >= 18f)
+        assertEquals(240, SafetyModalSpec.DETAILS_MAX_LENGTH)
+        assertEquals(0.70f, SafetyModalSpec.DANGER_OUTLINE_BORDER_ALPHA, 0.001f)
+
+        // All PWA SVG ImageVectors build non-empty vector path nodes
+        val icons = PwaIcons.allMenuAndSafetyIcons()
+        assertEquals(14, icons.size)
+        icons.forEach { vec ->
+            assertTrue("Expected non-blank icon name", vec.name.isNotBlank())
+            assertEquals(24f, vec.viewportWidth, 0.001f)
+            assertEquals(24f, vec.viewportHeight, 0.001f)
+            assertTrue("Expected non-empty vector nodes for ${vec.name}", vec.root.size > 0)
+        }
+
+        // No user-facing safety/report copy may contain "DressKit" (only "Dolabım")
+        val allCopySamples = buildList {
+            for (lang in AppLanguage.entries) {
+                add(ReportContentUiCopy.title(lang))
+                add(ReportContentUiCopy.description(lang))
+                add(ReportContentUiCopy.detailsLabel(lang))
+                add(ReportContentUiCopy.detailsPlaceholder(lang))
+                add(ReportContentUiCopy.cancelLabel(lang))
+                add(ReportContentUiCopy.submitLabel(lang))
+                add(ReportContentUiCopy.submittedTitle(lang))
+                add(ReportContentUiCopy.submittedBody(lang))
+                add(ReportContentUiCopy.doneLabel(lang))
+                add(ReportContentUiCopy.blockUserButtonLabel(lang, "@style"))
+            }
+            reasons.forEach {
+                add(it.labelTr)
+                add(it.labelEn)
+            }
+        }
+        allCopySamples.forEach { txt ->
+            assertFalse(
+                "User-facing copy must never mention DressKit: $txt",
+                txt.contains("DressKit", ignoreCase = true)
+            )
+        }
+
+        // Verify SafetyDialogs.kt and SocialMenuAndPwaIcons.kt contain zero user-visible "DressKit" string literals
+        val srcRoots = listOf(
+            File("src/main/java/com/dresskit/wardrobe/ui/components"),
+            File("app/src/main/java/com/dresskit/wardrobe/ui/components")
+        )
+        val componentsDir = srcRoots.firstOrNull { it.exists() }
+            ?: error("ui/components directory not found")
+        listOf("SafetyDialogs.kt", "SocialMenuAndPwaIcons.kt").forEach { fileName ->
+            val src = File(componentsDir, fileName).readText()
+            val literalHits = Regex("\"[^\"\\r\\n]*DressKit[^\"\\r\\n]*\"", RegexOption.IGNORE_CASE)
+                .findAll(src)
+                .map { it.value }
+                .filterNot { it.startsWith("\"com.dresskit.") }
+                .toList()
+            assertTrue(
+                "Found user-visible DressKit string literal in $fileName: $literalHits",
+                literalHits.isEmpty()
+            )
+        }
     }
 }
