@@ -3,7 +3,8 @@ package com.dresskit.wardrobe
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Shield
 import com.dresskit.wardrobe.data.AppUpdateManager
 import com.dresskit.wardrobe.data.WhatsNewCatalog
@@ -53,21 +54,21 @@ class WhatsNewCatalogUnitTest {
 
     @Test
     fun `active version matches BuildConfig VERSION_NAME`() {
-        assertEquals("1.43.310", BuildConfig.VERSION_NAME)
+        assertEquals("1.43.311", BuildConfig.VERSION_NAME)
         assertEquals(BuildConfig.VERSION_NAME, WhatsNewCatalog.ACTIVE_VERSION)
         assertEquals("v${BuildConfig.VERSION_NAME}", WhatsNewCatalog.ACTIVE_VERSION_TAG)
     }
 
     @Test
-    fun `v143310 highlights use closed catalog icons, TR+EN copy, and zero DressKit branding`() {
+    fun `v143311 highlights use closed catalog icons, TR+EN copy, and zero DressKit branding`() {
         val highlights = WhatsNewCatalog.CURRENT_HIGHLIGHTS
         assertEquals(4, highlights.size)
-        assertEquals(listOf("shield", "lock", "layout", "sparkles"), highlights.map { it.iconKey })
+        assertEquals(listOf("social", "rocket", "layout", "shield"), highlights.map { it.iconKey })
 
-        assertEquals(Icons.Outlined.Shield, resolveWhatsNewIconVector(highlights[0].iconKey))
-        assertEquals(Icons.Outlined.Lock, resolveWhatsNewIconVector(highlights[1].iconKey))
+        assertEquals(Icons.Outlined.Group, resolveWhatsNewIconVector(highlights[0].iconKey))
+        assertEquals(Icons.Outlined.RocketLaunch, resolveWhatsNewIconVector(highlights[1].iconKey))
         assertEquals(Icons.AutoMirrored.Outlined.ViewQuilt, resolveWhatsNewIconVector(highlights[2].iconKey))
-        assertEquals(Icons.Outlined.AutoAwesome, resolveWhatsNewIconVector(highlights[3].iconKey))
+        assertEquals(Icons.Outlined.Shield, resolveWhatsNewIconVector(highlights[3].iconKey))
 
         highlights.forEach { item ->
             assertTrue(item.iconKey in WhatsNewCatalog.ALLOWED_ICON_KEYS)
@@ -87,10 +88,10 @@ class WhatsNewCatalogUnitTest {
     }
 
     @Test
-    fun `whats new launch gating shows once for v143310 and suppresses after dismissal`() {
+    fun `whats new launch gating shows once for v143311 and suppresses after dismissal`() {
         assertTrue(AppUpdateManager.shouldShowWhatsNewOnLaunch(null, WhatsNewCatalog.ACTIVE_VERSION))
-        assertTrue(AppUpdateManager.shouldShowWhatsNewOnLaunch("1.43.306", WhatsNewCatalog.ACTIVE_VERSION))
-        assertFalse(AppUpdateManager.shouldShowWhatsNewOnLaunch("1.43.310", WhatsNewCatalog.ACTIVE_VERSION))
-        assertFalse(AppUpdateManager.shouldShowWhatsNewOnLaunch("v1.43.310", WhatsNewCatalog.ACTIVE_VERSION))
+        assertTrue(AppUpdateManager.shouldShowWhatsNewOnLaunch("1.43.310", WhatsNewCatalog.ACTIVE_VERSION))
+        assertFalse(AppUpdateManager.shouldShowWhatsNewOnLaunch("1.43.311", WhatsNewCatalog.ACTIVE_VERSION))
+        assertFalse(AppUpdateManager.shouldShowWhatsNewOnLaunch("v1.43.311", WhatsNewCatalog.ACTIVE_VERSION))
     }
 }

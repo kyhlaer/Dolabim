@@ -16,7 +16,7 @@ data class WhatsNewHighlight(
  */
 object WhatsNewCatalog {
 
-    const val ACTIVE_VERSION: String = "1.43.310"
+    const val ACTIVE_VERSION: String = "1.43.311"
     const val ACTIVE_VERSION_TAG: String = "v$ACTIVE_VERSION"
     const val DEFAULT_ICON_KEY: String = "sparkles"
 
@@ -37,32 +37,32 @@ object WhatsNewCatalog {
 
     val CURRENT_HIGHLIGHTS: List<WhatsNewHighlight> = listOf(
         WhatsNewHighlight(
-            iconKey = "shield",
-            titleTr = "Güvenli Topluluk & Akıllı İçerik Koruması",
-            descTr = "Sosyal akış, yorumlar ve mesajlarda otomatik metin, görsel ve video güvenliği ile tek tıkla şikayet etme özelliği eklendi.",
-            titleEn = "Safer Community & Smart Content Protection",
-            descEn = "Added automatic text, photo, and video safety checks across the social feed, comments, and messages, along with one-tap reporting."
+            iconKey = "social",
+            titleTr = "Yenilenen Sosyal Menüler & Şikayet Ekranı",
+            descTr = "Sosyal akış, yorumlar ve mesajlardaki 3 nokta menüleri ile şikayet ekranı Web ve mobil arasında birebir aynı, yumuşak ve ferah tasarımla yenilendi.",
+            titleEn = "Refreshed Social Menus & Report Screen",
+            descEn = "The 3-dot menus and report screen across the social feed, comments, and messages have been refreshed with an identical, soft, and spacious design on Web and mobile."
         ),
         WhatsNewHighlight(
-            iconKey = "lock",
-            titleTr = "Gizlilik & Hesap Kontrolü",
-            descTr = "Paylaşılan fotoğraflardan konum (EXIF) bilgileri otomatik temizleniyor; Ayarlar'a gizlilik rehberi ve kalıcı hesap silme eklendi.",
-            titleEn = "Privacy & Account Control",
-            descEn = "Location data (EXIF) is now automatically stripped from shared photos, and Settings includes a privacy guide and permanent account deletion."
+            iconKey = "rocket",
+            titleTr = "Daha Hafif İndirme & Yüksek Kararlılık",
+            descTr = "Android kurulum paketi optimize edilerek yarı boyutuna indirildi, tüm ekranlarda daha akıcı ve kararlı deneyim sağlandı.",
+            titleEn = "Lighter Download & Higher Stability",
+            descEn = "The Android installation package has been optimized to half its previous size, delivering a smoother and more reliable experience across all screens."
         ),
         WhatsNewHighlight(
             iconKey = "layout",
             titleTr = "Tablet & PC İçin Yeni Kıyafet Detay Ekranı",
-            descTr = "Geniş ekranlarda kıyafet detayları artık arka planı yarı saydam, tam ortalı ve dengeli iki sütunlu modern pencerede açılıyor.",
+            descTr = "Geniş ekranlarda kıyafet detayları artık arka planı yarı saydam, tam ortalı ve dengeli iki sütunlu pencerede açılıyor.",
             titleEn = "New Clothing Detail View for Tablets & PC",
-            descEn = "On wide screens, clothing details now open in a centered, balanced two-column floating modal with a soft translucent backdrop."
+            descEn = "On wide screens, clothing details now open in a centered, balanced two-column floating window with a soft translucent backdrop."
         ),
         WhatsNewHighlight(
-            iconKey = "sparkles",
-            titleTr = "Daha Akıcı ve Sorunsuz Deneyim",
-            descTr = "Çoklu fotoğraf geçişleri, klavye kısayolları ve genel kararlılık iyileştirmeleri yapıldı.",
-            titleEn = "Smoother, More Reliable Experience",
-            descEn = "Improved multi-photo transitions, keyboard shortcuts, and overall stability across the app."
+            iconKey = "shield",
+            titleTr = "Gelişmiş Topluluk Güvenliği & Gizlilik",
+            descTr = "Otomatik metin/görsel güvenliği, konum (EXIF) temizliği, tek tıkla şikayet ve kalıcı hesap kontrolü iyileştirildi.",
+            titleEn = "Enhanced Community Safety & Privacy",
+            descEn = "Improved automatic text and image safety checks, photo location (EXIF) stripping, one-tap reporting, and permanent account control."
         )
     )
 
@@ -110,7 +110,7 @@ object WhatsNewCatalog {
             lower.contains("hız") || lower.contains("performans") || lower.contains("launch") ||
                 lower.contains("faster") -> "rocket"
             else -> {
-                val cycle = listOf("shield", "lock", "layout", "sparkles")
+                val cycle = listOf("social", "rocket", "layout", "shield")
                 resolveIconKey(cycle.getOrNull(fallbackIndex % cycle.size))
             }
         }
