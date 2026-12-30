@@ -55,3 +55,6 @@ versions/
 handoff.md
 AGENTS.md
 plan.md
+
+# Cloudflare Wrangler local cache/temp
+.wrangler/

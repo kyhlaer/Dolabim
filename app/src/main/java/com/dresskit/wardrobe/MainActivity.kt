@@ -164,6 +164,8 @@ import com.dresskit.wardrobe.model.Outfit
 import com.dresskit.wardrobe.model.Season
 import com.dresskit.wardrobe.model.SocialPostData
 import com.dresskit.wardrobe.model.localizedText
+import com.dresskit.wardrobe.ui.components.DELETE_ACCOUNT_WEB_URL
+import com.dresskit.wardrobe.ui.components.PRIVACY_WEB_URL
 import com.dresskit.wardrobe.ui.components.AppUpdateDialog
 import com.dresskit.wardrobe.ui.components.ImageCropperDialog
 import com.dresskit.wardrobe.ui.components.RemoteProGateDialog
@@ -256,6 +258,7 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLinkFlow = MutableStateFlow<String?>(null)
     private val pendingOpenActivityHeartFlow = MutableStateFlow(false)
     private val pendingOpenDmUidFlow = MutableStateFlow<String?>(null)
+    private val pendingOpenItemIdFlow = MutableStateFlow<String?>(null)
     private var pendingOAuthResumeCheck: Runnable? = null
 
     private fun cancelPendingOAuthResumeCheck() {
@@ -314,6 +317,12 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(SocialNotificationService.EXTRA_OPEN_DM_UID)?.takeIf { it.isNotBlank() }?.let {
             pendingOpenDmUidFlow.value = it
         }
+        intent.getStringExtra(PriceTrackerService.EXTRA_OPEN_ITEM_ID)
+            ?.takeIf { PriceTrackerService.isSafeOpenItemId(it) }
+            ?.let {
+                pendingOpenItemIdFlow.value = it
+                intent.removeExtra(PriceTrackerService.EXTRA_OPEN_ITEM_ID)
+            }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -330,6 +339,14 @@ class MainActivity : ComponentActivity() {
         }
         intent?.getStringExtra(SocialNotificationService.EXTRA_OPEN_DM_UID)?.takeIf { it.isNotBlank() }?.let {
             pendingOpenDmUidFlow.value = it
+        }
+        if (savedInstanceState == null) {
+            intent?.getStringExtra(PriceTrackerService.EXTRA_OPEN_ITEM_ID)
+                ?.takeIf { PriceTrackerService.isSafeOpenItemId(it) }
+                ?.let {
+                    pendingOpenItemIdFlow.value = it
+                    intent?.removeExtra(PriceTrackerService.EXTRA_OPEN_ITEM_ID)
+                }
         }
 
         Coil.setImageLoader {
@@ -378,6 +395,7 @@ class MainActivity : ComponentActivity() {
             val incomingDeepLink by pendingDeepLinkFlow.collectAsState()
             val openHeartFlag by pendingOpenActivityHeartFlow.collectAsState()
             val incomingOpenDmUid by pendingOpenDmUidFlow.collectAsState()
+            val incomingOpenItemId by pendingOpenItemIdFlow.collectAsState()
 
             DressKitTheme(
                 themeMode = themeMode,
@@ -397,6 +415,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeActivityHeart = { pendingOpenActivityHeartFlow.value = false },
                     incomingOpenDmUid = incomingOpenDmUid,
                     onConsumeOpenDmUid = { pendingOpenDmUidFlow.value = null },
+                    incomingOpenItemId = incomingOpenItemId,
+                    onConsumeOpenItemId = { pendingOpenItemIdFlow.value = null },
                     onChangeTheme = { next ->
                         themeMode = next
                         prefs.edit().putString(KEY_THEME_MODE, next.name).apply()
@@ -446,6 +466,8 @@ private fun DressKitApp(
     onConsumeActivityHeart: () -> Unit = {},
     incomingOpenDmUid: String? = null,
     onConsumeOpenDmUid: () -> Unit = {},
+    incomingOpenItemId: String? = null,
+    onConsumeOpenItemId: () -> Unit = {},
     onChangeTheme: (AppThemeMode) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
     onChangeGender: (GenderPreference, Boolean) -> Unit,
@@ -461,6 +483,7 @@ private fun DressKitApp(
 
     val items by repository.items.collectAsState()
     val outfits by repository.outfits.collectAsState()
+    val isRepositoryLoaded by repository.isLoaded.collectAsState()
     val inferredGender = remember(items) {
         OutfitRecommendationEngine.inferWardrobeGender(items.filter { !it.isWishlist })
     }
@@ -661,7 +684,7 @@ private fun DressKitApp(
     }
 
     fun checkAppUpdateManually(onUpdateFound: () -> Unit = {}) {
-        if (isCheckingUpdate) return
+        if (!BuildConfig.ENABLE_SELF_UPDATER || isCheckingUpdate) return
         scope.launch {
             isCheckingUpdate = true
             val found = AppUpdateManager.checkForUpdate(context, ignoreSnooze = true)
@@ -738,15 +761,19 @@ private fun DressKitApp(
         ensureNotificationPermission()
         scope.launch(Dispatchers.IO) {
             ImageStorage.cleanStaleCameraTempFiles(context)
-            AppUpdateManager.cleanStaleUpdateFiles(context)
+            if (BuildConfig.ENABLE_SELF_UPDATER) {
+                AppUpdateManager.cleanStaleUpdateFiles(context)
+            }
             PriceTrackerService.schedulePeriodicPriceCheck(context, forceUpdate = true)
             SocialNotificationService.schedulePeriodicChecks(context, forceUpdate = true)
         }
         scope.launch {
             remoteConfig = RemoteConfigManager.refreshIfNeeded(context)
         }
-        scope.launch {
-            availableUpdateInfo = AppUpdateManager.checkForUpdate(context, ignoreSnooze = false)
+        if (BuildConfig.ENABLE_SELF_UPDATER) {
+            scope.launch {
+                availableUpdateInfo = AppUpdateManager.checkForUpdate(context, ignoreSnooze = false)
+            }
         }
         scope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -819,7 +846,10 @@ private fun DressKitApp(
                     itemName = targetItem.name,
                     oldPriceText = oldText,
                     newPriceText = res.formattedPrice,
-                    notificationId = targetItem.id.hashCode()
+                    notificationId = targetItem.id.hashCode(),
+                    itemId = targetItem.id,
+                    discountPercent = res.discountPercent,
+                    isEn = isEn
                 )
                 val pctSuffix = if (res.discountPercent > 0) {
                     if (isEn) " (-${res.discountPercent}%)" else " (-%${res.discountPercent})"
@@ -1536,8 +1566,8 @@ private fun DressKitApp(
 
     val installedVersionName = remember(context) { AppUpdateManager.getInstalledVersionName(context) }
     var showAutoWhatsNewDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(showSplash, availableUpdateInfo, isAddingOrEditing) {
-        if (!showSplash && availableUpdateInfo == null && !isAddingOrEditing && !showReleaseNotesDialog) {
+    LaunchedEffect(showSplash, availableUpdateInfo, isAddingOrEditing, selectedItemId, incomingOpenItemId) {
+        if (!showSplash && availableUpdateInfo == null && !isAddingOrEditing && !showReleaseNotesDialog && selectedItemId == null && incomingOpenItemId.isNullOrBlank()) {
             val lastSeen = AppUpdateManager.getLastSeenWhatsNewVersion(context)
             if (AppUpdateManager.shouldShowWhatsNewOnLaunch(lastSeen, installedVersionName)) {
                 showAutoWhatsNewDialog = true
@@ -1583,11 +1613,13 @@ private fun DressKitApp(
         )
     }
 
-    availableUpdateInfo?.let { info ->
-        AppUpdateDialog(
-            updateInfo = info,
-            onDismiss = { availableUpdateInfo = null }
-        )
+    if (BuildConfig.ENABLE_SELF_UPDATER) {
+        availableUpdateInfo?.let { info ->
+            AppUpdateDialog(
+                updateInfo = info,
+                onDismiss = { availableUpdateInfo = null }
+            )
+        }
     }
 
     var showExitConfirmDialog by remember { mutableStateOf(false) }
@@ -1638,6 +1670,43 @@ private fun DressKitApp(
     var createSocialPostTriggerNonce by remember { mutableIntStateOf(0) }
     var openSwipeDiscoveryNonce by remember { mutableIntStateOf(0) }
     val responsive = DressKitStyle.responsive()
+
+    LaunchedEffect(incomingOpenItemId, isRepositoryLoaded) {
+        val targetId = incomingOpenItemId
+        if (!targetId.isNullOrBlank() && isRepositoryLoaded) {
+            val target = repository.items.value.find { it.id == targetId }
+            onConsumeOpenItemId()
+            showSplash = false
+            isAddingOrEditing = false
+            editingItem = null
+            pendingDraftPhotos = emptyList()
+            pendingDraftPhotoReplacement = null
+            activeOutfitDetail = null
+            showSettingsDialog = false
+            showPromptDialog = false
+            showReleaseNotesDialog = false
+            showAutoWhatsNewDialog = false
+            showTryOnDialog = false
+            activeCropSession?.let { s ->
+                s.bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                activeCropSession = null
+            }
+            activeDmPartnerUid = null
+            social.dismissAll()
+            wardrobeViewState = WardrobeViewState(wishlistOnly = target?.isWishlist ?: true)
+            pagerState.scrollToPage(0)
+            if (target != null) {
+                selectedItemId = target.id
+            } else {
+                selectedItemId = null
+                Toast.makeText(
+                    context,
+                    if (isEn) "This item is no longer in your wishlist." else "Bu ürün artık istek listende bulunmuyor.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     // Hardware back navigation across sub-routes, wishlist hierarchy + confirm before closing app
     BackHandler(enabled = true) {
@@ -1812,105 +1881,6 @@ private fun DressKitApp(
                         }
                     )
                 }
-            }
-
-            selectedItem != null -> {
-                val item = selectedItem
-                val relatedOutfits = remember(item.id, outfits) {
-                    outfits.filter { it.itemIds.contains(item.id) }
-                }
-                ItemDetailScreen(
-                    item = item,
-                    relatedOutfits = relatedOutfits,
-                    isTransformingStudio = isTransformingStudio,
-                    isRemovingBg = isRemovingBg,
-                    onBack = { selectedItemId = null },
-                    onEdit = {
-                        editingItem = item
-                        pendingDraftPhotos = emptyList()
-                        pendingDraftPhotoReplacement = null
-                        isAddingOrEditing = true
-                    },
-                    onShareItem = { social.sharingItemTarget = item },
-                    onToggleFavorite = {
-                        scope.launch { repository.toggleFavorite(item.id) }
-                    },
-                    onToggleExcludeFromOutfits = {
-                        scope.launch { repository.toggleExcludeFromOutfits(item.id) }
-                    },
-                    onSelectRemoveBg = { photoIdx ->
-                        applyOfflineRemoveBg(item, photoIdx)
-                    },
-                    onManualBgEdited = { photoIdx, newCutoutName ->
-                        scope.launch {
-                            repository.replaceCutoutPhotoAtIndex(item.id, photoIdx, newCutoutName)
-                        }
-                    },
-                    onSelectOriginal = {
-                        scope.launch { repository.setPhotoMode(item.id, useOriginal = true, useCatalog = false) }
-                    },
-                    onSelectOrCreateCatalog = { photoIdx ->
-                        transformItemPhotoToEcommerce(item, photoIdx)
-                    },
-                    onMarkWorn = {
-                        AnalyticsService.trackFeature("wear_mark", "item")
-                        scope.launch { repository.markItemsWorn(listOf(item.id)) }
-                    },
-                    onUpdateWearCount = { newCount ->
-                        AnalyticsService.trackFeature("wear_mark", "count")
-                        scope.launch {
-                            repository.setItemsWearCounts(mapOf(item.id to newCount))
-                            Toast.makeText(
-                                context,
-                                if (isEn) "Wear count updated" else "Giyilme sayısı güncellendi",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
-                    onMoveToWardrobe = {
-                        AnalyticsService.trackFeature("wishlist_move")
-                        scope.launch {
-                            repository.toggleWishlist(item.id, moveToWardrobe = true)
-                            Toast.makeText(context, strings.movedToWardrobeMsg, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onCheckWishlistPrice = {
-                        AnalyticsService.trackFeature("price_check")
-                        checkSingleWishlistItemPrice(item)
-                    },
-                    isCheckingWishlistPrice = isCheckingPrices,
-                    onAddCameraPhoto = {
-                        launchCameraFor(PhotoTarget.APPEND_TO_EXISTING_ITEM, item.id)
-                    },
-                    onAddGalleryPhotos = {
-                        launchGalleryFor(PhotoTarget.APPEND_TO_EXISTING_ITEM, item.id)
-                    },
-                    onEditCurrentPhoto = { idx ->
-                        val srcName = item.originalPhotoFileNames.getOrNull(idx)
-                            ?: item.photoFileNames.getOrNull(idx)
-                        if (srcName != null) {
-                            AnalyticsService.trackFeature("crop_photo", "detail")
-                            openCropperForSavedPhoto(
-                                fileName = srcName,
-                                target = PhotoTarget.EDIT_SINGLE_EXISTING_ITEM_PHOTO,
-                                photoIndex = idx,
-                                itemId = item.id
-                            )
-                        }
-                    },
-                    onSetCoverPhoto = { idx ->
-                        scope.launch { repository.setCoverPhotoAtIndex(item.id, idx) }
-                    },
-                    onRemovePhoto = { idx ->
-                        scope.launch { repository.removePhotoAtIndex(item.id, idx) }
-                    },
-                    onDeleteItem = {
-                        val id = item.id
-                        AnalyticsService.trackFeature("item_delete")
-                        selectedItemId = null
-                        scope.launch { repository.deleteItem(id) }
-                    }
-                )
             }
 
             activeOutfitDetail != null -> {
@@ -2272,6 +2242,106 @@ private fun DressKitApp(
             }
         }
 
+        // Overlay ItemDetailScreen above live wardrobe/sidebar (floating scrim modal >= 840dp, full-screen < 840dp)
+        if (!isAddingOrEditing && selectedItem != null) {
+            val item = selectedItem
+            val relatedOutfits = remember(item.id, outfits) {
+                outfits.filter { it.itemIds.contains(item.id) }
+            }
+            ItemDetailScreen(
+                item = item,
+                relatedOutfits = relatedOutfits,
+                isTransformingStudio = isTransformingStudio,
+                isRemovingBg = isRemovingBg,
+                onBack = { selectedItemId = null },
+                onEdit = {
+                    editingItem = item
+                    pendingDraftPhotos = emptyList()
+                    pendingDraftPhotoReplacement = null
+                    isAddingOrEditing = true
+                },
+                onShareItem = { social.sharingItemTarget = item },
+                onToggleFavorite = {
+                    scope.launch { repository.toggleFavorite(item.id) }
+                },
+                onToggleExcludeFromOutfits = {
+                    scope.launch { repository.toggleExcludeFromOutfits(item.id) }
+                },
+                onSelectRemoveBg = { photoIdx ->
+                    applyOfflineRemoveBg(item, photoIdx)
+                },
+                onManualBgEdited = { photoIdx, newCutoutName ->
+                    scope.launch {
+                        repository.replaceCutoutPhotoAtIndex(item.id, photoIdx, newCutoutName)
+                    }
+                },
+                onSelectOriginal = {
+                    scope.launch { repository.setPhotoMode(item.id, useOriginal = true, useCatalog = false) }
+                },
+                onSelectOrCreateCatalog = { photoIdx ->
+                    transformItemPhotoToEcommerce(item, photoIdx)
+                },
+                onMarkWorn = {
+                    AnalyticsService.trackFeature("wear_mark", "item")
+                    scope.launch { repository.markItemsWorn(listOf(item.id)) }
+                },
+                onUpdateWearCount = { newCount ->
+                    AnalyticsService.trackFeature("wear_mark", "count")
+                    scope.launch {
+                        repository.setItemsWearCounts(mapOf(item.id to newCount))
+                        Toast.makeText(
+                            context,
+                            if (isEn) "Wear count updated" else "Giyilme sayısı güncellendi",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onMoveToWardrobe = {
+                    AnalyticsService.trackFeature("wishlist_move")
+                    scope.launch {
+                        repository.toggleWishlist(item.id, moveToWardrobe = true)
+                        Toast.makeText(context, strings.movedToWardrobeMsg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onCheckWishlistPrice = {
+                    AnalyticsService.trackFeature("price_check")
+                    checkSingleWishlistItemPrice(item)
+                },
+                isCheckingWishlistPrice = isCheckingPrices,
+                onAddCameraPhoto = {
+                    launchCameraFor(PhotoTarget.APPEND_TO_EXISTING_ITEM, item.id)
+                },
+                onAddGalleryPhotos = {
+                    launchGalleryFor(PhotoTarget.APPEND_TO_EXISTING_ITEM, item.id)
+                },
+                onEditCurrentPhoto = { idx ->
+                    val srcName = item.originalPhotoFileNames.getOrNull(idx)
+                        ?: item.photoFileNames.getOrNull(idx)
+                    if (srcName != null) {
+                        AnalyticsService.trackFeature("crop_photo", "detail")
+                        openCropperForSavedPhoto(
+                            fileName = srcName,
+                            target = PhotoTarget.EDIT_SINGLE_EXISTING_ITEM_PHOTO,
+                            photoIndex = idx,
+                            itemId = item.id
+                        )
+                    }
+                },
+                onSetCoverPhoto = { idx ->
+                    scope.launch { repository.setCoverPhotoAtIndex(item.id, idx) }
+                },
+                onRemovePhoto = { idx ->
+                    scope.launch { repository.removePhotoAtIndex(item.id, idx) }
+                },
+                onDeleteItem = {
+                    val id = item.id
+                    AnalyticsService.trackFeature("item_delete")
+                    selectedItemId = null
+                    scope.launch { repository.deleteItem(id) }
+                }
+            )
+        }
+
         LaunchSplashOverlay(visible = showSplash)
     }
 }
@@ -2303,6 +2373,21 @@ internal class SocialOverlayState {
             is DeepLinkTarget.UserProfile -> activeOtherProfile = target.usernameOrUid to !target.isUid
             is DeepLinkTarget.SocialPost -> activeSocialPostTarget = target.postId to target.ownerUid
         }
+    }
+
+    fun dismissAll() {
+        showProfileHub = false
+        showDiscoverDialog = false
+        showActivityHeartDialog = false
+        showDmInboxDialog = false
+        replyPostInDmTarget = null
+        forwardPostInDmTarget = null
+        sharingItemTarget = null
+        activeSharedItemId = null
+        sharingOutfitTarget = null
+        activeSharedOutfitId = null
+        activeSocialPostTarget = null
+        activeOtherProfile = null
     }
 }
 
@@ -2908,6 +2993,7 @@ private fun ThemeSettingsDialog(
     inferredGender: GenderPreference,
     genderUserSet: Boolean,
     isCheckingUpdate: Boolean = false,
+    showSelfUpdateCheck: Boolean = BuildConfig.ENABLE_SELF_UPDATER,
     analyticsEnabled: Boolean = true,
     winterThemeEnabled: Boolean = true,
     onSelectTheme: (AppThemeMode) -> Unit,
@@ -3594,46 +3680,48 @@ private fun ThemeSettingsDialog(
                     Text(strings.studioPromptBtn, color = DressKitStyle.accentColor())
                 }
 
-                // Manual In-App Update Check Button
-                OutlinedButton(
-                    onClick = onCheckForUpdate,
-                    enabled = !isCheckingUpdate,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
-                    border = BorderStroke(1.dp, DressKitStyle.borderColor()),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Download,
-                        contentDescription = null,
-                        tint = DressKitStyle.accentColor(),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isCheckingUpdate) {
-                            localizedText(
-                                currentLanguage,
-                                "Güncellemeler denetleniyor...",
-                                "Checking for updates...",
-                                "Suche nach Updates...",
-                                "Recherche de mises à jour...",
-                                "Buscando actualizaciones...",
-                                "正在检查更新..."
-                            )
-                        } else {
-                            localizedText(
-                                currentLanguage,
-                                "Güncellemeleri Denetle",
-                                "Check for Updates",
-                                "Nach Updates suchen",
-                                "Vérifier les mises à jour",
-                                "Buscar actualizaciones",
-                                "检查更新"
-                            )
-                        },
-                        color = primaryInk
-                    )
+                // Manual In-App Update Check Button (GitHub self-updater flavor only)
+                if (showSelfUpdateCheck) {
+                    OutlinedButton(
+                        onClick = onCheckForUpdate,
+                        enabled = !isCheckingUpdate,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                        border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = null,
+                            tint = DressKitStyle.accentColor(),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isCheckingUpdate) {
+                                localizedText(
+                                    currentLanguage,
+                                    "Güncellemeler denetleniyor...",
+                                    "Checking for updates...",
+                                    "Suche nach Updates...",
+                                    "Recherche de mises à jour...",
+                                    "Buscando actualizaciones...",
+                                    "正在检查更新..."
+                                )
+                            } else {
+                                localizedText(
+                                    currentLanguage,
+                                    "Güncellemeleri Denetle",
+                                    "Check for Updates",
+                                    "Nach Updates suchen",
+                                    "Vérifier les mises à jour",
+                                    "Buscar actualizaciones",
+                                    "检查更新"
+                                )
+                            },
+                            color = primaryInk
+                        )
+                    }
                 }
 
                 // Release Notes Button
@@ -3682,7 +3770,48 @@ private fun ThemeSettingsDialog(
                     border = BorderStroke(1.dp, DressKitStyle.borderColor()), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(localizedText(currentLanguage, "Gizlilik & Güvenlik", "Privacy & Security"), color = primaryInk, fontWeight = FontWeight.Bold)
-                        Text(localizedText(currentLanguage, "Dolabın ve ayarların cihazında saklanır.", "Your wardrobe and settings are stored on your device."), color = secondaryInk, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            localizedText(
+                                currentLanguage,
+                                "Dolabın ve ayarların cihazında saklanır. Sosyal görsellerde EXIF/GPS verileri otomatik silinir.",
+                                "Your wardrobe and settings stay on your device. EXIF/GPS metadata is automatically stripped from social images."
+                            ),
+                            color = secondaryInk,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { SecurityGuards.openExternalUrlSafely(settingsContext, PRIVACY_WEB_URL) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                                border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    localizedText(currentLanguage, "Gizlilik & Kurallar", "Privacy & Rules"),
+                                    color = primaryInk,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { SecurityGuards.openExternalUrlSafely(settingsContext, DELETE_ACCOUNT_WEB_URL) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                                border = BorderStroke(1.dp, DressKitStyle.borderColor()),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    localizedText(currentLanguage, "Hesap Silme", "Account Deletion"),
+                                    color = primaryInk,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().toggleable(analyticsEnabled, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = onToggleAnalytics)
@@ -3831,11 +3960,26 @@ private data class ReleaseNoteVersion(
 
 private val RELEASE_NOTES_HISTORY = listOf(
     ReleaseNoteVersion(
-        version = "v1.43.306",
+        version = "v1.43.310",
         badgeTr = "Güncel",
         badgeEn = "Current",
         bulletsTr = AppUpdateManager.DEFAULT_WHATS_NEW_TR,
         bulletsEn = AppUpdateManager.DEFAULT_WHATS_NEW_EN
+    ),
+    ReleaseNoteVersion(
+        version = "v1.43.306",
+        badgeTr = null,
+        badgeEn = null,
+        bulletsTr = listOf(
+            "Tablet Yatay Modda 1:1 Web Masaüstü Deneyimi: Sol menü, marka başlığı, 5 sekme sırası, sekme başına değişen ana aksiyon tuşu ve sayfa hizalamaları Web PC sürümüyle birebir eşitlendi.",
+            "Dolabım Ana Ekranında Yatayda 4 Kıyafet: Hem Web hem Android tablet yatay modunda Dolabım ekranı artık yan yana 4 kıyafet kartı sığacak şekilde geniş ızgarayla açılır.",
+            "Sol Menü Tuşunda Kış & Kar Birikimi: Web masaüstündeki kar birikintisi, 4 mini yılbaşı süslemesi ve sekme geçişinde kar silkelenmesi animasyonu Android tablet yatay moduna birebir taşındı."
+        ),
+        bulletsEn = listOf(
+            "1:1 Desktop Experience on Landscape Tablets: Left sidebar, brand header, 5-tab navigation order, context-aware primary button, and page widths now match Web PC identically.",
+            "4-Column Wardrobe Grid in Tablet Landscape: Both Web and Android display 4 clothing cards per row on the Wardrobe home screen in landscape tablet mode.",
+            "Winter Snow & Holiday Ornaments on Sidebar CTA: Curved snow accumulation, 4 miniature holiday ornaments, and tab-switch snow shedding now mirror Web PC on Android landscape tablets."
+        )
     ),
     ReleaseNoteVersion(
         version = "v1.43.305",

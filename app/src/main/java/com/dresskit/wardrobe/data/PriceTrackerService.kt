@@ -86,6 +86,9 @@ object PriceTrackerService {
 
     private const val LEGACY_CHANNEL_ID = "dolabim_price_drops"
     private const val CHANNEL_ID = "dolabim_price_drops_high"
+    const val EXTRA_OPEN_ITEM_ID = "open_item_id"
+    private const val ACTION_OPEN_PRICE_DROP_ITEM_SUFFIX = ".ACTION_OPEN_PRICE_DROP_ITEM"
+    private val SAFE_OPEN_ITEM_ID_REGEX = Regex("^[a-zA-Z0-9._:-]{1,128}$")
     private const val NOTIFICATION_ACCENT_COLOR = 0xFFB65B43.toInt()
     private const val JOB_ID = 4301
     private const val WORKER_PROXY_ENDPOINT = "https://dolabim-price.dolabim-api.workers.dev/"
@@ -883,6 +886,51 @@ object PriceTrackerService {
         prefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, nowMs).apply()
     }
 
+    fun isSafeOpenItemId(raw: String?): Boolean =
+        !raw.isNullOrBlank() && SAFE_OPEN_ITEM_ID_REGEX.matches(raw)
+
+    data class PriceDropNotificationContent(
+        val title: String,
+        val compactText: String,
+        val bigText: String
+    )
+
+    fun formatPriceDropNotificationContent(
+        itemName: String,
+        oldPriceText: String,
+        newPriceText: String,
+        discountPercent: Int = 0,
+        isEn: Boolean = false
+    ): PriceDropNotificationContent {
+        val cleanName = itemName.trim().ifEmpty { if (isEn) "Wishlist item" else "İstek listesi ürünü" }
+        val pctSuffix = if (discountPercent > 0) {
+            if (isEn) " (-$discountPercent%)" else " (-%$discountPercent)"
+        } else {
+            ""
+        }
+        val title = if (isEn) "Price Drop! $cleanName" else "Fiyat Düştü! $cleanName"
+        val compactText = "$oldPriceText → $newPriceText$pctSuffix"
+        val bigText = if (isEn) {
+            "\"$cleanName\" in your wishlist dropped from $oldPriceText to $newPriceText!$pctSuffix"
+        } else {
+            "İstek listendeki \"$cleanName\" ürünü $oldPriceText fiyatından $newPriceText fiyatına düştü!$pctSuffix"
+        }
+        return PriceDropNotificationContent(
+            title = title,
+            compactText = compactText,
+            bigText = bigText
+        )
+    }
+
+    private fun isEnglishAppLanguage(context: Context): Boolean {
+        val code = runCatching {
+            context.applicationContext
+                .getSharedPreferences("dolabim_prefs", Context.MODE_PRIVATE)
+                .getString("app_language", "TR")
+        }.getOrNull()
+        return !code.equals("TR", ignoreCase = true)
+    }
+
     fun cancelPriceDropNotification(context: Context, notificationId: Int) {
         runCatching {
             NotificationManagerCompat.from(context).cancel(notificationId)
@@ -944,7 +992,9 @@ object PriceTrackerService {
                     itemName = item.name,
                     oldPriceText = oldText,
                     newPriceText = res.formattedPrice,
-                    notificationId = item.id.hashCode()
+                    notificationId = item.id.hashCode(),
+                    itemId = item.id,
+                    discountPercent = res.discountPercent
                 )
             } else if (res.discountEnded) {
                 cancelPriceDropNotification(context, item.id.hashCode())
@@ -968,7 +1018,10 @@ object PriceTrackerService {
         itemName: String,
         oldPriceText: String,
         newPriceText: String,
-        notificationId: Int
+        notificationId: Int,
+        itemId: String = "",
+        discountPercent: Int = 0,
+        isEn: Boolean = isEnglishAppLanguage(context)
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -994,7 +1047,11 @@ object PriceTrackerService {
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = "${context.packageName}$ACTION_OPEN_PRICE_DROP_ITEM_SUFFIX"
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (isSafeOpenItemId(itemId)) {
+                putExtra(EXTRA_OPEN_ITEM_ID, itemId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -1003,15 +1060,20 @@ object PriceTrackerService {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val content = formatPriceDropNotificationContent(
+            itemName = itemName,
+            oldPriceText = oldPriceText,
+            newPriceText = newPriceText,
+            discountPercent = discountPercent,
+            isEn = isEn
+        )
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_dolabim)
             .setColor(NOTIFICATION_ACCENT_COLOR)
-            .setContentTitle("Fiyat Düştü! $itemName")
-            .setContentText("$oldPriceText → $newPriceText")
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText("İstek listendeki \"$itemName\" ürünü $oldPriceText fiyatından $newPriceText fiyatına düştü!")
-            )
+            .setContentTitle(content.title)
+            .setContentText(content.compactText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content.bigText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)

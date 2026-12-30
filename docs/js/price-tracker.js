@@ -590,23 +590,86 @@ export function applyFetchedPriceToItem(
   };
 }
 
-export function showPriceDropBrowserNotification(title, body) {
+const SAFE_OPEN_ITEM_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+export function isSafeOpenItemId(raw) {
+  return typeof raw === 'string' && SAFE_OPEN_ITEM_ID_RE.test(raw);
+}
+
+export function priceDropNotificationTag(itemId) {
+  return isSafeOpenItemId(itemId) ? `price-drop-${itemId}` : '';
+}
+
+export function formatPriceDropNotificationContent(
+  itemName,
+  oldPriceText,
+  newPriceText,
+  { discountPercent = 0, lang = 'TR' } = {}
+) {
+  const isTr = lang === 'TR';
+  const cleanName = String(itemName || '').trim() || (isTr ? 'İstek listesi ürünü' : 'Wishlist item');
+  const pct = Number(discountPercent) > 0 ? Math.round(Number(discountPercent)) : 0;
+  const pctSuffix = pct > 0 ? (isTr ? ` (-%${pct})` : ` (-${pct}%)`) : '';
+  return {
+    title: isTr ? `Fiyat Düştü! ${cleanName}` : `Price Drop! ${cleanName}`,
+    body: `${oldPriceText} → ${newPriceText}${pctSuffix}`
+  };
+}
+
+export function closePriceDropBrowserNotification(itemId) {
+  const tag = priceDropNotificationTag(itemId);
+  if (!tag || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.getRegistration().then((reg) => {
+    if (!reg || typeof reg.getNotifications !== 'function') return;
+    return reg.getNotifications({ tag }).then((list) => {
+      list.forEach((n) => {
+        try { n.close(); } catch {}
+      });
+    });
+  }).catch(() => {});
+}
+
+export function showPriceDropBrowserNotification(title, body, options = {}) {
   if (!isPriceReminderEnabled()) return;
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
+  const itemId = typeof options === 'string' ? options : (options?.itemId || '');
+  const onClick = typeof options === 'object' && typeof options?.onClick === 'function' ? options.onClick : null;
+  const safeId = isSafeOpenItemId(itemId) ? itemId : '';
+  const tag = priceDropNotificationTag(safeId);
+  const notifOpts = {
+    body,
+    icon: './icons/icon-192.png?v=4',
+    badge: './icons/icon-192.png?v=4',
+    ...(tag ? { tag } : {}),
+    ...(safeId ? { data: { wishlistItem: safeId } } : {})
+  };
+  const showWindowNotification = () => {
+    try {
+      const notif = new Notification(title, notifOpts);
+      if (safeId && onClick) {
+        notif.onclick = () => {
+          try { window.focus(); } catch {}
+          try { notif.close(); } catch {}
+          onClick(safeId);
+        };
+      }
+    } catch {
+      // ignore notification errors
+    }
+  };
   try {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistration().then((reg) => {
         if (reg && typeof reg.showNotification === 'function') {
-          reg.showNotification(title, { body, icon: './icons/icon-192.png?v=4', badge: './icons/icon-192.png?v=4' });
-        } else {
-          new Notification(title, { body, icon: './icons/icon-192.png?v=4' });
+          return reg.showNotification(title, notifOpts);
         }
-      }).catch(() => {});
+        showWindowNotification();
+      }).catch(() => showWindowNotification());
     } else {
-      new Notification(title, { body, icon: './icons/icon-192.png?v=4' });
+      showWindowNotification();
     }
   } catch {
-    // ignore notification errors
+    showWindowNotification();
   }
 }

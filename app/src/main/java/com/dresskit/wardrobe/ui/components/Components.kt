@@ -874,14 +874,15 @@ fun WearCountEditorDialog(
 fun ExcludeFromOutfitsCard(
     checked: Boolean,
     onToggle: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    unselectedContainerColor: Color = DressKitStyle.cardSurface()
 ) {
     val lang = LocalAppLanguage.current
     val primaryInk = DressKitStyle.primaryInk()
     val secondaryInk = DressKitStyle.secondaryInk()
     val accent = DressKitStyle.accentColor()
     val cardBg by animateColorAsState(
-        targetValue = if (checked) DressKitStyle.accentSoft() else DressKitStyle.cardSurface(),
+        targetValue = if (checked) DressKitStyle.accentSoft() else unselectedContainerColor,
         animationSpec = tween(durationMillis = 180),
         label = "excludeCardBg"
     )

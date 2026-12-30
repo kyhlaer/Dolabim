@@ -98,6 +98,19 @@ import {
   updateSharedOutfitOwner,
   verifyAndCompleteOtpChallenge
 } from './social.js';
+import {
+  isReservedUsername,
+  validateUsernameModeration
+} from './content-moderation.js';
+import {
+  fetchMyBanStatus,
+  validateSocialImageFile
+} from './safety-guard.js';
+import {
+  ensureCommunityGuidelinesConsent,
+  openDeleteAccountModal,
+  openReportModal
+} from './safety-ui.js';
 
 export function avatarCircleHtml(avatarSrc, label = 'D', size = 36) {
   const safe = safeImgSrc(avatarSrc || '');
@@ -904,6 +917,14 @@ export function openUsernameRequiredModal({
               }
               return;
             }
+            const modCheck = validateUsernameModeration(uname, lang);
+            if (!modCheck.allowed) {
+              if (userHint) {
+                userHint.style.color = 'var(--danger-vivid, #DC2626)';
+                userHint.textContent = modCheck.message;
+              }
+              return;
+            }
             try {
               const avail = await checkUsernameAvailable(uname);
               if (userHint) {
@@ -941,6 +962,11 @@ export function openUsernameRequiredModal({
             const uname = normalizeUsername(inp?.value || '');
             if (!isValidUsername(uname)) {
               showErr(localizedText(lang, 'Geçerli bir kullanıcı adı gir (en az 3 karakter: a-z, 0-9, _, .).', 'Enter a valid username (3-24 chars: a-z, 0-9, _, .).'));
+              return;
+            }
+            const modCheck = validateUsernameModeration(uname, lang);
+            if (!modCheck.allowed) {
+              showErr(modCheck.message);
               return;
             }
             const emailVal = (emailInp?.value || '').trim().toLowerCase();
@@ -1247,6 +1273,9 @@ export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR',
         <button type="button" class="btn-danger-outline btn-sm" id="${esc(idPrefix)}SignOutBtn" style="width:100%; white-space:nowrap;">
           ${svgIcon('logout', 15)} <span>${localizedText(lang, 'Çıkış Yap / Hesap Değiştir', 'Sign Out / Switch Account')}</span>
         </button>
+        <button type="button" class="btn-danger-outline btn-sm" id="${esc(idPrefix)}DeleteAccBtn" style="width:100%; white-space:nowrap; opacity:0.92;">
+          ${svgIcon('deleteOutline', 15)} <span>${localizedText(lang, 'Hesabımı Kalıcı Olarak Sil', 'Permanently Delete Account')}</span>
+        </button>
       </div>
     `;
   }
@@ -1269,6 +1298,9 @@ export function renderAccountSecurityCardHtml({ profile, authState, lang = 'TR',
         </button>
         <button type="button" class="btn-secondary btn-sm" id="${esc(idPrefix)}SignInBtn" style="width:100%; white-space:nowrap;">
           ${svgIcon('login', 15)} <span>${localizedText(lang, 'Başka Hesaba Giriş Yap', 'Sign In to Another Account')}</span>
+        </button>
+        <button type="button" class="btn-danger-outline btn-sm" id="${esc(idPrefix)}DeleteAccBtn" style="width:100%; white-space:nowrap;">
+          ${svgIcon('deleteOutline', 15)} <span>${localizedText(lang, 'Hesabımı Kalıcı Olarak Sil', 'Permanently Delete Account')}</span>
         </button>
       </div>
     `;
@@ -1358,6 +1390,17 @@ export function bindAccountSecurityCardEvents({
     showToast(localizedText(lang, 'Hesaptan çıkış yapıldı.', 'Signed out of account.'));
     onRefresh?.();
     onAccountChanged?.();
+  });
+  root.querySelector(`#${idPrefix}DeleteAccBtn`)?.addEventListener('click', () => {
+    openDeleteAccountModal({
+      openModal,
+      showToast,
+      lang,
+      onDeleted: () => {
+        onRefresh?.();
+        onAccountChanged?.();
+      }
+    });
   });
 }
 
@@ -1615,7 +1658,11 @@ export async function openShareGarmentModal({
         loadingEl.innerHTML = `<div class="muted-note">${localizedText(lang, 'Paylaşım linki hazırlanıyor...', 'Creating shareable link...')}</div>`;
         contentEl.style.display = 'none';
         try {
-          shared = await shareGarment(item, profile, photoMap, lang);
+          shared = await shareGarment(item, profile, photoMap, lang, {
+            onStatus: (msg) => {
+              if (loadingEl) loadingEl.innerHTML = `<div class="muted-note">${esc(msg)}</div>`;
+            }
+          });
           loadingEl.style.display = 'none';
           contentEl.style.display = 'flex';
           renderSharedBody();
@@ -2470,6 +2517,7 @@ export function openPublicProfileModal(ctx) {
                 <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn">${svgIcon('share', 15)} <span>${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</span></button>
                 <button type="button" class="btn-danger-outline btn-sm" id="ppBlockBtn">${svgIcon('block', 15)} <span>${localizedText(lang, 'Engelle', 'Block User')}</span></button>
               </div>
+              <button type="button" class="btn-danger-outline btn-sm" id="ppReportProfileBtn" style="width:100%;">${svgIcon('flag', 15)} <span>${localizedText(lang, 'Şikayet Et', 'Report')}</span></button>
             </div>
           ` : `
             <button type="button" class="btn-secondary btn-sm" id="ppShareProfileBtn" style="width:100%;">${svgIcon('share', 15)} ${localizedText(lang, 'Profili Paylaş', 'Share Profile')}</button>
@@ -2611,6 +2659,21 @@ export function openPublicProfileModal(ctx) {
               showToast(e?.message || 'Hata');
             }
           }
+        });
+        mountEl.querySelector('#ppReportProfileBtn')?.addEventListener('click', async () => {
+          const okUser = await requireUsernameOrPrompt(ctx, localizedText(lang, 'Şikayet göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before submitting a report.'));
+          if (!okUser) return;
+          openReportModal({
+            openModal,
+            showToast,
+            lang,
+            targetType: 'profile',
+            targetId: header.uid,
+            targetOwnerUid: header.uid,
+            targetOwnerUsername: header.username || '',
+            snapshotText: [header.displayName, header.bio].filter(Boolean).join(' — '),
+            onBlocked: () => loadAndRender()
+          });
         });
         mountEl.querySelector('#ppBlockBtn')?.addEventListener('click', async () => {
           const label = header.displayName || (header.username ? `@${header.username}` : 'Kullanıcı');
@@ -3172,7 +3235,7 @@ export function openProfileHubModal(ctx) {
                 const secs = new Set(draft.showcaseSections || []);
                 secs.add('custom');
                 draft.showcaseSections = [...secs];
-                draft.customShowcaseItems = [
+                const nextCustomItems = [
                   ...(draft.customShowcaseItems || []),
                   {
                     id: createId('sc'),
@@ -3185,11 +3248,18 @@ export function openProfileHubModal(ctx) {
                     createdAtMs: Date.now()
                   }
                 ];
-                draft = await saveAndSyncProfile(draft, appState.items || [], appState.outfits || [], photoMap, lang);
+                draft = await saveAndSyncProfile(
+                  { ...draft, customShowcaseItems: nextCustomItems },
+                  appState.items || [],
+                  appState.outfits || [],
+                  photoMap,
+                  lang,
+                  { onStatus: (msg) => showToast(msg) }
+                );
                 onProfileUpdated?.();
                 renderPreview();
-              } catch {
-                showToast(localizedText(lang, 'Görsel eklenemedi', 'Could not add image'));
+              } catch (err) {
+                showToast(err?.message || localizedText(lang, 'Görsel eklenemedi', 'Could not add image'));
               }
             });
           });
@@ -3396,12 +3466,13 @@ export function openProfileHubModal(ctx) {
             const f = files[0];
             if (!f) return;
             try {
+              await validateSocialImageFile(f, { allowGif: false, lang });
               const raw = await fileToOrientedDataUrl(f, 512);
               const pair = await compressAvatarPair(raw);
               draft = { ...draft, ...pair };
               renderEdit();
-            } catch {
-              showToast(localizedText(lang, 'Fotoğraf yüklenemedi', 'Could not load image'));
+            } catch (err) {
+              showToast(sanitizeErrorMessage(err, localizedText(lang, 'Fotoğraf yüklenemedi', 'Could not load image')));
             }
           });
         };
@@ -3419,6 +3490,11 @@ export function openProfileHubModal(ctx) {
           const norm = normalizeUsername(draft.username);
           if (!isValidUsername(norm)) {
             if (stEl) { stEl.textContent = localizedText(lang, 'Geçersiz format (3-24 karakter: a-z, 0-9, _, .)', 'Invalid format'); stEl.style.color = 'var(--danger)'; }
+            return;
+          }
+          const modCheck = validateUsernameModeration(norm, lang);
+          if (!modCheck.allowed) {
+            if (stEl) { stEl.textContent = modCheck.message; stEl.style.color = 'var(--danger)'; }
             return;
           }
           try {
@@ -3474,6 +3550,7 @@ export function openProfileHubModal(ctx) {
             const f = files[0];
             if (!f) return;
             try {
+              await validateSocialImageFile(f, { allowGif: false, lang });
               const raw = await fileToOrientedDataUrl(f, 800);
               const compressed = await compressGarmentPhotoForCloud(raw, 680, 210000);
               const nm = window.prompt(localizedText(lang, 'Özel parça adı:', 'Custom piece name:'), localizedText(lang, 'Özel Parçam', 'My Custom Piece'));
@@ -3547,6 +3624,12 @@ export function openProfileHubModal(ctx) {
           showToast(localizedText(lang, 'Kullanıcı adı 3-24 karakter olmalı (a-z, 0-9, _, .)', 'Username must be 3-24 chars (a-z, 0-9, _, .)'));
           return;
         }
+        if (cleanNewUser && isReservedUsername(cleanNewUser)) {
+          showToast(validateUsernameModeration(cleanNewUser, lang).message);
+          return;
+        }
+        const acceptedCg = await ensureCommunityGuidelinesConsent({ openModal, showToast, lang });
+        if (!acceptedCg) return;
         if (cleanNewUser && !normalizeUsername(prevLocal.username) && !getAuthAccountState().isEmailLinked) {
           openUsernameRequiredModal({
             openModal,
@@ -3578,7 +3661,18 @@ export function openProfileHubModal(ctx) {
         saving = true;
         syncFooterForTab();
         try {
-          draft = await saveAndSyncProfile(draft, appState.items || [], appState.outfits || [], photoMap, lang);
+          draft = await saveAndSyncProfile(
+            draft,
+            appState.items || [],
+            appState.outfits || [],
+            photoMap,
+            lang,
+            {
+              onStatus: (msg) => {
+                if (footerSaveBtn) footerSaveBtn.textContent = msg;
+              }
+            }
+          );
           onProfileUpdated?.();
           activeSubTab = 'preview';
           updateTabBtns();
@@ -3806,7 +3900,19 @@ export async function openShareOutfitModal({
         loadingEl.innerHTML = `<div class="muted-note">${localizedText(lang, 'Kombin paylaşım linki hazırlanıyor...', 'Creating outfit link...')}</div>`;
         contentEl.style.display = 'none';
         try {
-          shared = await shareOutfit({ title: outfitTitle, pieces, harmonyScore, harmonyNote, weatherLabel, profile, photoMap, lang });
+          shared = await shareOutfit({
+            title: outfitTitle,
+            pieces,
+            harmonyScore,
+            harmonyNote,
+            weatherLabel,
+            profile,
+            photoMap,
+            lang,
+            onStatus: (msg) => {
+              if (loadingEl) loadingEl.innerHTML = `<div class="muted-note">${esc(msg)}</div>`;
+            }
+          });
           loadingEl.style.display = 'none';
           contentEl.style.display = 'flex';
           renderSharedBody();
@@ -3858,7 +3964,7 @@ export function openSharedOutfitViewerModal({
           return;
         }
         let { liked, count } = likeInit;
-        const ownerTag = shared.ownerUsername ? `@${shared.ownerUsername}` : (shared.ownerDisplayName || localizedText(lang, 'Dolabım Kullanıcısı', 'DressKit User'));
+        const ownerTag = shared.ownerUsername ? `@${shared.ownerUsername}` : (shared.ownerDisplayName || localizedText(lang, 'Dolabım Kullanıcısı', 'Dolabım User'));
 
         const renderBody = () => {
           bodyEl.innerHTML = `

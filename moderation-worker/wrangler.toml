@@ -1,0 +1,24 @@
+name = "dolabim-moderation"
+main = "src/index.js"
+compatibility_date = "2026-12-29"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[vars]
+FIREBASE_PROJECT_ID = "dolabim-stats"
+MODERATION_PRIMARY = "workers_ai"
+GEMINI_MODEL = "gemini-2.5-flash"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
+RATE_LIMIT_MAX = "30"
+RATE_LIMIT_WINDOW_MS = "600000"
+
+# Cloudflare Workers AI primary binding (free tier visual moderation):
+[ai]
+binding = "AI"
+
+# Optional fallback secret (NEVER put API keys in wrangler.toml or source code):
+#   wrangler secret put GEMINI_API_KEY

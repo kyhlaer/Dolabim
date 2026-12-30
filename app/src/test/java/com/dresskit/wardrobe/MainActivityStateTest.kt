@@ -38,4 +38,32 @@ class MainActivityStateTest {
         assertNull(state.activeOtherProfile)
         assertNull(state.activeSocialPostTarget)
     }
+
+    @Test
+    fun socialOverlayState_dismissAllClearsEveryOverlay() {
+        val state = SocialOverlayState()
+        state.showProfileHub = true
+        state.showDiscoverDialog = true
+        state.showActivityHeartDialog = true
+        state.showDmInboxDialog = true
+        state.activeSharedItemId = "item-123"
+        state.activeSharedOutfitId = "outfit-456"
+        state.activeOtherProfile = "kyhlaer" to true
+        state.activeSocialPostTarget = "post-1" to "owner-2"
+
+        state.dismissAll()
+
+        assertEquals(false, state.showProfileHub)
+        assertEquals(false, state.showDiscoverDialog)
+        assertEquals(false, state.showActivityHeartDialog)
+        assertEquals(false, state.showDmInboxDialog)
+        assertNull(state.replyPostInDmTarget)
+        assertNull(state.forwardPostInDmTarget)
+        assertNull(state.sharingItemTarget)
+        assertNull(state.activeSharedItemId)
+        assertNull(state.sharingOutfitTarget)
+        assertNull(state.activeSharedOutfitId)
+        assertNull(state.activeSocialPostTarget)
+        assertNull(state.activeOtherProfile)
+    }
 }

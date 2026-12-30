@@ -1,12 +1,18 @@
 const CACHE_PREFIX = 'dolabim-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.43.306`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.43.310`;
 const APP_SHELL_URLS = [
   './',
   './index.html',
+  './privacy.html',
+  './delete-account.html',
   './manifest.webmanifest',
   './css/styles.css',
   './data/tr-places.txt',
   './js/security.js',
+  './js/content-moderation.js',
+  './js/media-moderation.js',
+  './js/safety-guard.js',
+  './js/safety-ui.js',
   './js/boot-guard.js',
   './js/icons.js',
   './js/constants.js',
@@ -237,14 +243,45 @@ async function checkInbox(update) {
   }
 }
 
+const SAFE_OPEN_ITEM_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+
 self.addEventListener('notificationclick', event => {
   event.notification.close();
+  const data = event.notification.data || {};
+  const wishItem = typeof data.wishlistItem === 'string' && SAFE_OPEN_ITEM_ID_RE.test(data.wishlistItem)
+    ? data.wishlistItem
+    : '';
   const url = new URL('./', self.registration.scope);
-  if (event.notification.data?.inbox) url.searchParams.set('inbox', event.notification.data.inbox);
+  if (wishItem) url.searchParams.set('wishlistItem', wishItem);
+  else if (data.inbox) url.searchParams.set('inbox', data.inbox);
   event.waitUntil((async () => {
-    const windows = await clients.matchAll({ type: 'window' });
+    const windows = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     const tab = windows.find(client => client.url.startsWith(self.registration.scope));
     if (tab) {
+      if (wishItem && typeof tab.postMessage === 'function') {
+        const focusPromise = tab.focus().catch(() => null);
+        const handled = await new Promise((resolve) => {
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(ok);
+          };
+          const timer = setTimeout(() => finish(false), 600);
+          try {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = (e) => finish(Boolean(e.data?.ok));
+            tab.postMessage({ type: 'dolabim-open-item', itemId: wishItem }, [channel.port2]);
+          } catch {
+            finish(false);
+          }
+        });
+        if (handled) {
+          await focusPromise;
+          return;
+        }
+      }
       try {
         const navigated = await tab.navigate(url.href);
         if (navigated) return navigated.focus();

@@ -10,7 +10,12 @@ import com.dresskit.wardrobe.ui.components.SwipeAxisLock
 import com.dresskit.wardrobe.ui.components.WinterDockSnowBridge
 import com.dresskit.wardrobe.ui.components.resolveDesktopPrimaryCta
 import com.dresskit.wardrobe.ui.components.resolveDesktopSidebarNavLabels
+import com.dresskit.wardrobe.ui.screens.ItemDetailModalSpec
+import com.dresskit.wardrobe.ui.screens.computeItemDetailModalBoundsDp
+import com.dresskit.wardrobe.ui.screens.computeItemDetailStageSideDp
 import com.dresskit.wardrobe.ui.theme.AppWindowSizeClass
+import com.dresskit.wardrobe.ui.theme.ITEM_DETAIL_FLOATING_BREAKPOINT_DP
+import com.dresskit.wardrobe.ui.theme.ITEM_DETAIL_FLOATING_MIN_HEIGHT_DP
 import com.dresskit.wardrobe.ui.theme.computeResponsiveMetrics
 import com.dresskit.wardrobe.ui.theme.scaledCatalogTypography
 import org.junit.Assert.assertEquals
@@ -239,5 +244,86 @@ class UxPolishResponsiveUnitTest {
         val clumps = bridge.ctaSim.shakeAndClear()
         assertTrue(clumps.isNotEmpty())
         assertEquals(0f, bridge.ctaSim.displayPeakHeightDp(), 0.001f)
+    }
+
+    @Test
+    fun itemDetailFloatingModalActivatesAt840dpAndMatchesWebDimensions1To1() {
+        // Exact 1:1 breakpoint constants matching Web CSS @media (min-width: 840px) and (min-height: 480px)
+        assertEquals(840, ITEM_DETAIL_FLOATING_BREAKPOINT_DP)
+        assertEquals(480, ITEM_DETAIL_FLOATING_MIN_HEIGHT_DP)
+        assertEquals(840, ItemDetailModalSpec.BREAKPOINT_WIDTH_DP)
+        assertEquals(480, ItemDetailModalSpec.MIN_HEIGHT_DP)
+        assertEquals(0.92f, ItemDetailModalSpec.WIDTH_FRACTION, 0.001f)
+        assertEquals(980f, ItemDetailModalSpec.MAX_WIDTH_DP, 0.001f)
+        assertEquals(600f, ItemDetailModalSpec.NO_PHOTO_MAX_WIDTH_DP, 0.001f)
+        assertEquals(0.86f, ItemDetailModalSpec.HEIGHT_FRACTION, 0.001f)
+        assertEquals(720f, ItemDetailModalSpec.MAX_HEIGHT_DP, 0.001f)
+        assertEquals(24f, ItemDetailModalSpec.CORNER_RADIUS_DP, 0.001f)
+        assertEquals(56f, ItemDetailModalSpec.HEADER_HEIGHT_DP, 0.001f)
+        assertEquals(38f, ItemDetailModalSpec.HEADER_ICON_SIZE_DP, 0.001f)
+        assertEquals(8f, ItemDetailModalSpec.HEADER_ACTION_GAP_DP, 0.001f)
+        assertEquals(24f, ItemDetailModalSpec.CONTENT_PADDING_DP, 0.001f)
+        assertEquals(24f, ItemDetailModalSpec.COLUMN_GAP_DP, 0.001f)
+        assertEquals(0.46f, ItemDetailModalSpec.MEDIA_COLUMN_WEIGHT, 0.001f)
+        assertEquals(0.54f, ItemDetailModalSpec.DETAILS_COLUMN_WEIGHT, 0.001f)
+        assertEquals(18f, ItemDetailModalSpec.STAGE_CORNER_RADIUS_DP, 0.001f)
+        assertEquals(16f, ItemDetailModalSpec.INNER_CARD_CORNER_RADIUS_DP, 0.001f)
+        assertEquals(14f, ItemDetailModalSpec.SECTION_GAP_DP, 0.001f)
+        assertEquals(0.62f, ItemDetailModalSpec.SCRIM_ALPHA_DARK, 0.001f)
+        assertEquals(0.52f, ItemDetailModalSpec.SCRIM_ALPHA_LIGHT, 0.001f)
+
+        // Below 840dp or short phone landscape (< 480dp height) -> portrait full-screen preserved
+        assertFalse(computeResponsiveMetrics(screenWidthDp = 390, isLandscape = false, screenHeightDp = 844).isItemDetailSplitLayout)
+        assertFalse(computeResponsiveMetrics(screenWidthDp = 768, isLandscape = false, screenHeightDp = 1024).isItemDetailSplitLayout)
+        assertFalse(computeResponsiveMetrics(screenWidthDp = 839, isLandscape = true, screenHeightDp = 768).isItemDetailSplitLayout)
+        assertFalse(computeResponsiveMetrics(screenWidthDp = 915, isLandscape = true, screenHeightDp = 412).isItemDetailSplitLayout)
+
+        // Tablet landscape & PC (>= 840dp width & >= 480dp height) -> centered floating 2-column modal
+        listOf(
+            840 to 600,
+            1024 to 768,
+            1180 to 820,
+            1280 to 800,
+            1440 to 900,
+            1920 to 1080
+        ).forEach { (w, h) ->
+            assertTrue(
+                "Expected floating modal item detail for ${w}x${h}",
+                computeResponsiveMetrics(screenWidthDp = w, isLandscape = w > h, screenHeightDp = h).isItemDetailSplitLayout
+            )
+        }
+
+        // Tablet landscape 1024x768 -> width = 92% (942.08dp), maxHeight = 86% (660.48dp), 46/54 column split
+        val tablet1024 = computeItemDetailModalBoundsDp(screenWidthDp = 1024f, screenHeightDp = 768f, hasPhotos = true)
+        assertEquals(1024f * 0.92f, tablet1024.widthDp, 0.01f)
+        assertEquals(768f * 0.86f, tablet1024.maxHeightDp, 0.01f)
+        val expectedSplit1024 = tablet1024.widthDp - 48f - 24f
+        assertEquals(expectedSplit1024 * 0.46f, tablet1024.mediaColumnWidthDp, 0.01f)
+        assertEquals(expectedSplit1024 * 0.54f, tablet1024.detailsColumnWidthDp, 0.01f)
+
+        // Tablet landscape 1180x820 -> width capped at 980dp, maxHeight = 86% (705.2dp)
+        val tablet1180 = computeItemDetailModalBoundsDp(screenWidthDp = 1180f, screenHeightDp = 820f, hasPhotos = true)
+        assertEquals(980f, tablet1180.widthDp, 0.01f)
+        assertEquals(820f * 0.86f, tablet1180.maxHeightDp, 0.01f)
+
+        // Desktop 1440x900 & 1920x1080 -> capped at 980dp x 720dp with 46/54 column split
+        listOf(1440f to 900f, 1920f to 1080f).forEach { (w, h) ->
+            val b = computeItemDetailModalBoundsDp(screenWidthDp = w, screenHeightDp = h, hasPhotos = true)
+            assertEquals(980f, b.widthDp, 0.01f)
+            assertEquals(720f, b.maxHeightDp, 0.01f)
+            assertEquals((980f - 48f - 24f) * 0.46f, b.mediaColumnWidthDp, 0.01f)
+            assertEquals((980f - 48f - 24f) * 0.54f, b.detailsColumnWidthDp, 0.01f)
+        }
+
+        // No-photo garment caps width cleanly at 600dp with full single-column details width
+        val noPhoto = computeItemDetailModalBoundsDp(screenWidthDp = 1440f, screenHeightDp = 900f, hasPhotos = false)
+        assertEquals(600f, noPhoto.widthDp, 0.01f)
+        assertEquals(0f, noPhoto.mediaColumnWidthDp, 0.01f)
+        assertEquals(600f - 48f, noPhoto.detailsColumnWidthDp, 0.01f)
+
+        // Stage side helper clamps cleanly for single and multi-photo modes
+        assertEquals(417f, computeItemDetailStageSideDp(colWidthDp = 417f, colHeightDp = 546f, photoCount = 1), 0.01f)
+        assertEquals(392f, computeItemDetailStageSideDp(colWidthDp = 500f, colHeightDp = 460f, photoCount = 3), 0.01f)
+        assertEquals(180f, computeItemDetailStageSideDp(colWidthDp = 400f, colHeightDp = 220f, photoCount = 2), 0.01f)
     }
 }

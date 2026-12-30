@@ -82,6 +82,7 @@ enum class AppWindowSizeClass {
 data class ResponsiveMetrics(
     val sizeClass: AppWindowSizeClass,
     val isDesktopLayout: Boolean = false,
+    val isItemDetailSplitLayout: Boolean = false,
     val gridColumns: Int,
     val inspirationColumns: Int,
     val singleColumnMaxWidth: Dp,
@@ -97,6 +98,9 @@ data class ResponsiveMetrics(
     val desktopBottomClearance: Dp = 48.dp
 )
 
+const val ITEM_DETAIL_FLOATING_BREAKPOINT_DP = 840
+const val ITEM_DETAIL_FLOATING_MIN_HEIGHT_DP = 480
+
 fun computeResponsiveMetrics(
     screenWidthDp: Int,
     isLandscape: Boolean = false,
@@ -106,10 +110,13 @@ fun computeResponsiveMetrics(
     val h = screenHeightDp.coerceAtLeast(320)
     // Match Web CSS: >= 1024dp OR tablet landscape (>= 768dp wide & >= 480dp tall & landscape)
     val isDesktop = w >= 1024 || (h >= 480 && (w >= 840 || (w >= 768 && isLandscape)))
+    // Exact 1:1 match with Web CSS @media (min-width: 840px) and (min-height: 480px)
+    val isSplitDetail = w >= ITEM_DETAIL_FLOATING_BREAKPOINT_DP && h >= ITEM_DETAIL_FLOATING_MIN_HEIGHT_DP
     return when {
         w < 600 -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.COMPACT,
             isDesktopLayout = false,
+            isItemDetailSplitLayout = false,
             gridColumns = 2,
             inspirationColumns = 1,
             singleColumnMaxWidth = Dp.Unspecified,
@@ -126,6 +133,7 @@ fun computeResponsiveMetrics(
         w < 840 -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.MEDIUM,
             isDesktopLayout = isDesktop,
+            isItemDetailSplitLayout = isSplitDetail,
             gridColumns = if (isDesktop) 4 else 3,
             inspirationColumns = 3,
             singleColumnMaxWidth = 700.dp,
@@ -142,6 +150,7 @@ fun computeResponsiveMetrics(
         else -> ResponsiveMetrics(
             sizeClass = AppWindowSizeClass.EXPANDED,
             isDesktopLayout = isDesktop,
+            isItemDetailSplitLayout = isSplitDetail,
             gridColumns = if (isDesktop) 4 else 3,
             inspirationColumns = if (w >= 1024) 4 else 3,
             singleColumnMaxWidth = 800.dp,

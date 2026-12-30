@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dolabım — Hesap ve Veri Silme / Account Deletion</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=4" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" referrerpolicy="no-referrer" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin referrerpolicy="no-referrer" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" referrerpolicy="no-referrer" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F6F6F5;
+      --card: #FFFFFF;
+      --ink: #16181A;
+      --muted: #5A6068;
+      --border: #E2E5E8;
+      --accent: #3F5A45;
+      --btn-fg: #FFFFFF;
+      --danger: #DC2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0E1012;
+        --card: #161A1E;
+        --ink: #F2F4F7;
+        --muted: #9AA3AD;
+        --border: #262C33;
+        --accent: #7EB389;
+        --btn-fg: #0E1012;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; padding: 28px 18px 56px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+    .brand img { width: 44px; height: 44px; border-radius: 12px; }
+    .brand strong { font-size: 18px; display: block; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .lang-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;
+      border-radius: 10px; border: 1px solid var(--border); background: var(--card);
+      color: var(--ink); font-weight: 600; font-size: 13px; cursor: pointer; text-decoration: none;
+      white-space: nowrap;
+    }
+    .btn.active, .btn.primary { background: var(--accent); color: var(--btn-fg); border-color: var(--accent); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 18px;
+      padding: 22px 24px; margin-bottom: 16px;
+    }
+    .card a:not(.btn) { color: var(--accent); font-weight: 600; text-underline-offset: 2px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    h2 { font-size: 17px; margin: 0 0 10px; color: var(--accent); }
+    p, li { font-size: 14px; }
+    ol, ul { margin: 6px 0 10px 20px; padding: 0; }
+    li { margin-bottom: 6px; }
+    .warn {
+      border-left: 4px solid var(--danger);
+      background: rgba(220, 38, 38, 0.08);
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      margin-top: 10px;
+    }
+    .hidden { display: none; }
+    footer { text-align: center; font-size: 12.5px; color: var(--muted); margin-top: 24px; }
+    footer a { color: var(--accent); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <img src="./icons/icon-192.png?v=4" alt="Dolabım" />
+        <div>
+          <strong>Dolabım</strong>
+          <span>by Kyhlaer</span>
+        </div>
+      </a>
+      <div class="lang-bar">
+        <button type="button" class="btn active" id="btnTr">Türkçe</button>
+        <button type="button" class="btn" id="btnEn">English</button>
+        <a class="btn" href="./privacy.html">Gizlilik / Privacy</a>
+      </div>
+    </header>
+
+    <!-- TURKISH -->
+    <main id="contentTr">
+      <div class="card">
+        <h1>Hesap ve Veri Silme</h1>
+        <p><strong>Dolabım</strong> uygulamasındaki sosyal hesabınızı ve buluttaki kişisel verilerinizi Android uygulamasından veya Web/PWA üzerinden anında ve kalıcı olarak silebilirsiniz.</p>
+      </div>
+
+      <div class="card">
+        <h2>Uygulama İçinden Hesap Silme Adımları (Android &amp; Web)</h2>
+        <ol>
+          <li>Dolabım Android uygulamasını veya <a href="./">Dolabım Web Uygulamasını</a> açın ve hesabınıza giriş yapın.</li>
+          <li>Sağ üstteki <strong>Ayarlar</strong> (veya Profil → Profili Düzenle) menüsünü açın.</li>
+          <li><strong>Hesap &amp; Oturum</strong> kartında <strong>Hesabımı Kalıcı Olarak Sil</strong> düğmesine dokunun.</li>
+          <li>Uyarı özetini onaylayın ve güvenlik doğrulamasını tamamlayın (E-posta/Şifre hesaplarında mevcut şifrenizi girin; Google/Facebook hesaplarında onay kutusuna <code>SİL</code> yazın).</li>
+        </ol>
+        <p style="margin-top:12px;"><a class="btn primary" href="./">Dolabım Web Uygulamasını Aç</a></p>
+      </div>
+
+      <div class="card">
+        <h2>Silinen Veriler ve Saklama Süresi</h2>
+        <ul>
+          <li><strong>Anında Kalıcı Silinen Veriler:</strong> Firebase Authentication kimlik hesabınız, kullanıcı adı rezervasyonunuz, sosyal profiliniz, biyografiniz, avatarınız, vitrin parçalarınız, tüm açık/gizli gönderileriniz, bu gönderilerin yorum ve medya parçaları, takip/engelleme ilişkileriniz ve bildirim kutunuz.</li>
+          <li><strong>Cihaz İçi Yerel Veriler:</strong> Yalnızca kendi telefonunuzda veya tarayıcınızda yerel saklanan kıyafet ve kombinleriniz bulut hesabı silindiğinde otomatik silinmez; cihaz ayarlarından uygulama verilerini veya tarayıcı site verilerini temizleyerek bunları da tamamen kaldırabilirsiniz.</li>
+          <li><strong>Güvenlik / Moderasyon Kayıtları:</strong> Kötüye kullanım önleme, çocuk güvenliği ve yasal yükümlülükler kapsamında oluşturulan şikayet veya kalıcı kısıtlama kayıtları, yalnızca güvenlik amacıyla sınırlı süre boyunca saklanabilir.</li>
+        </ul>
+        <div class="warn">
+          <strong>Dikkat:</strong> Hesap silme işlemi geri alınamaz. Silinen kullanıcı adı yeniden boşa çıkar ve bulut verileri kurtarılamaz.
+        </div>
+      </div>
+    </main>
+
+    <!-- ENGLISH -->
+    <main id="contentEn" class="hidden">
+      <div class="card">
+        <h1>Account &amp; Data Deletion</h1>
+        <p>You can permanently delete your <strong>Dolabım</strong> social account and associated cloud data at any time directly inside the Android app or Web/PWA.</p>
+      </div>
+
+      <div class="card">
+        <h2>How to Delete Your Account In-App (Android &amp; Web)</h2>
+        <ol>
+          <li>Open the Dolabım Android app or <a href="./">Dolabım Web App</a> and sign in to your account.</li>
+          <li>Open <strong>Settings</strong> (or Profile → Edit Profile).</li>
+          <li>In the <strong>Account &amp; Session</strong> card, tap <strong>Permanently Delete Account</strong>.</li>
+          <li>Review the warning and complete verification (enter your current password for Email/Password accounts, or type <code>DELETE</code> for Google/Facebook accounts).</li>
+        </ol>
+        <p style="margin-top:12px;"><a class="btn primary" href="./">Open Dolabım Web App</a></p>
+      </div>
+
+      <div class="card">
+        <h2>What Data Is Deleted &amp; Retention</h2>
+        <ul>
+          <li><strong>Permanently Deleted Immediately:</strong> Your Firebase Authentication user record, username claim, public profile, bio, avatar, showcase items, all public and private posts (including media chunks and comments), follow/block relationships, and notification inbox.</li>
+          <li><strong>Local On-Device Wardrobe Data:</strong> Clothes and outfits stored purely locally on your device are not uploaded to the cloud and remain on your device unless you clear app data or browser storage.</li>
+          <li><strong>Safety &amp; Abuse Records:</strong> Submitted abuse reports or active ban enforcement records may be retained strictly as needed for community safety, anti-abuse, and legal compliance.</li>
+        </ul>
+        <div class="warn">
+          <strong>Warning:</strong> Account deletion is irreversible. Your username is released and deleted cloud data cannot be recovered.
+        </div>
+      </div>
+    </main>
+
+    <footer>
+      <a href="./privacy.html">Gizlilik Politikası / Privacy Policy</a> · <a href="./">← Dolabım</a>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      const btnTr = document.getElementById('btnTr');
+      const btnEn = document.getElementById('btnEn');
+      const cTr = document.getElementById('contentTr');
+      const cEn = document.getElementById('contentEn');
+      function setLang(lang) {
+        const isEn = lang === 'en';
+        cTr.classList.toggle('hidden', isEn);
+        cEn.classList.toggle('hidden', !isEn);
+        btnTr.classList.toggle('active', !isEn);
+        btnEn.classList.toggle('active', isEn);
+        document.documentElement.lang = isEn ? 'en' : 'tr';
+      }
+      btnTr.addEventListener('click', () => setLang('tr'));
+      btnEn.addEventListener('click', () => setLang('en'));
+      if ((new URLSearchParams(location.search).get('lang') || '').toLowerCase() === 'en') setLang('en');
+    })();
+  </script>
+</body>
+</html>

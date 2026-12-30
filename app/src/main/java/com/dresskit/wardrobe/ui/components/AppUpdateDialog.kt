@@ -24,19 +24,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.FaceRetouchingNatural
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,9 +71,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.dresskit.wardrobe.BuildConfig
 import com.dresskit.wardrobe.data.AppUpdateInfo
 import com.dresskit.wardrobe.data.AppUpdateManager
 import com.dresskit.wardrobe.data.UpdateDownloadState
+import com.dresskit.wardrobe.data.WhatsNewCatalog
 import com.dresskit.wardrobe.model.localizedText
 import com.dresskit.wardrobe.ui.theme.DressKitStyle
 import com.dresskit.wardrobe.ui.theme.LocalAppLanguage
@@ -137,6 +143,7 @@ fun AppUpdateDialog(
     }
 
     fun startDownload() {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) return
         activeJob?.cancel()
         val initialTotal = if (updateInfo.deltaPatchUrl != null && updateInfo.deltaPatchSizeBytes > 0L) {
             updateInfo.deltaPatchSizeBytes
@@ -638,6 +645,28 @@ fun AppUpdateDialog(
     )
 }
 
+/**
+ * Maps a closed-catalog What's New icon key to its Material Outlined vector icon.
+ * Guarantees zero missing icons by falling back to `sparkles` ([Icons.Outlined.AutoAwesome]).
+ */
+fun resolveWhatsNewIconVector(rawKey: String?): ImageVector {
+    return when (WhatsNewCatalog.resolveIconKey(rawKey)) {
+        "shield" -> Icons.Outlined.Shield
+        "sparkles" -> Icons.Outlined.AutoAwesome
+        "wardrobe" -> Icons.Outlined.Checkroom
+        "layout" -> Icons.AutoMirrored.Outlined.ViewQuilt
+        "chat" -> Icons.Outlined.ChatBubbleOutline
+        "social" -> Icons.Outlined.Group
+        "camera" -> Icons.Outlined.PhotoCamera
+        "palette" -> Icons.Outlined.Palette
+        "bell" -> Icons.Outlined.NotificationsActive
+        "lock" -> Icons.Outlined.Lock
+        "rocket" -> Icons.Outlined.RocketLaunch
+        "check" -> Icons.Outlined.CheckCircle
+        else -> Icons.Outlined.AutoAwesome
+    }
+}
+
 private data class WhatsNewFeatureCard(
     val icon: ImageVector,
     val title: String,
@@ -647,7 +676,7 @@ private data class WhatsNewFeatureCard(
 /**
  * 1:1 visual match with the Web "Yeni Sürümde Neler Var?" modal:
  * Header with close icon, accent-tinted banner with version pill, scrollable icon-card feature
- * highlights, and full-width bright CTA ("Harika, Keşfet").
+ * highlights backed by the closed 12-icon catalog, and full-width primary CTA ("Harika, Keşfet").
  */
 @Composable
 fun WhatsNewDialog(
@@ -663,61 +692,11 @@ fun WhatsNewDialog(
     val accent = DressKitStyle.accentColor()
 
     val defaultCards = remember(isTr) {
-        if (isTr) {
-            listOf(
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.FavoriteBorder,
-                    title = "DM Tepki Önizlemesi & Sohbet Öne Çıkarma",
-                    description = "Bir mesajın beğenildiğinde veya emoji bırakıldığında sohbet otomatik olarak en üste taşınır; önizlemede \"❤️ Mesajını beğendi\" veya \"Mesajına 😂 emojisini bıraktı\" şeklinde görünür."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.AutoAwesome,
-                    title = "DM Emoji Tepkileri & Mesaj Sabitleme",
-                    description = "Direkt mesajlara çift dokunarak kalp bırakabilir, hızlı emoji tepkileri ekleyebilir ve önemli mesajları süreli ya da kalıcı olarak sabitleyebilirsin."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.CheckCircle,
-                    title = "320 Kombinlik Canlı İlham Kataloğu",
-                    description = "İlham sekmesi 320 kombinlik canlı koleksiyonla yenilendi; tam boy kombin detay görünümü, dinamik kombin sayacı ve karıştırma eklendi."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.ChatBubbleOutline,
-                    title = "Yorum Sıralama, Sabitleme & Yanıt Beğenme",
-                    description = "Gönderi yorumlarını En Yeni veya Popüler olarak sırala, öne çıkarmak istediğin yorumu sabitle, yorumlara ve yanıtlara beğeni bırak."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Tune,
-                    title = "Akıcı Mobil Yorum Kaydırma",
-                    description = "Web mobil sürümünde sosyal gönderi yorumlarını yukarı aşağı kaydırırken yaşanan takılma ve titreme sorunu giderildi."
-                )
-            )
-        } else {
-            listOf(
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.FavoriteBorder,
-                    title = "DM Reaction Previews & Chat Bumping",
-                    description = "When someone likes or reacts to your message, the chat automatically moves to the top with previews like \"❤️ Liked your message\" or \"Reacted 😂 to your message\"."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.AutoAwesome,
-                    title = "DM Emoji Reactions & Pinning",
-                    description = "Double-tap to like direct messages, add quick emoji reactions, and pin important messages temporarily or permanently."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.CheckCircle,
-                    title = "Live 320-Outfit Inspiration Catalog",
-                    description = "Refreshed Inspiration with a live 320-outfit catalog featuring full-length outfit detail view, a dynamic outfit counter, and shuffle."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.ChatBubbleOutline,
-                    title = "Comment Sorting, Pinning & Reply Likes",
-                    description = "Sort post comments by Newest or Popular, pin favorite comments, and like both comments and threaded replies."
-                ),
-                WhatsNewFeatureCard(
-                    icon = Icons.Outlined.Tune,
-                    title = "Smooth Mobile Comment Scrolling",
-                    description = "Fixed scroll stutter and jitter when scrolling through social post comments on mobile web."
-                )
+        WhatsNewCatalog.CURRENT_HIGHLIGHTS.map { item ->
+            WhatsNewFeatureCard(
+                icon = resolveWhatsNewIconVector(item.iconKey),
+                title = if (isTr) item.titleTr else item.titleEn,
+                description = if (isTr) item.descTr else item.descEn
             )
         }
     }
@@ -726,23 +705,20 @@ fun WhatsNewDialog(
         if (releaseBullets.isNullOrEmpty()) {
             defaultCards
         } else {
-            val iconCycle = listOf(
-                Icons.Outlined.Explore,
-                Icons.Outlined.AutoAwesome,
-                Icons.Outlined.AcUnit,
-                Icons.Outlined.FaceRetouchingNatural
-            )
             releaseBullets.mapIndexed { idx, raw ->
+                val resolvedIcon = resolveWhatsNewIconVector(
+                    WhatsNewCatalog.inferIconKeyFromBullet(raw, idx)
+                )
                 val colonIdx = raw.indexOf(':')
                 if (colonIdx in 3..58 && colonIdx + 1 < raw.length) {
                     WhatsNewFeatureCard(
-                        icon = iconCycle[idx % iconCycle.size],
+                        icon = resolvedIcon,
                         title = raw.substring(0, colonIdx).trim(),
                         description = raw.substring(colonIdx + 1).trim()
                     )
                 } else {
                     WhatsNewFeatureCard(
-                        icon = iconCycle[idx % iconCycle.size],
+                        icon = resolvedIcon,
                         title = localizedText(
                             lang,
                             "Yenilik #${idx + 1}",
@@ -900,14 +876,15 @@ fun WhatsNewDialog(
                                 Surface(
                                     modifier = Modifier.size(40.dp),
                                     shape = RoundedCornerShape(12.dp),
-                                    color = accent.copy(alpha = if (isDark) 0.15f else 0.11f)
+                                    color = accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                                    border = BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.30f else 0.22f))
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = card.icon,
                                             contentDescription = null,
                                             tint = accent,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(21.dp)
                                         )
                                     }
                                 }

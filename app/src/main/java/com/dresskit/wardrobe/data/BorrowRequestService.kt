@@ -567,6 +567,13 @@ object BorrowRequestService {
                 IllegalStateException("USERNAME_REQUIRED:Ödünç isteği göndermek için önce kullanıcı adı oluşturmalısın.")
             )
         }
+        runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "borrow")
+            if (note.trim().isNotEmpty()) {
+                ContentModerationEngine.assertTextAllowed(note.trim().take(140), field = "borrow_note")
+            }
+            SafetyAndModerationService.checkBorrowRateLimit(context, ownerHeader.uid.trim(), item.itemId.trim())
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (myUid, token) = creds
@@ -669,6 +676,7 @@ object BorrowRequestService {
                     IllegalStateException(SocialProfileService.formatFsError(cCode, cBody, "Ödünç isteği oluşturulamadı"))
                 )
             }
+            runCatching { SafetyAndModerationService.recordBorrowCreated(context) }
             publishCached(request)
 
             // 4. Write social notification to owner
@@ -765,6 +773,9 @@ object BorrowRequestService {
                     IllegalStateException(SocialProfileService.formatFsError(pCode, pBody, "Ödünç isteği güncellenemedi"))
                 )
             }
+            if (!accept) {
+                SafetyAndModerationService.recordBorrowDeclinedOrCancelled(context, updated.ownerUid, updated.itemId)
+            }
             publishCached(updated)
 
             // Notify requester
@@ -843,6 +854,7 @@ object BorrowRequestService {
                     IllegalStateException(SocialProfileService.formatFsError(pCode, pBody, "İstek geri çekilemedi"))
                 )
             }
+            SafetyAndModerationService.recordBorrowDeclinedOrCancelled(context, updated.ownerUid, updated.itemId)
             publishCached(updated)
             AnalyticsService.trackFeature("borrow_request_cancel")
             Result.success(updated)

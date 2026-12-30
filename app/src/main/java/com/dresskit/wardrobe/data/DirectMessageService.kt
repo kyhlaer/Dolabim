@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import androidx.exifinterface.media.ExifInterface
+import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.BorrowDmCardPayload
 import com.dresskit.wardrobe.model.DmChatActivityState
 import com.dresskit.wardrobe.model.DmConversation
@@ -753,7 +754,7 @@ object DirectMessageService {
     }
 
     fun encodePhotoUriForDm(context: Context, uri: Uri): String? = runCatching {
-        if (!ImageStorage.isSafeRasterImageUri(context, uri)) return@runCatching null
+        if (!SafetyAndModerationService.isStrictSocialImageUri(context, uri, allowGif = false)) return@runCatching null
         val resolver = context.contentResolver
         val maxSide = 960
         val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -868,12 +869,21 @@ object DirectMessageService {
         mediaMime: String = "",
         mediaDurationSec: Int = 0,
         videoFile: File? = null,
-        sharedPost: SocialPostData? = null
+        sharedPost: SocialPostData? = null,
+        lang: AppLanguage = AppLanguage.TR,
+        onStatus: ((String) -> Unit)? = null
     ): Result<Pair<DmConversation, DmMessage>> = withContext(Dispatchers.IO) {
         runCatching {
             if (!SocialProfileService.isValidUsername(myProfile.username)) {
                 throw IllegalStateException("USERNAME_REQUIRED:Mesaj göndermek için önce kullanıcı adı oluşturmalısın.")
             }
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "dm")
+            val cleanTextCheck = text.trim().take(1000)
+            if (cleanTextCheck.isNotEmpty()) {
+                ContentModerationEngine.assertTextAllowed(cleanTextCheck, field = "dm_text")
+            }
+            val isMediaMsg = msgType == "photo" || msgType == "video" || msgType == "audio"
+            SafetyAndModerationService.checkDmRateLimit(context, conv.convId, cleanTextCheck, isMedia = isMediaMsg)
             val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: throw IllegalStateException("Bağlantı yok")
 
@@ -911,6 +921,13 @@ object DirectMessageService {
                     if (videoFile.length() !in 1L..MAX_VIDEO_BYTES.toLong()) {
                         throw IllegalStateException("Video boyutu en fazla 7.5 MB olabilir.")
                     }
+                    MediaModerationClient.moderateVideoForCloudUpload(
+                        videoFile = videoFile,
+                        text = cleanTextCheck,
+                        idToken = token,
+                        lang = lang,
+                        onStatus = onStatus
+                    )
                     val raw = videoFile.readBytes()
                     val mmr = MediaMetadataRetriever()
                     runCatching {
@@ -949,6 +966,17 @@ object DirectMessageService {
                 finalMediaB64 = ""
             } else if (msgType == "photo" && finalMediaB64.length > 315_000) {
                 throw IllegalStateException("Medya boyutu sınırı aşıldı (~300 KB).")
+            } else if ((msgType == "photo" || msgType == "post_reply" || msgType == "gif") && finalMediaB64.isNotBlank()) {
+                MediaModerationClient.moderateImagesForCloudUpload(
+                    images = listOf(finalMediaB64),
+                    contextTag = "dm",
+                    text = cleanTextCheck,
+                    idToken = token,
+                    uid = myUid,
+                    lang = lang,
+                    skipSessionCache = true,
+                    onStatus = onStatus
+                )
             }
 
             val thumb = sharedPost?.let { sp ->
@@ -1026,6 +1054,8 @@ object DirectMessageService {
                 token,
                 JSONObject().put("fields", convToFields(updatedConv))
             )
+
+            runCatching { SafetyAndModerationService.recordDmSent(context, latestConv.convId, msg.text, isMedia = isMediaMsg) }
 
             val notifType = when {
                 latestConv.status == "request" -> "dm_request"
@@ -1188,8 +1218,10 @@ object DirectMessageService {
         newText: String
     ): Result<DmMessage> = withContext(Dispatchers.IO) {
         runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "dm")
             val trimmed = newText.trim().take(1000)
             if (trimmed.isBlank()) throw IllegalArgumentException("Mesaj boş olamaz")
+            ContentModerationEngine.assertTextAllowed(trimmed, field = "dm_text")
             if (!msg.canEdit()) throw IllegalStateException("15 dakikalık düzenleme süresi doldu")
             val (myUid, token) = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: throw IllegalStateException("Bağlantı yok")

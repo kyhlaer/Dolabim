@@ -77,6 +77,7 @@ object AnimatedGifGenerator {
     }
 
     private val STRICT_GIF_B64_REGEX = Regex("^R0lGOD[A-Za-z0-9+/=]+$")
+    private val UNSAFE_GIF_URL_EXT_REGEX = Regex("""\.(?:svgz?|html?|xhtml|xml|m?js|php)(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
 
     fun isSafeExternalGifUrl(raw: String): Boolean {
         val trimmed = raw.trim()
@@ -84,13 +85,24 @@ object AnimatedGifGenerator {
         for (ch in trimmed) {
             if (ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F) return false
         }
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.startsWith("javascript:") || lower.startsWith("data:") || lower.startsWith("vbscript:")) return false
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         if (!uri.userInfo.isNullOrEmpty()) return false
         val port = uri.port
         if (port != -1 && port != 443) return false
         val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
-        return host in ALLOWED_GIF_HOSTS
+        if (host !in ALLOWED_GIF_HOSTS) return false
+        val path = uri.path.orEmpty()
+        val decoded = runCatching { java.net.URLDecoder.decode(trimmed, "UTF-8") }.getOrDefault(trimmed)
+        if (UNSAFE_GIF_URL_EXT_REGEX.containsMatchIn(path) ||
+            UNSAFE_GIF_URL_EXT_REGEX.containsMatchIn(trimmed) ||
+            UNSAFE_GIF_URL_EXT_REGEX.containsMatchIn(decoded)
+        ) {
+            return false
+        }
+        return true
     }
 
     fun isSafeGifDataUrl(raw: String, maxLen: Int = 260_000): Boolean {

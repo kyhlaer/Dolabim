@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingCategory
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.ClothingSubCategory
@@ -290,7 +291,6 @@ object SocialProfileService {
 
     fun encodeAvatarThumbFromDataUrl(dataUrl: String): String {
         if (!dataUrl.startsWith("data:image/")) return ""
-        if (dataUrl.length <= AVATAR_THUMB_MAX_CHARS) return dataUrl
         val bmp = decodeDataUrlToBitmap(dataUrl) ?: return ""
         return try {
             val thumb = scaleSquareBitmap(bmp, AVATAR_THUMB_SIZE)
@@ -435,7 +435,7 @@ object SocialProfileService {
         withContext(Dispatchers.IO) {
             runCatching {
                 val norm = normalizeUsername(rawUsername)
-                if (!isValidUsername(norm)) return@runCatching false
+                if (!isValidUsername(norm) || ContentModerationEngine.isReservedUsername(norm)) return@runCatching false
                 val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                     ?: throw IllegalStateException("İnternet bağlantısı kurulamadı")
                 val (myUid, token) = creds
@@ -463,8 +463,12 @@ object SocialProfileService {
         draft: LocalProfileConfig,
         items: List<ClothingItem>,
         outfits: List<Outfit>,
-        explicitLoginEmail: String = ""
+        explicitLoginEmail: String = "",
+        lang: AppLanguage = AppLanguage.TR,
+        onStatus: ((String) -> Unit)? = null
     ): Result<LocalProfileConfig> = withContext(Dispatchers.IO) {
+        runCatching { SafetyAndModerationService.assertNotBannedOrMuted(context, action = "profile") }
+            .onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (uid, token) = creds
@@ -476,8 +480,16 @@ object SocialProfileService {
                 IllegalArgumentException("Kullanıcı adı 3-24 karakter olmalı (a-z, 0-9, _, .)")
             )
         }
+        if (cleanUser.isNotEmpty()) {
+            runCatching { ContentModerationEngine.assertUsernameAllowed(cleanUser) }
+                .onFailure { return@withContext Result.failure(it) }
+        }
         val cleanDisplay = draft.displayName.trim().take(50).ifBlank { cleanUser }
         val cleanBio = draft.bio.trim().take(220)
+        runCatching {
+            ContentModerationEngine.assertTextAllowed(cleanDisplay, field = "display_name")
+            ContentModerationEngine.assertTextAllowed(cleanBio, field = "bio")
+        }.onFailure { return@withContext Result.failure(it) }
         val cleanTags = draft.styleTags.map { it.trim().take(24) }.filter { it.isNotEmpty() }.distinct().take(4)
         val nowMs = safeNowMs()
         val oldUser = normalizeUsername(prev.username)
@@ -529,6 +541,20 @@ object SocialProfileService {
         val avatarThumb = if (draft.avatarThumbBase64.startsWith("data:image/") && draft.avatarThumbBase64.length <= 35000) {
             draft.avatarThumbBase64
         } else if (avatarForPublic.length <= 35000) avatarForPublic else ""
+
+        if (avatarForPublic.isNotEmpty() && (avatarForPublic != prev.avatarBase64 || prev.lastSyncedAtMs == 0L)) {
+            runCatching {
+                MediaModerationClient.moderateImagesForCloudUpload(
+                    images = listOf(avatarForPublic),
+                    contextTag = "avatar",
+                    text = cleanDisplay,
+                    idToken = token,
+                    uid = uid,
+                    lang = lang,
+                    onStatus = onStatus
+                )
+            }.onFailure { return@withContext Result.failure(it) }
+        }
 
         val pubFields = JSONObject()
             .put("uid", strVal(uid))
@@ -605,6 +631,30 @@ object SocialProfileService {
 
         // List existing showcase items on Firestore and reconcile deletions + upserts
         val existingShowcase = listSubcollection(token, "public_profiles/${enc(uid)}/showcase")
+        val existingPhotoById = HashMap<String, String>()
+        for (doc in existingShowcase) {
+            val docId = doc.optString("name", "").substringAfterLast('/')
+            if (docId.isNotEmpty()) {
+                existingPhotoById[docId] = fsString(doc.optJSONObject("fields"), "photoBase64")
+            }
+        }
+        val newShowcasePhotos = desiredShowcase
+            .filter { sc -> sc.photoBase64.isNotEmpty() && existingPhotoById[sc.itemId] != sc.photoBase64 }
+            .map { it.photoBase64 }
+        if (newShowcasePhotos.isNotEmpty()) {
+            runCatching {
+                MediaModerationClient.moderateImagesForCloudUpload(
+                    images = newShowcasePhotos,
+                    contextTag = "showcase",
+                    text = cleanDisplay,
+                    idToken = token,
+                    uid = uid,
+                    lang = lang,
+                    onStatus = onStatus
+                )
+            }.onFailure { return@withContext Result.failure(it) }
+        }
+
         val desiredIds = desiredShowcase.map { it.itemId }.toSet()
         for (doc in existingShowcase) {
             val docId = doc.optString("name", "").substringAfterLast('/')
@@ -737,8 +787,14 @@ object SocialProfileService {
     suspend fun shareGarment(
         context: Context,
         item: ClothingItem,
-        profile: LocalProfileConfig
+        profile: LocalProfileConfig,
+        lang: AppLanguage = AppLanguage.TR,
+        onStatus: ((String) -> Unit)? = null
     ): Result<SharedGarmentData> = withContext(Dispatchers.IO) {
+        runCatching {
+            ContentModerationEngine.assertTextAllowed(item.name.ifBlank { item.subCategory.label }.take(120), field = "shared_item_name")
+            ContentModerationEngine.assertTextAllowed(item.notes.take(600), field = "shared_item_notes")
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (uid, token) = creds
@@ -749,6 +805,18 @@ object SocialProfileService {
         if (photos.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("Paylaşılacak kıyafet fotoğrafı bulunamadı"))
         }
+
+        runCatching {
+            MediaModerationClient.moderateImagesForCloudUpload(
+                images = photos,
+                contextTag = "share",
+                text = item.name.ifBlank { item.subCategory.label }.take(120),
+                idToken = token,
+                uid = uid,
+                lang = lang,
+                onStatus = onStatus
+            )
+        }.onFailure { return@withContext Result.failure(it) }
 
         val shareId = randomShareId()
         val nowMs = safeNowMs()
@@ -1226,6 +1294,10 @@ object SocialProfileService {
 
     suspend fun followUser(context: Context, target: PublicProfileHeader): Result<FollowRelation> =
         withContext(Dispatchers.IO) {
+            runCatching {
+                SafetyAndModerationService.assertNotBannedOrMuted(context, action = "follow")
+                SafetyAndModerationService.checkFollowOrLikeDebounce("follow", target.uid)
+            }.onFailure { return@withContext Result.failure(it) }
             val localMe = loadLocalProfile(context)
             if (!isValidUsername(localMe.username)) {
                 return@withContext Result.failure(IllegalStateException("USERNAME_REQUIRED:Takip etmek için önce bir kullanıcı adı oluşturmalısın"))
@@ -1281,6 +1353,9 @@ object SocialProfileService {
             if (!uidRx.matches(followerUid) || !uidRx.matches(targetUid)) {
                 return@withContext Result.failure(SecurityException("Geçersiz kullanıcı kimliği"))
             }
+            runCatching {
+                SafetyAndModerationService.checkFollowOrLikeDebounce("follow", targetUid)
+            }.onFailure { return@withContext Result.failure(it) }
             val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
             val (myUid, token) = creds
@@ -1430,6 +1505,10 @@ object SocialProfileService {
 
     suspend fun toggleLike(context: Context, targetKey: String): Result<Pair<Boolean, Int>> =
         withContext(Dispatchers.IO) {
+            runCatching {
+                SafetyAndModerationService.assertNotBannedOrMuted(context, action = "like")
+                SafetyAndModerationService.checkFollowOrLikeDebounce("like", targetKey)
+            }.onFailure { return@withContext Result.failure(it) }
             val creds = AnalyticsService.getOrCreateAuthCredentials(context)
                 ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
             val (myUid, token) = creds
@@ -1709,8 +1788,14 @@ object SocialProfileService {
         harmonyNote: String,
         weatherLabel: String,
         notes: String = "",
-        profile: LocalProfileConfig
+        profile: LocalProfileConfig,
+        lang: AppLanguage = AppLanguage.TR,
+        onStatus: ((String) -> Unit)? = null
     ): Result<SharedOutfitData> = withContext(Dispatchers.IO) {
+        runCatching {
+            ContentModerationEngine.assertTextAllowed(title.trim().take(120), field = "shared_outfit_title")
+            ContentModerationEngine.assertTextAllowed(notes.trim().take(600), field = "shared_outfit_notes")
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (uid, token) = creds
@@ -1756,6 +1841,21 @@ object SocialProfileService {
         }
 
         val cleanTitle = title.trim().ifBlank { "Kombinim" }.take(120)
+        val outfitPhotos = sharedPieces.mapNotNull { it.photoBase64.takeIf { p -> p.isNotEmpty() } }
+        if (outfitPhotos.isNotEmpty()) {
+            runCatching {
+                MediaModerationClient.moderateImagesForCloudUpload(
+                    images = outfitPhotos,
+                    contextTag = "share",
+                    text = cleanTitle,
+                    idToken = token,
+                    uid = uid,
+                    lang = lang,
+                    onStatus = onStatus
+                )
+            }.onFailure { return@withContext Result.failure(it) }
+        }
+
         val fields = buildSharedOutfitFields(
             shareId = shareId,
             ownerUid = uid,

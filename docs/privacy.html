@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dolabım — Gizlilik Politikası & Topluluk Kuralları</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=4" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" referrerpolicy="no-referrer" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin referrerpolicy="no-referrer" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" referrerpolicy="no-referrer" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F6F6F5;
+      --card: #FFFFFF;
+      --ink: #16181A;
+      --muted: #5A6068;
+      --border: #E2E5E8;
+      --accent: #3F5A45;
+      --accent-soft: rgba(63, 90, 69, 0.10);
+      --btn-fg: #FFFFFF;
+      --danger: #DC2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0E1012;
+        --card: #161A1E;
+        --ink: #F2F4F7;
+        --muted: #9AA3AD;
+        --border: #262C33;
+        --accent: #7EB389;
+        --accent-soft: rgba(126, 179, 137, 0.14);
+        --btn-fg: #0E1012;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 28px 18px 56px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .brand img {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+    }
+    .brand strong { font-size: 18px; display: block; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .lang-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .btn.active, .btn.primary {
+      background: var(--accent);
+      color: var(--btn-fg);
+      border-color: var(--accent);
+    }
+    .card a:not(.btn) {
+      color: var(--accent);
+      font-weight: 600;
+      text-underline-offset: 2px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: 24px; margin: 0 0 6px; }
+    h2 { font-size: 17px; margin: 0 0 10px; color: var(--accent); }
+    p { margin: 0 0 10px; font-size: 14px; }
+    ul { margin: 6px 0 10px 20px; padding: 0; font-size: 14px; }
+    li { margin-bottom: 6px; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    .alert {
+      border-left: 4px solid var(--danger);
+      background: rgba(220, 38, 38, 0.08);
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 13.5px;
+    }
+    .hidden { display: none; }
+    footer {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 24px;
+    }
+    footer a { color: var(--accent); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <img src="./icons/icon-192.png?v=4" alt="Dolabım" />
+        <div>
+          <strong>Dolabım</strong>
+          <span>by Kyhlaer</span>
+        </div>
+      </a>
+      <div class="lang-bar">
+        <button type="button" class="btn active" id="btnTr">Türkçe</button>
+        <button type="button" class="btn" id="btnEn">English</button>
+        <a class="btn" href="./delete-account.html">Hesap Silme / Delete Account</a>
+      </div>
+    </header>
+
+    <!-- TURKISH -->
+    <main id="contentTr">
+      <div class="card">
+        <span class="badge">Son Güncelleme: Aralık 2026</span>
+        <h1>Gizlilik Politikası ve Topluluk Kuralları</h1>
+        <p><strong>Dolabım</strong>, kişisel gardırop yönetimi ve isteğe bağlı sosyal stil paylaşımı sunan yerel-öncelikli (local-first) bir uygulamadır. Kullanıcı gizliliğini ve topluluk güvenliğini en üst düzeyde korumayı taahhüt ederiz.</p>
+      </div>
+
+      <div class="card">
+        <h2>1. Yerel Veriler ve Cihaz İçi Gizlilik</h2>
+        <ul>
+          <li><strong>Gardırop ve Kombinler:</strong> Eklediğiniz kıyafetler, fotoğraflar, kombinler, istek listesi ve kişisel renk analizleri varsayılan olarak yalnızca kendi cihazınızda (Android yerel depolama / Web IndexedDB &amp; localStorage) saklanır.</li>
+          <li><strong>EXIF / GPS Temizliği:</strong> Sosyal akışa, profile, vitrine, sohbete veya paylaşım bağlantısına yüklenen tüm görseller yeniden kodlanarak GPS konum koordinatları, kamera seri numaraları ve EXIF üst verileri otomatik olarak sıfırlanır.</li>
+          <li><strong>API Anahtarları:</strong> İsteğe bağlı girdiğiniz AI anahtarları Android'de <code>AndroidKeyStore</code> AES-256-GCM, Web'de ise çıkarılamaz WebCrypto AES-256-GCM anahtarıyla şifreli saklanır.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>2. İsteğe Bağlı Sosyal Hesap ve Bulut Verileri</h2>
+        <p>Sosyal sekmesini kullanmayı ve bir kullanıcı adı oluşturmayı seçtiğinizde yalnızca bu özelliklerin çalışması için gereken veriler Google Firebase (Authentication &amp; Cloud Firestore) üzerinde işlenir:</p>
+        <ul>
+          <li>Hesap kimliği (UID), kullanıcı adı, görünen ad, biyografi, profil fotoğrafı ve gizlilik tercihi.</li>
+          <li>Paylaştığınız sosyal gönderiler, yorumlar, beğeniler, takip ilişkileri, engelleme kayıtları, özel mesajlar (DM), ödünç istekleri ve şikayet kayıtları.</li>
+          <li>Hesap güvenliği için e-posta adresiniz ve tek kullanımlık 6 haneli doğrulama kodu (OTP) akışı.</li>
+          <li>Kötüye kullanım önleme amacıyla günlük işlem sayaçları (<code>user_quotas</code>) ve moderasyon kayıtları.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. Topluluk Kuralları, UGC Moderasyonu ve Çocuk Güvenliği (CSAE)</h2>
+        <div class="alert">
+          <strong>Sıfır Tolerans Politikası:</strong> Çıplaklık, cinsel içerik, şiddet, nefret söylemi, taciz, dolandırıcılık/spam ve özellikle <strong>Çocukların Cinsel İstismarı ve Sömürüsü (CSAE)</strong> veya çocuk güvenliğini tehlikeye atan her türlü içeriğe karşı mutlak sıfır tolerans uygulanır.
+        </div>
+        <ul>
+          <li>Otomatik metin moderasyonu küfür, hakaret, nefret söylemi, şiddet çağrıları ve spam/phishing desenlerini paylaşım öncesinde engeller.</li>
+          <li>Kullanıcılar her gönderiyi, yorumu, profili ve özel mesajı uygulama içinden tek dokunuşla <strong>Şikayet Et</strong> aracıyla bildirebilir ve ilgili kullanıcıyı anında engelleyebilir.</li>
+          <li>Şikayet edilen içerik bildiren kullanıcı için anında gizlenir ve moderasyon ekibi tarafından incelenir. Kural ihlali tespit edilen hesaplar kalıcı olarak kapatılır ve gerekli durumlarda yasal mercilere bildirilir.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>4. Veri Saklama ve Hesap Silme Haklarınız</h2>
+        <p>Sosyal hesabınızı ve ilişkili bulut verilerinizi dilediğiniz zaman uygulama içinden <strong>Ayarlar → Hesap &amp; Oturum → Hesabımı Kalıcı Olarak Sil</strong> adımlarıyla kalıcı olarak silebilirsiniz. Detaylı bilgi için <a href="./delete-account.html">Hesap ve Veri Silme Sayfası</a>nı inceleyebilirsiniz.</p>
+      </div>
+
+      <div class="card">
+        <h2>5. İletişim</h2>
+        <p>Gizlilik, güvenlik, çocuk güvenliği bildirimi veya veri talepleriniz için geliştirici ile GitHub üzerinden iletişime geçebilirsiniz: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim</a>.</p>
+      </div>
+    </main>
+
+    <!-- ENGLISH -->
+    <main id="contentEn" class="hidden">
+      <div class="card">
+        <span class="badge">Last Updated: December 2026</span>
+        <h1>Privacy Policy &amp; Community Guidelines</h1>
+        <p><strong>Dolabım</strong> is a local-first personal wardrobe manager with optional social style-sharing features. We are committed to protecting user privacy and maintaining a safe community.</p>
+      </div>
+
+      <div class="card">
+        <h2>1. Local-First Data &amp; On-Device Privacy</h2>
+        <ul>
+          <li><strong>Wardrobe &amp; Outfits:</strong> Garments, photos, outfits, wishlist items, and personal color analyses are stored locally on your device by default (Android app storage / Web IndexedDB &amp; localStorage).</li>
+          <li><strong>EXIF / GPS Stripping:</strong> All images uploaded to social posts, comments, avatars, showcases, DMs, or shared links are re-encoded to strip GPS coordinates, camera serial numbers, and EXIF metadata automatically.</li>
+          <li><strong>API Keys:</strong> Optional AI API keys are encrypted locally using <code>AndroidKeyStore</code> AES-256-GCM on Android and non-extractable WebCrypto AES-256-GCM on Web.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>2. Optional Social Account &amp; Cloud Data</h2>
+        <p>When you opt in to the Social tab and claim a username, only the data required to operate social features is processed via Google Firebase (Authentication &amp; Cloud Firestore):</p>
+        <ul>
+          <li>Account UID, username, display name, bio, avatar image, and privacy preference.</li>
+          <li>Posts, comments, likes, follows, blocks, direct messages (DMs), borrow requests, and abuse reports you create.</li>
+          <li>Email address and 6-digit one-time verification codes (OTP) for cross-device account security.</li>
+          <li>Anti-spam rate limit counters (<code>user_quotas</code>) and moderation status records.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. Community Guidelines, UGC Moderation &amp; Child Safety (CSAE)</h2>
+        <div class="alert">
+          <strong>Zero-Tolerance Policy:</strong> We enforce strict zero tolerance for nudity, sexual content, violence, hate speech, harassment, scams/spam, and especially <strong>Child Sexual Abuse and Exploitation (CSAE)</strong> or any content endangering minors.
+        </div>
+        <ul>
+          <li>Automated text moderation blocks severe profanity, hate speech, violence/self-harm calls, and spam/phishing patterns before submission.</li>
+          <li>Users can report any post, comment, profile, or direct message in-app using the <strong>Report</strong> button and block any user with one tap.</li>
+          <li>Reported content is immediately hidden for the reporter and reviewed for action. Accounts violating these rules are permanently terminated and reported to relevant authorities where required by law.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>4. Data Retention &amp; Account Deletion</h2>
+        <p>You can permanently delete your social account and associated cloud data at any time in-app via <strong>Settings → Account &amp; Session → Permanently Delete Account</strong>. See the <a href="./delete-account.html">Account &amp; Data Deletion Page</a> for complete details.</p>
+      </div>
+
+      <div class="card">
+        <h2>5. Contact</h2>
+        <p>For privacy inquiries, safety reports, or child safety concerns, contact the developer via GitHub: <a href="https://github.com/kyhlaer/Dolabim/security/advisories" target="_blank" rel="noopener noreferrer">github.com/kyhlaer/Dolabim</a>.</p>
+      </div>
+    </main>
+
+    <footer>
+      <a href="./">← Dolabım Uygulamasına Dön / Back to Dolabım</a>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      const btnTr = document.getElementById('btnTr');
+      const btnEn = document.getElementById('btnEn');
+      const cTr = document.getElementById('contentTr');
+      const cEn = document.getElementById('contentEn');
+      function setLang(lang) {
+        const isEn = lang === 'en';
+        cTr.classList.toggle('hidden', isEn);
+        cEn.classList.toggle('hidden', !isEn);
+        btnTr.classList.toggle('active', !isEn);
+        btnEn.classList.toggle('active', isEn);
+        document.documentElement.lang = isEn ? 'en' : 'tr';
+      }
+      btnTr.addEventListener('click', () => setLang('tr'));
+      btnEn.addEventListener('click', () => setLang('en'));
+      if ((new URLSearchParams(location.search).get('lang') || '').toLowerCase() === 'en') setLang('en');
+    })();
+  </script>
+</body>
+</html>

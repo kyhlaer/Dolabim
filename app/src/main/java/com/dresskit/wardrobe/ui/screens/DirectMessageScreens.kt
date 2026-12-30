@@ -137,6 +137,9 @@ import com.dresskit.wardrobe.data.AnalyticsService
 import com.dresskit.wardrobe.data.AnimatedGifGenerator
 import com.dresskit.wardrobe.data.BorrowRequestService
 import com.dresskit.wardrobe.data.DirectMessageService
+import com.dresskit.wardrobe.data.SafetyAndModerationService
+import com.dresskit.wardrobe.ui.components.CommunityGuidelinesConsentDialog
+import com.dresskit.wardrobe.ui.components.ReportContentDialog
 import com.dresskit.wardrobe.data.ImageStorage
 import com.dresskit.wardrobe.data.SocialProfileService
 import com.dresskit.wardrobe.model.AppLanguage
@@ -1097,6 +1100,59 @@ fun DirectMessageChatDialog(
         }
     }
 
+    var reportingDmMessage by remember { mutableStateOf<DmMessage?>(null) }
+    var pendingGuidelinesDmText by remember { mutableStateOf<String?>(null) }
+
+    reportingDmMessage?.let { repMsg ->
+        val cNow = conv
+        if (cNow != null) {
+            ReportContentDialog(
+                lang = lang,
+                targetType = "dm_message",
+                targetId = repMsg.msgId,
+                targetOwnerUid = repMsg.senderUid,
+                targetOwnerUsername = repMsg.senderUsername.ifBlank { partner?.username.orEmpty() },
+                convId = cNow.convId,
+                snapshotText = repMsg.text.ifBlank { repMsg.sharedPostCaption },
+                onBlocked = { isBlockedByMe = true },
+                onDismiss = { reportingDmMessage = null }
+            )
+        }
+    }
+
+    pendingGuidelinesDmText?.let { pendingBody ->
+        val cNow = conv
+        CommunityGuidelinesConsentDialog(
+            lang = lang,
+            onAccepted = {
+                pendingGuidelinesDmText = null
+                if (cNow != null && !sending) {
+                    textInput = ""
+                    sending = true
+                    scope.launch {
+                        DirectMessageService.sendMessage(
+                            context = context,
+                            conv = cNow,
+                            myProfile = currentProfile,
+                            msgType = "text",
+                            text = pendingBody
+                        ).onSuccess { (uc, m) ->
+                            conv = uc
+                            messages = messages.filterNot { it.msgId == m.msgId } + m
+                            if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.lastIndex) }
+                        }.onFailure { err ->
+                            textInput = pendingBody
+                            Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
+                        }
+                        DirectMessageService.setChatActivityState(context, cNow.convId, DmChatActivityState.IDLE)
+                        sending = false
+                    }
+                }
+            },
+            onDismiss = { pendingGuidelinesDmText = null }
+        )
+    }
+
     LaunchedEffect(partnerUid, reloadNonce) {
         loading = true
         errorMsg = null
@@ -1299,13 +1355,15 @@ fun DirectMessageChatDialog(
             myProfile = currentProfile,
             msgType = "photo",
             mediaBase64 = encoded,
-            mediaMime = "image/jpeg"
+            mediaMime = "image/jpeg",
+            lang = lang,
+            onStatus = { status -> scope.launch { Toast.makeText(context, status, Toast.LENGTH_SHORT).show() } }
         ).onSuccess { (updated, message) ->
             conv = updated
             messages = messages.filterNot { it.msgId == message.msgId } + message
             listState.animateScrollToItem(messages.lastIndex)
         }.onFailure { error ->
-            Toast.makeText(context, error.message ?: "Hata", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, error.message ?: "Hata", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1364,13 +1422,15 @@ fun DirectMessageChatDialog(
                     conv = cNow,
                     myProfile = currentProfile,
                     msgType = "video",
-                    videoFile = f
+                    videoFile = f,
+                    lang = lang,
+                    onStatus = { status -> scope.launch { Toast.makeText(context, status, Toast.LENGTH_SHORT).show() } }
                 ).onSuccess { (uc, m) ->
                     conv = uc
                     messages = messages.filterNot { it.msgId == m.msgId } + m
                     if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.lastIndex) }
                 }.onFailure { err ->
-                    Toast.makeText(context, err.message ?: "Video gönderilemedi", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, err.message ?: "Video gönderilemedi", Toast.LENGTH_LONG).show()
                 }
                 withContext(Dispatchers.IO) { runCatching { f.delete() } }
                 DirectMessageService.setChatActivityState(context, cNow.convId, DmChatActivityState.IDLE)
@@ -1440,13 +1500,15 @@ fun DirectMessageChatDialog(
                         conv = cNow,
                         myProfile = currentProfile,
                         msgType = "video",
-                        videoFile = tmpFile
+                        videoFile = tmpFile,
+                        lang = lang,
+                        onStatus = { status -> scope.launch { Toast.makeText(context, status, Toast.LENGTH_SHORT).show() } }
                     ).onSuccess { (uc, m) ->
                         conv = uc
                         messages = messages.filterNot { it.msgId == m.msgId } + m
                         if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.lastIndex) }
                     }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "Video gönderilemedi", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, err.message ?: "Video gönderilemedi", Toast.LENGTH_LONG).show()
                     }
                 } else {
                     Toast.makeText(context, localizedText(lang, "Video max 7.5 MB olabilir", "Video max size is 7.5 MB"), Toast.LENGTH_SHORT).show()
@@ -2432,6 +2494,10 @@ fun DirectMessageChatDialog(
                                             onClick = {
                                                 if (sending || textInput.isBlank()) return@Surface
                                                 val msgBody = textInput
+                                                if (!SafetyAndModerationService.hasAcceptedCommunityGuidelinesLocally(context)) {
+                                                    pendingGuidelinesDmText = msgBody
+                                                    return@Surface
+                                                }
                                                 textInput = ""
                                                 sending = true
                                                 scope.launch {
@@ -2514,6 +2580,9 @@ fun DirectMessageChatDialog(
                     } else null,
                     onUnpinMessage = if (canPinHere && isTargetPinned) {
                         { unpinDmPinItem(targetMsg.msgId) }
+                    } else null,
+                    onReportMessage = if (!anchor.isMine && !targetMsg.isDeleted) {
+                        { reportingDmMessage = targetMsg }
                     } else null,
                     onDeleteMessage = if (anchor.isMine && !targetMsg.isDeleted) {
                         {
@@ -2964,13 +3033,15 @@ fun ReplyPostInDmDialog(
                                 text = replyText,
                                 mediaBase64 = photoBase64,
                                 mediaMime = if (photoBase64.isNotBlank()) "image/jpeg" else "",
-                                sharedPost = post
+                                sharedPost = post,
+                                lang = lang,
+                                onStatus = { status -> scope.launch { Toast.makeText(context, status, Toast.LENGTH_SHORT).show() } }
                             ).onSuccess {
                                 Toast.makeText(context, localizedText(lang, "Özel sohbete gönderildi!", "Sent to private chat!"), Toast.LENGTH_SHORT).show()
                                 onDismiss()
                                 onSentOpenChat(post.ownerUid)
                             }.onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_LONG).show()
                             }
                         }.onFailure { err ->
                             Toast.makeText(context, err.message ?: "Sohbet açılamadı", Toast.LENGTH_SHORT).show()

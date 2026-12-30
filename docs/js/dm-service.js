@@ -23,6 +23,17 @@ import {
 } from './social.js';
 import { compressDataUrlForCloud } from './social-feed.js';
 import { fileToOrientedDataUrl } from './studio-processor.js';
+import { assertTextAllowed } from './content-moderation.js';
+import {
+  moderateImagesForCloudUpload,
+  moderateVideoForCloudUpload
+} from './media-moderation.js';
+import {
+  assertNotBannedOrMuted,
+  checkDmRateLimit,
+  recordDmSent,
+  validateSocialImageFile
+} from './safety-guard.js';
 
 const FS_BASE = 'https://firestore.googleapis.com/v1/projects/dolabim-stats/databases/(default)/documents';
 const MUTED_KEY = 'dolabim_dm_muted_v1';
@@ -628,6 +639,7 @@ async function fileToBase64Pure(file) {
 }
 
 export async function preparePhotoDataUrlForDm(file) {
+  await validateSocialImageFile(file, { allowGif: false });
   const oriented = await fileToOrientedDataUrl(file, 960);
   const encoded = await compressDataUrlForCloud(oriented, 290000, 960, { forceJpeg: true });
   if (!encoded) throw new Error('Fotoğraf işlenemedi');
@@ -666,13 +678,22 @@ export async function sendMessage({
   mediaMime = '',
   mediaDurationSec = 0,
   videoFile = null,
-  sharedPost = null
+  sharedPost = null,
+  lang = 'TR',
+  onStatus = null
 }) {
   if (!isValidUsername(myProfile?.username)) {
     const err = new Error('USERNAME_REQUIRED:Mesaj göndermek için önce kullanıcı adı oluşturmalısın.');
     err.code = 'USERNAME_REQUIRED';
     throw err;
   }
+  await assertNotBannedOrMuted({ action: 'dm' });
+  const cleanTextCheck = String(text || '').trim().slice(0, 1000);
+  if (cleanTextCheck) {
+    assertTextAllowed(cleanTextCheck, { field: 'dm_text' });
+  }
+  const isMediaMsg = msgType === 'photo' || msgType === 'video' || msgType === 'audio';
+  checkDmRateLimit({ convId: conv?.convId, text: cleanTextCheck, isMedia: isMediaMsg });
   const auth = await ensureFirebaseAuth();
   if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');
   const myUid = auth.uid;
@@ -701,6 +722,13 @@ export async function sendMessage({
     if (msgType === 'video' && videoFile) {
       if (videoFile.size > 7500000) throw new Error('Video boyutu en fazla 7.5 MB olabilir.');
       await validateUploadedVideoFile(videoFile);
+      await moderateVideoForCloudUpload({
+        videoFile,
+        text: cleanTextCheck,
+        idToken: token,
+        lang,
+        onStatus
+      });
     }
     const b64All = chunkedAudio ? finalMediaB64.split(';base64,')[1] || '' : await fileToBase64Pure(videoFile);
     const totalChunks = Math.ceil(b64All.length / CHUNK_SIZE_CHARS);
@@ -720,6 +748,28 @@ export async function sendMessage({
     finalMediaB64 = '';
   } else if (msgType === 'photo' && finalMediaB64.length > 315000) {
     throw new Error('Medya boyutu sınırı aşıldı (~300 KB).');
+  } else if (msgType === 'photo' && finalMediaB64) {
+    await moderateImagesForCloudUpload({
+      images: [finalMediaB64],
+      context: 'dm',
+      text: cleanTextCheck,
+      idToken: token,
+      uid: myUid,
+      lang,
+      onStatus,
+      skipSessionCache: true
+    });
+  } else if (msgType === 'post_reply' && finalMediaB64) {
+    await moderateImagesForCloudUpload({
+      images: [finalMediaB64],
+      context: 'dm',
+      text: cleanTextCheck,
+      idToken: token,
+      uid: myUid,
+      lang,
+      onStatus,
+      skipSessionCache: true
+    });
   } else if (msgType === 'audio') {
     finalMime = sanitizeAudioMime(finalMime, 'audio/mp4');
   } else if (msgType === 'gif') {
@@ -728,6 +778,18 @@ export async function sendMessage({
     }
     if (mediaUrl && !isSafeExternalGifUrl(mediaUrl)) {
       throw new Error('Geçersiz GIF bağlantısı.');
+    }
+    if (finalMediaB64) {
+      await moderateImagesForCloudUpload({
+        images: [finalMediaB64],
+        context: 'dm',
+        text: cleanTextCheck,
+        idToken: token,
+        uid: myUid,
+        lang,
+        onStatus,
+        skipSessionCache: true
+      });
     }
   }
 
@@ -799,6 +861,8 @@ export async function sendMessage({
   await fsReq('PATCH', `${FS_BASE}/${encPath(`dm_conversations/${latest.convId}`)}`, token, {
     fields: convToFields(updatedConv)
   });
+
+  await recordDmSent({ convId: latest.convId, text: msg.text, isMedia: isMediaMsg }).catch(() => {});
 
   const notifType = latest.status === 'request' ? 'dm_request' : (msgType === 'post_reply' ? 'dm_post_reply' : 'dm_message');
   await sendDmNotificationBestEffort(token, partnerUid, myUid, myProfile, notifType, msg.sharedPostId, msg.sharedPostOwnerUid, preview);
@@ -917,8 +981,10 @@ export async function sendBorrowDmMessage({
 }
 
 export async function editDmMessage(conv, msg, newText) {
+  await assertNotBannedOrMuted({ action: 'dm' });
   const trimmed = String(newText || '').trim().slice(0, 1000);
   if (!trimmed) throw new Error('Mesaj boş olamaz');
+  assertTextAllowed(trimmed, { field: 'dm_text' });
   if (!canEditDmMessage(msg)) throw new Error('15 dakikalık düzenleme süresi doldu');
   const auth = await ensureFirebaseAuth();
   if (!auth?.uid || !auth?.idToken) throw new Error('Bağlantı yok');

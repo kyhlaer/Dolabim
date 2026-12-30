@@ -87,7 +87,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
+import com.dresskit.wardrobe.ui.components.BanStatusBannerCard
+import com.dresskit.wardrobe.ui.components.CommunityGuidelinesConsentDialog
+import com.dresskit.wardrobe.ui.components.ReportContentDialog
 import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
+import com.dresskit.wardrobe.data.BanStatusRecord
+import com.dresskit.wardrobe.data.SafetyAndModerationService
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -953,6 +959,9 @@ fun SocialFeedScreen(
         }
     }
 
+    var activeBan by remember { mutableStateOf<BanStatusRecord?>(SafetyAndModerationService.getCachedActiveBan(context)) }
+    var reportingPost by remember { mutableStateOf<SocialPostData?>(null) }
+
     LaunchedEffect(accountSessionNonce) {
         if (accountSessionNonce > 0) {
             SocialFeedService.clearSessionCaches()
@@ -963,6 +972,7 @@ fun SocialFeedScreen(
             commentCounts.clear()
         }
         savedPostIds = SocialFeedService.loadSavedPostRefs(context).map { it.postId }.toSet()
+        activeBan = SafetyAndModerationService.fetchMyBanStatus(context)
     }
 
     LaunchedEffect(filterMode == PostFilterMode.FOLLOWING, accountSessionNonce) {
@@ -1102,6 +1112,26 @@ fun SocialFeedScreen(
         )
     }
 
+    reportingPost?.let { repPost ->
+        ReportContentDialog(
+            lang = lang,
+            targetType = if (repPost.isPrivatePost) "private_post" else "post",
+            targetId = repPost.postId,
+            targetOwnerUid = repPost.ownerUid,
+            targetOwnerUsername = repPost.ownerUsername,
+            snapshotText = repPost.caption.ifBlank { repPost.attachedItemName },
+            onReported = {
+                posts = posts.filterNot { it.postId == repPost.postId }
+                savedPosts = savedPosts.filterNot { it.postId == repPost.postId }
+            },
+            onBlocked = { blockedUid ->
+                posts = posts.filterNot { it.ownerUid == blockedUid }
+                savedPosts = savedPosts.filterNot { it.ownerUid == blockedUid }
+            },
+            onDismiss = { reportingPost = null }
+        )
+    }
+
     photoLightbox?.let { req ->
         ZoomablePhotoLightboxDialog(
             photos = req.photos,
@@ -1212,6 +1242,13 @@ fun SocialFeedScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         val isActiveLoading = if (filterMode == PostFilterMode.SAVED) savedLoading else loading
+        if (activeBan != null) {
+            BanStatusBannerCard(
+                ban = activeBan,
+                lang = lang,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1375,6 +1412,13 @@ fun SocialFeedScreen(
                                 }
                             },
                             onEditCaption = { editingCaptionPost = post },
+                            onReportPost = {
+                                if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                    usernameGateReason = localizedText(lang, "Şikayet göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before submitting a report.")
+                                } else {
+                                    reportingPost = post
+                                }
+                            },
                             onDeletePost = {
                                 scope.launch {
                                     SocialFeedService.deletePost(context, post).onSuccess {
@@ -1481,6 +1525,7 @@ fun SocialPostCard(
     onReplyInDm: () -> Unit = {},
     onForwardInDm: () -> Unit = {},
     onEditCaption: () -> Unit,
+    onReportPost: () -> Unit = {},
     onDeletePost: () -> Unit,
     onInspectPhoto: (Int) -> Unit,
     onImportAttachedPiece: (Boolean) -> Unit
@@ -1595,6 +1640,16 @@ fun SocialPostCard(
                                     onForwardInDm()
                                 }
                             )
+                            if (!isMine) {
+                                DropdownMenuItem(
+                                    text = { Text(localizedText(lang, "Şikayet Et", "Report"), color = Color(0xFFF43F5E)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Flag, contentDescription = null, tint = Color(0xFFF43F5E)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onReportPost()
+                                    }
+                                )
+                            }
                             if (isMine) {
                                 val canEdit = post.canEditCaption()
                                 DropdownMenuItem(
@@ -2001,7 +2056,56 @@ fun CreatePostDialog(
     var showWardrobePicker by remember { mutableStateOf(false) }
     var editingPhotoIdx by remember { mutableStateOf<Int?>(null) }
     var publishing by remember { mutableStateOf(false) }
+    var publishStatusText by remember { mutableStateOf<String?>(null) }
+    var showGuidelinesGate by remember { mutableStateOf(false) }
     var captureUri by remember { mutableStateOf<Uri?>(null) }
+
+    val publishNow: () -> Unit = {
+        val mType = when {
+            selectedVideoFile != null -> "video"
+            photoDataUrls.isNotEmpty() -> "photo"
+            else -> "text"
+        }
+        if (mType == "text" && caption.trim().isEmpty()) {
+            Toast.makeText(context, "Yazı, fotoğraf veya video eklemelisin", Toast.LENGTH_SHORT).show()
+        } else {
+            publishing = true
+            publishStatusText = null
+            scope.launch {
+                SocialFeedService.createPost(
+                    context = context,
+                    myProfile = myProfile,
+                    postKind = kind.key,
+                    caption = caption,
+                    mediaType = mType,
+                    photoDataUrls = photoDataUrls,
+                    videoFile = selectedVideoFile,
+                    attachedItem = attachedItem,
+                    lang = lang,
+                    onStatus = { status -> scope.launch { publishStatusText = status } }
+                ).onSuccess { created ->
+                    publishing = false
+                    publishStatusText = null
+                    onCreated(created)
+                }.onFailure { err ->
+                    publishing = false
+                    publishStatusText = null
+                    Toast.makeText(context, err.message ?: "Paylaşılamadı", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    if (showGuidelinesGate) {
+        CommunityGuidelinesConsentDialog(
+            lang = lang,
+            onAccepted = {
+                showGuidelinesGate = false
+                publishNow()
+            },
+            onDismiss = { showGuidelinesGate = false }
+        )
+    }
     var videoCaptureFile by remember { mutableStateOf<File?>(null) }
     var pendingCaptureIsVideo by remember { mutableStateOf(false) }
 
@@ -2342,34 +2446,11 @@ fun CreatePostDialog(
                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                     Button(
                         onClick = {
-                            val mType = when {
-                                selectedVideoFile != null -> "video"
-                                photoDataUrls.isNotEmpty() -> "photo"
-                                else -> "text"
-                            }
-                            if (mType == "text" && caption.trim().isEmpty()) {
-                                Toast.makeText(context, "Yazı, fotoğraf veya video eklemelisin", Toast.LENGTH_SHORT).show()
+                            if (!SafetyAndModerationService.hasAcceptedCommunityGuidelinesLocally(context)) {
+                                showGuidelinesGate = true
                                 return@Button
                             }
-                            publishing = true
-                            scope.launch {
-                                SocialFeedService.createPost(
-                                    context = context,
-                                    myProfile = myProfile,
-                                    postKind = kind.key,
-                                    caption = caption,
-                                    mediaType = mType,
-                                    photoDataUrls = photoDataUrls,
-                                    videoFile = selectedVideoFile,
-                                    attachedItem = attachedItem
-                                ).onSuccess { created ->
-                                    publishing = false
-                                    onCreated(created)
-                                }.onFailure { err ->
-                                    publishing = false
-                                    Toast.makeText(context, err.message ?: "Paylaşılamadı", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            publishNow()
                         },
                         enabled = !publishing,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -2377,6 +2458,10 @@ fun CreatePostDialog(
                     ) {
                         if (publishing) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = DressKitStyle.buttonFg())
+                            if (!publishStatusText.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(publishStatusText!!, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            }
                         } else {
                             Text(localizedText(lang, "Paylaş", "Publish"), fontWeight = FontWeight.Bold)
                         }
@@ -2989,6 +3074,105 @@ fun PostCommentsDialog(
             executeCommentLikeToggle(targetComment, currentProfile)
         }
     }
+    var reportingComment by remember { mutableStateOf<PostCommentData?>(null) }
+    var showCommentGuidelinesGate by remember { mutableStateOf(false) }
+
+    reportingComment?.let { repCm ->
+        ReportContentDialog(
+            lang = lang,
+            targetType = "comment",
+            targetId = repCm.commentId,
+            targetOwnerUid = repCm.authorUid,
+            targetOwnerUsername = repCm.authorUsername,
+            snapshotText = repCm.text,
+            onReported = {
+                comments = comments.filterNot { it.commentId == repCm.commentId }
+                displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, -1)
+                onCommentCountChanged(displayedCommentCount)
+            },
+            onBlocked = { blockedUid ->
+                comments = comments.filterNot { it.authorUid == blockedUid }
+                onCommentCountChanged(comments.size)
+            },
+            onDismiss = { reportingComment = null }
+        )
+    }
+
+    val submitCommentNow: () -> Unit = {
+        sending = true
+        val activeReply = replyTarget
+        scope.launch {
+            SocialFeedService.addComment(
+                context = context,
+                myProfile = currentProfile,
+                post = post,
+                text = textInput,
+                mediaType = mediaType,
+                mediaBase64 = mediaBase64,
+                mediaUrl = mediaUrl,
+                replyToCommentId = activeReply?.rootCommentId.orEmpty(),
+                replyToAuthorUid = activeReply?.authorUid.orEmpty(),
+                replyToUsername = activeReply?.authorUsername.orEmpty(),
+                lang = lang,
+                onStatus = { status -> scope.launch { Toast.makeText(context, status, Toast.LENGTH_SHORT).show() } }
+            ).onSuccess { created ->
+                val nextComments = comments + created
+                comments = nextComments
+                commentLikes[created.commentId] = CommentLikeState()
+                val nextFreshIds = if (created.parentCommentId.isBlank() && sortMode == CommentSortMode.POPULAR) {
+                    freshTopCommentIds + created.commentId
+                } else {
+                    freshTopCommentIds
+                }
+                freshTopCommentIds = nextFreshIds
+                if (created.parentCommentId.isNotBlank()) {
+                    expandedThreads[created.parentCommentId] = true
+                }
+                highlightedCommentId = created.commentId
+                displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, +1)
+                onCommentCountChanged(displayedCommentCount)
+                textInput = ""
+                replyTarget = null
+                mediaType = "none"
+                mediaBase64 = ""
+                mediaUrl = ""
+                val nextActivePinId = activeCommentPin?.commentId
+                val nextThreads = SocialFeedService.buildSortedCommentThreads(
+                    comments = nextComments,
+                    sortMode = sortMode,
+                    likeCountsByCommentId = commentLikes.mapValues { it.value.count },
+                    activePinnedCommentId = nextActivePinId,
+                    freshTopCommentIds = nextFreshIds
+                )
+                val targetIdx = if (created.parentCommentId.isNotBlank()) {
+                    nextThreads.indexOfFirst { it.parent.commentId == created.parentCommentId }
+                        .takeIf { it >= 0 } ?: 0
+                } else {
+                    nextThreads.indexOfFirst { it.parent.commentId == created.commentId }
+                        .takeIf { it >= 0 } ?: 0
+                }
+                if (targetIdx >= 0 && nextThreads.isNotEmpty()) {
+                    commentsListState.animateScrollToItem(targetIdx)
+                }
+            }.onFailure { err ->
+                if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
+                else Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
+            }
+            sending = false
+        }
+    }
+
+    if (showCommentGuidelinesGate) {
+        CommunityGuidelinesConsentDialog(
+            lang = lang,
+            onAccepted = {
+                showCommentGuidelinesGate = false
+                submitCommentNow()
+            },
+            onDismiss = { showCommentGuidelinesGate = false }
+        )
+    }
+
     val deleteCommentItem: (PostCommentData) -> Unit = { targetComment ->
         scope.launch {
             SocialFeedService.deleteComment(context, post, targetComment.commentId).onSuccess {
@@ -3667,6 +3851,14 @@ fun PostCommentsDialog(
                                                 onReply = { selectReplyTarget(parent) },
                                                 onPin = { pinPickerTarget = parent },
                                                 onUnpin = unpinCommentAction,
+                                                onReport = {
+                                                    if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                        usernameGateReason = localizedText(lang, "Şikayet göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before submitting a report.")
+                                                        showUsernameGate = true
+                                                    } else {
+                                                        reportingComment = parent
+                                                    }
+                                                },
                                                 onDelete = { deleteCommentItem(parent) }
                                             )
 
@@ -3714,6 +3906,14 @@ fun PostCommentsDialog(
                                                                 onReply = { selectReplyTarget(reply) },
                                                                 onPin = { pinPickerTarget = reply },
                                                                 onUnpin = unpinCommentAction,
+                                                                onReport = {
+                                                                    if (!SocialProfileService.isValidUsername(currentProfile.username)) {
+                                                                        usernameGateReason = localizedText(lang, "Şikayet göndermek için önce kullanıcı adı oluşturmalısın.", "Create a username before submitting a report.")
+                                                                        showUsernameGate = true
+                                                                    } else {
+                                                                        reportingComment = reply
+                                                                    }
+                                                                },
                                                                 onDelete = { deleteCommentItem(reply) }
                                                             )
                                                         }
@@ -4025,65 +4225,11 @@ fun PostCommentsDialog(
                                                 showUsernameGate = true
                                                 return@clickable
                                             }
-                                            sending = true
-                                            val activeReply = replyTarget
-                                            scope.launch {
-                                                SocialFeedService.addComment(
-                                                    context = context,
-                                                    myProfile = currentProfile,
-                                                    post = post,
-                                                    text = textInput,
-                                                    mediaType = mediaType,
-                                                    mediaBase64 = mediaBase64,
-                                                    mediaUrl = mediaUrl,
-                                                    replyToCommentId = activeReply?.rootCommentId.orEmpty(),
-                                                    replyToAuthorUid = activeReply?.authorUid.orEmpty(),
-                                                    replyToUsername = activeReply?.authorUsername.orEmpty()
-                                                ).onSuccess { created ->
-                                                    val nextComments = comments + created
-                                                    comments = nextComments
-                                                    commentLikes[created.commentId] = CommentLikeState()
-                                                    val nextFreshIds = if (created.parentCommentId.isBlank() && sortMode == CommentSortMode.POPULAR) {
-                                                        freshTopCommentIds + created.commentId
-                                                    } else {
-                                                        freshTopCommentIds
-                                                    }
-                                                    freshTopCommentIds = nextFreshIds
-                                                    if (created.parentCommentId.isNotBlank()) {
-                                                        expandedThreads[created.parentCommentId] = true
-                                                    }
-                                                    highlightedCommentId = created.commentId
-                                                    displayedCommentCount = SocialFeedService.adjustCommentCount(displayedCommentCount, +1)
-                                                    onCommentCountChanged(displayedCommentCount)
-                                                    textInput = ""
-                                                    replyTarget = null
-                                                    mediaType = "none"
-                                                    mediaBase64 = ""
-                                                    mediaUrl = ""
-                                                    val nextActivePinId = activeCommentPin?.commentId
-                                                    val nextThreads = SocialFeedService.buildSortedCommentThreads(
-                                                        comments = nextComments,
-                                                        sortMode = sortMode,
-                                                        likeCountsByCommentId = commentLikes.mapValues { it.value.count },
-                                                        activePinnedCommentId = nextActivePinId,
-                                                        freshTopCommentIds = nextFreshIds
-                                                    )
-                                                    val targetIdx = if (created.parentCommentId.isNotBlank()) {
-                                                        nextThreads.indexOfFirst { it.parent.commentId == created.parentCommentId }
-                                                            .takeIf { it >= 0 } ?: 0
-                                                    } else {
-                                                        nextThreads.indexOfFirst { it.parent.commentId == created.commentId }
-                                                            .takeIf { it >= 0 } ?: 0
-                                                    }
-                                                    if (targetIdx >= 0 && nextThreads.isNotEmpty()) {
-                                                        commentsListState.animateScrollToItem(targetIdx)
-                                                    }
-                                                }.onFailure { err ->
-                                                    if (err.message?.startsWith("USERNAME_REQUIRED:") == true) showUsernameGate = true
-                                                    else Toast.makeText(context, err.message ?: "Gönderilemedi", Toast.LENGTH_SHORT).show()
-                                                }
-                                                sending = false
+                                            if (!SafetyAndModerationService.hasAcceptedCommunityGuidelinesLocally(context)) {
+                                                showCommentGuidelinesGate = true
+                                                return@clickable
                                             }
+                                            submitCommentNow()
                                         }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -4126,6 +4272,7 @@ private fun CommentItemCard(
     onReply: () -> Unit,
     onPin: () -> Unit = {},
     onUnpin: () -> Unit = {},
+    onReport: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val primaryInk = DressKitStyle.primaryInk()
@@ -4277,6 +4424,16 @@ private fun CommentItemCard(
                             color = secondaryInk,
                             fontSize = 10.sp
                         )
+                        if (comment.authorUid != myUid) {
+                            Icon(
+                                Icons.Outlined.Flag,
+                                contentDescription = localizedText(lang, "Şikayet Et", "Report"),
+                                tint = secondaryInk,
+                                modifier = Modifier
+                                    .size(if (isReply) 14.dp else 15.dp)
+                                    .clickable(onClick = onReport)
+                            )
+                        }
                         if (canDel) {
                             Icon(
                                 Icons.Outlined.DeleteOutline,
@@ -4544,6 +4701,21 @@ fun SinglePostDeepLinkDialog(
     var photoLightbox by remember { mutableStateOf<PhotoLightboxRequest?>(null) }
     var zoomAvatarTarget by remember { mutableStateOf<AvatarZoomRequest?>(null) }
     var usernameGateReason by remember { mutableStateOf<String?>(null) }
+    var singleReportingPost by remember { mutableStateOf<SocialPostData?>(null) }
+
+    singleReportingPost?.let { repPost ->
+        ReportContentDialog(
+            lang = lang,
+            targetType = if (repPost.isPrivatePost) "private_post" else "post",
+            targetId = repPost.postId,
+            targetOwnerUid = repPost.ownerUid,
+            targetOwnerUsername = repPost.ownerUsername,
+            snapshotText = repPost.caption.ifBlank { repPost.attachedItemName },
+            onReported = { onDismiss() },
+            onBlocked = { onDismiss() },
+            onDismiss = { singleReportingPost = null }
+        )
+    }
 
     photoLightbox?.let { req ->
         ZoomablePhotoLightboxDialog(
@@ -4713,6 +4885,7 @@ fun SinglePostDeepLinkDialog(
                             onForwardPostInDm(loadedPost)
                         },
                         onEditCaption = {},
+                        onReportPost = { singleReportingPost = loadedPost },
                         onDeletePost = {
                             scope.launch {
                                 SocialFeedService.deletePost(context, loadedPost).onSuccess {
@@ -4867,6 +5040,7 @@ private fun applyRotateAndAspect(src: Bitmap, rotDeg: Int, aspectMode: String): 
 }
 
 private fun readUriAsJpegDataUrl(context: Context, uri: Uri): String? = runCatching {
+    if (!SafetyAndModerationService.isStrictSocialImageUri(context, uri, allowGif = false)) return@runCatching null
     val bmp = ImageStorage.decodeOrientedBitmapFromUri(context, uri) ?: return@runCatching null
     val maxSide = SocialFeedService.POST_PHOTO_MAX_SIDE_1_TO_2
     val longest = maxOf(bmp.width, bmp.height).coerceAtLeast(1)

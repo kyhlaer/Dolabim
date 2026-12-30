@@ -14,6 +14,20 @@ import {
   validateUploadedVideoFile
 } from './security.js';
 import { compressAvatarThumbFromDataUrl, fetchPublicProfileHeaderCached } from './social.js';
+import { assertTextAllowed } from './content-moderation.js';
+import {
+  moderateImagesForCloudUpload,
+  moderateVideoForCloudUpload
+} from './media-moderation.js';
+import {
+  assertNotBannedOrMuted,
+  checkCommentRateLimit,
+  checkFollowOrLikeDebounce,
+  checkPostRateLimit,
+  isContentHiddenByReport,
+  recordCommentCreated,
+  recordPostCreated
+} from './safety-guard.js';
 
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -352,7 +366,8 @@ export function getPostPhotoEncodingSpec(photoCount = 1) {
 
 export async function compressDataUrlForCloud(dataUrl, maxChars = 205000, maxSide = 1440, { forceJpeg = false } = {}) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return '';
-  if (!forceJpeg && dataUrl.length <= maxChars) return dataUrl;
+  // Always re-encode through <canvas> so EXIF/GPS metadata is 100% stripped even for small images
+  void forceJpeg;
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -496,7 +511,7 @@ export async function fetchFeedPosts({ followingOnly = false } = {}) {
   );
 
   return [...map.values()]
-    .filter((p) => !blockedUids.has(p.ownerUid) && (!followingOnly || p.ownerUid === myUid || acceptedFollowingUids.has(p.ownerUid)))
+    .filter((p) => !blockedUids.has(p.ownerUid) && !isContentHiddenByReport(p.isPrivatePost ? 'private_post' : 'post', p.postId) && (!followingOnly || p.ownerUid === myUid || acceptedFollowingUids.has(p.ownerUid)))
     .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 }
 
@@ -528,8 +543,13 @@ export async function createSocialPost({
   photoDataUrls = [],
   videoFile = null,
   attachedItem = null,
-  lang = 'TR'
+  lang = 'TR',
+  onStatus = null
 }) {
+  await assertNotBannedOrMuted({ action: 'post', lang });
+  const cleanCaptionCheck = String(caption || '').trim().slice(0, 800);
+  assertTextAllowed(cleanCaptionCheck, { field: 'post_caption', lang });
+  await checkPostRateLimit({ isVideo: mediaType === 'video', lang });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı', 'Connection failed'));
   const { uid: myUid, idToken } = auth;
@@ -559,6 +579,16 @@ export async function createSocialPost({
       if (comp) cleanPhotos.push(comp);
     }
     if (!cleanPhotos.length) throw new Error('En az 1 fotoğraf gerekli');
+    await moderateImagesForCloudUpload({
+      images: cleanPhotos,
+      context: 'post',
+      text: cleanCaption,
+      idToken,
+      uid: myUid,
+      lang,
+      onStatus,
+      skipSessionCache: true
+    });
   } else if (mediaType === 'text' && !cleanCaption) {
     throw new Error('Açıklama boş bırakılamaz');
   }
@@ -576,6 +606,15 @@ export async function createSocialPost({
     posterBase64 = meta.posterBase64;
     videoDurationSec = meta.durationSec;
     videoMime = sanitizeVideoMime(videoFile.type, 'video/mp4');
+
+    await moderateVideoForCloudUpload({
+      videoFile,
+      posterBase64,
+      text: cleanCaption,
+      idToken,
+      lang,
+      onStatus
+    });
 
     const buf = new Uint8Array(await videoFile.arrayBuffer());
     const chunks = [];
@@ -626,6 +665,7 @@ export async function createSocialPost({
     fields: buildPostFields(postObj)
   });
   if (!res.ok) throw new Error(formatFeedFsError(res.status, res.data, 'Gönderi paylaşılamadı'));
+  await recordPostCreated({ isVideo: mediaType === 'video' }).catch(() => {});
   trackFeature('post_create', `${validKind}/${mediaType}`);
   return postObj;
 }
@@ -665,6 +705,8 @@ export async function loadPostVideoBlobUrl(post) {
 }
 
 export async function editPostCaption(post, newCaption) {
+  await assertNotBannedOrMuted({ action: 'post' });
+  assertTextAllowed(String(newCaption || '').trim().slice(0, 800), { field: 'post_caption' });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
@@ -795,6 +837,8 @@ export async function fetchPostLikers(postId) {
 }
 
 export async function togglePostLike(post, myProfile) {
+  await assertNotBannedOrMuted({ action: 'like' });
+  checkFollowOrLikeDebounce({ kind: 'like', targetKey: `post_${post.postId}` });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
@@ -1170,6 +1214,8 @@ export async function setCommentLike({ post, comment, myProfile, desiredLiked })
   if (!POST_ID_REGEX.test(post?.postId || '') || !COMMENT_ID_REGEX.test(comment?.commentId || '')) {
     throw new Error('Geçersiz yorum kimliği');
   }
+  await assertNotBannedOrMuted({ action: 'like' });
+  checkFollowOrLikeDebounce({ kind: 'like', targetKey: `comment_${comment.commentId}` });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
@@ -1245,7 +1291,7 @@ export async function fetchPostComments(post) {
     const commentId = fsStr(f, 'commentId') || (doc.name || '').split('/').pop() || '';
     const postId = fsStr(f, 'postId');
     const authorUid = fsStr(f, 'authorUid');
-    if (!commentId || !postId || !authorUid || blockedUids.has(authorUid)) return null;
+    if (!commentId || !postId || !authorUid || blockedUids.has(authorUid) || isContentHiddenByReport('comment', commentId)) return null;
     const explicitParent = fsStr(f, 'parentCommentId').trim();
     return {
       commentId,
@@ -1273,8 +1319,13 @@ export async function addPostComment({
   mediaUrl = '',
   replyToCommentId = '',
   replyToAuthorUid = '',
-  replyToUsername = ''
+  replyToUsername = '',
+  lang = 'TR',
+  onStatus = null
 }) {
+  await assertNotBannedOrMuted({ action: 'comment' });
+  assertTextAllowed(String(text || '').trim().slice(0, 500), { field: 'comment' });
+  checkCommentRateLimit({ postId: post?.postId, text });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const { uid: myUid, idToken } = auth;
@@ -1308,6 +1359,19 @@ export async function addPostComment({
   }
   if (!rawText && !cleanB64 && !cleanUrl) {
     throw new Error('Yorum yazısı, fotoğraf veya GIF seçmelisin');
+  }
+
+  if ((finalType === 'image' || finalType === 'gif') && cleanB64) {
+    await moderateImagesForCloudUpload({
+      images: [cleanB64],
+      context: 'comment',
+      text: rawText,
+      idToken,
+      uid: myUid,
+      lang,
+      onStatus,
+      skipSessionCache: true
+    });
   }
 
   const cleanTargetCommentId = String(replyToCommentId || '').trim();
@@ -1353,6 +1417,7 @@ export async function addPostComment({
     }
   });
   if (!res.ok) throw new Error(formatFeedFsError(res.status, res.data, 'Yorum gönderilemedi'));
+  await recordCommentCreated({ postId: post.postId, text: cleanText }).catch(() => {});
   trackFeature('post_comment', effectiveParentId ? `reply_${finalType}` : finalType);
 
   const mediaFallback = finalType === 'gif' ? '[GIF gönderdi]' : '[Fotoğraf gönderdi]';

@@ -838,4 +838,47 @@ class PriceExtractionUnitTest {
         assertFalse(cleaned.contains("Version/4.0"))
         assertTrue(cleaned.contains("Chrome/134.0.6998.135"))
     }
+
+    @Test
+    fun `isSafeOpenItemId validates safe IDs and rejects invalid inputs`() {
+        assertTrue(PriceTrackerService.isSafeOpenItemId("550e8400-e29b-41d4-a716-446655440000"))
+        assertTrue(PriceTrackerService.isSafeOpenItemId("id_1735476000000_abcdef012345"))
+        assertTrue(PriceTrackerService.isSafeOpenItemId("item:42.v1"))
+        assertFalse(PriceTrackerService.isSafeOpenItemId(null))
+        assertFalse(PriceTrackerService.isSafeOpenItemId(""))
+        assertFalse(PriceTrackerService.isSafeOpenItemId("   "))
+        assertFalse(PriceTrackerService.isSafeOpenItemId("abc/def"))
+        assertFalse(PriceTrackerService.isSafeOpenItemId("id with space"))
+        assertFalse(PriceTrackerService.isSafeOpenItemId("<script>alert(1)</script>"))
+        assertFalse(PriceTrackerService.isSafeOpenItemId("a".repeat(129)))
+    }
+
+    @Test
+    fun `formatPriceDropNotificationContent matches TR and EN formats with discount percent`() {
+        val tr = PriceTrackerService.formatPriceDropNotificationContent(
+            itemName = "Siyah Bomber Ceket",
+            oldPriceText = "2.000 TL",
+            newPriceText = "1.500 TL",
+            discountPercent = 25,
+            isEn = false
+        )
+        assertEquals("Fiyat Düştü! Siyah Bomber Ceket", tr.title)
+        assertEquals("2.000 TL → 1.500 TL (-%25)", tr.compactText)
+        assertTrue(tr.bigText.contains("Siyah Bomber Ceket"))
+        assertTrue(tr.bigText.contains("2.000 TL"))
+        assertTrue(tr.bigText.contains("1.500 TL"))
+        assertTrue(tr.bigText.contains("(-%25)"))
+
+        val en = PriceTrackerService.formatPriceDropNotificationContent(
+            itemName = "Black Bomber Jacket",
+            oldPriceText = "2,000 TRY",
+            newPriceText = "1,500 TRY",
+            discountPercent = 0,
+            isEn = true
+        )
+        assertEquals("Price Drop! Black Bomber Jacket", en.title)
+        assertEquals("2,000 TRY → 1,500 TRY", en.compactText)
+        assertFalse(en.compactText.contains("%"))
+        assertTrue(en.bigText.contains("Black Bomber Jacket"))
+    }
 }

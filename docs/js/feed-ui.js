@@ -90,6 +90,16 @@ import {
   respondToBorrowRequest
 } from './borrow-service.js';
 import {
+  fetchMyBanStatus,
+  getCachedActiveBan,
+  validateSocialImageFile
+} from './safety-guard.js';
+import {
+  ensureCommunityGuidelinesConsent,
+  openReportModal,
+  renderBanBannerHtml
+} from './safety-ui.js';
+import {
   COMMENT_SORT_MODES,
   formatPinRemainingLabel,
   isPinActive,
@@ -744,6 +754,7 @@ export function openCreatePostModal({
         const files = await pickFilesFromInput('socialPostCamInput');
         if (!files[0]) return;
         try {
+          await validateSocialImageFile(files[0], { allowGif: false, lang });
           const oriented = await fileToOrientedDataUrl(files[0], 1440);
           const dataUrl = await compressDataUrlForCloud(oriented, 205000, 1440);
           if (dataUrl) { selectedVideoFile = null; photoDataUrls = [...photoDataUrls, dataUrl].slice(0, 4); renderPreviews(); }
@@ -756,6 +767,7 @@ export function openCreatePostModal({
         let failedCount = 0;
         for (const f of files.slice(0, 4)) {
           try {
+            await validateSocialImageFile(f, { allowGif: false, lang });
             const oriented = await fileToOrientedDataUrl(f, 1440);
             const dataUrl = await compressDataUrlForCloud(oriented, 205000, 1440);
             if (dataUrl) photoDataUrls.push(dataUrl);
@@ -793,6 +805,8 @@ export function openCreatePostModal({
       modalEl.querySelector('#cpCancelBtn')?.addEventListener('click', close);
       modalEl.querySelector('#cpPublishBtn')?.addEventListener('click', async () => {
         if (busy) return;
+        const acceptedCg = await ensureCommunityGuidelinesConsent({ openModal, showToast, lang });
+        if (!acceptedCg) return;
         caption = modalEl.querySelector('#cpCaption')?.value || '';
         const mediaType = selectedVideoFile ? 'video' : (photoDataUrls.length ? 'photo' : 'text');
         if (mediaType === 'text' && !caption.trim()) {
@@ -811,7 +825,10 @@ export function openCreatePostModal({
             photoDataUrls,
             videoFile: selectedVideoFile,
             attachedItem,
-            lang
+            lang,
+            onStatus: (msg) => {
+              if (pubBtn) pubBtn.textContent = msg;
+            }
           });
           feedPostsCache = [created, ...feedPostsCache];
           feedCommentsCountCache.set(created.postId, 0);
@@ -1528,6 +1545,7 @@ export function openPostCommentsModal({
                 </div>
                 <span class="comment-meta-right">
                   <span class="muted-note comment-rel-time">${fmtSocialRel(c.createdAtMs)}</span>
+                  ${c.authorUid !== myUid ? `<button type="button" class="comment-del-btn" data-cm-report="${escHtml(c.commentId)}" aria-label="${localizedText(lang, 'Şikayet Et', 'Report')}" title="${localizedText(lang, 'Şikayet Et', 'Report')}">${svgIcon('flag', isReply ? 14 : 15)}</button>` : ''}
                   ${canDel ? `<button type="button" class="comment-del-btn" data-cm-del="${escHtml(c.commentId)}" aria-label="${localizedText(lang, 'Sil', 'Delete')}" title="${localizedText(lang, 'Sil', 'Delete')}">${svgIcon('deleteOutline', isReply ? 15 : 16)}</button>` : ''}
                 </span>
               </div>
@@ -1739,6 +1757,35 @@ export function openPostCommentsModal({
         listEl.querySelectorAll('[data-cm-unpin]').forEach((btn) => btn.addEventListener('click', () => {
           handleUnpinComment();
         }));
+        listEl.querySelectorAll('[data-cm-report]').forEach((btn) => btn.addEventListener('click', async () => {
+          const repId = btn.dataset.cmReport;
+          const targetCm = comments.find((item) => item.commentId === repId);
+          if (!targetCm) return;
+          const okUser = await requireUsernameOrPrompt(
+            { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+            localizedText(lang, 'Şikayet göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before submitting a report.')
+          );
+          if (!okUser) return;
+          openReportModal({
+            openModal,
+            showToast,
+            lang,
+            targetType: 'comment',
+            targetId: targetCm.commentId,
+            targetOwnerUid: targetCm.authorUid,
+            targetOwnerUsername: targetCm.authorUsername || '',
+            snapshotText: targetCm.text || '',
+            onReported: () => {
+              comments = comments.filter((x) => x.commentId !== targetCm.commentId);
+              renderComments();
+            },
+            onBlocked: (blockedUid) => {
+              comments = comments.filter((x) => x.authorUid !== blockedUid);
+              invalidateFeedBlockedCache();
+              renderComments();
+            }
+          });
+        }));
         listEl.querySelectorAll('[data-cm-del]').forEach((btn) => btn.addEventListener('click', async () => {
           const delId = btn.dataset.cmDel;
           try {
@@ -1821,6 +1868,7 @@ export function openPostCommentsModal({
         const files = await pickFilesFromInput('socialCommentCamInput');
         if (!files[0]) return;
         try {
+          await validateSocialImageFile(files[0], { allowGif: false, lang });
           const oriented = await fileToOrientedDataUrl(files[0], 720);
           const url = await compressDataUrlForCloud(oriented, 235000, 720);
           if (url) { mediaType = 'image'; mediaBase64 = url; mediaUrl = ''; updateDraftPreview(); }
@@ -1833,6 +1881,7 @@ export function openPostCommentsModal({
         const f = files[0];
         if (!f) return;
         try {
+          await validateSocialImageFile(f, { allowGif: true, lang });
           if (f.type === 'image/gif' || String(f.name || '').toLowerCase().endsWith('.gif')) {
             if (f.size > 195000) {
               showToast(localizedText(lang, 'GIF en fazla ~250 KB olabilir', 'GIF max size ~250 KB'));
@@ -1862,6 +1911,8 @@ export function openPostCommentsModal({
           localizedText(lang, 'Yorum yapmak için önce kullanıcı adı oluşturmalısın.', 'Create a username before commenting.')
         );
         if (!ok) return;
+        const acceptedCg = await ensureCommunityGuidelinesConsent({ openModal, showToast, lang });
+        if (!acceptedCg) return;
         const text = textInputEl?.value || '';
         const activeReply = replyTarget;
         sending = true;
@@ -1875,7 +1926,9 @@ export function openPostCommentsModal({
             mediaUrl,
             replyToCommentId: activeReply?.rootCommentId || '',
             replyToAuthorUid: activeReply?.authorUid || '',
-            replyToUsername: activeReply?.authorUsername || ''
+            replyToUsername: activeReply?.authorUsername || '',
+            lang,
+            onStatus: (msg) => showToast(msg)
           });
           comments = [...comments, added];
           if (!added.parentCommentId && sortMode === 'popular') {
@@ -2022,6 +2075,7 @@ function buildPostCardHtml(post, myUid, likeState, commentCount, lang, savedStat
             <div class="post-dropdown-menu hidden" data-post-dropdown="${escHtml(post.postId)}">
               ${!isMine ? `<button type="button" class="post-dropdown-item" data-post-dm-reply="${escHtml(post.postId)}">${svgIcon('reply', 15)} ${localizedText(lang, 'Özel Sohbetten Yanıtla', 'Reply in Chat')}</button>` : ''}
               <button type="button" class="post-dropdown-item" data-post-dm-forward="${escHtml(post.postId)}">${svgIcon('send', 15)} ${localizedText(lang, 'Sohbette Gönder', 'Send in Chat')}</button>
+              ${!isMine ? `<button type="button" class="post-dropdown-item danger" data-post-report="${escHtml(post.postId)}">${svgIcon('flag', 15)} ${localizedText(lang, 'Şikayet Et', 'Report')}</button>` : ''}
               ${isMine ? `
                 <button type="button" class="post-dropdown-item" data-post-edit="${escHtml(post.postId)}" ${canEdit ? '' : 'disabled'}>${svgIcon('edit', 15)} ${canEdit ? localizedText(lang, `Yazıyı Düzenle (${editRemainingMinutes(post)} dk)`, 'Edit Caption') : localizedText(lang, 'Düzenleme süresi doldu (15 dk)', 'Edit expired (15m)')}</button>
                 <button type="button" class="post-dropdown-item danger" data-post-del="${escHtml(post.postId)}">${svgIcon('deleteOutline', 15)} ${localizedText(lang, 'Gönderiyi Sil', 'Delete Post')}</button>
@@ -2294,6 +2348,37 @@ function wirePostCardListeners(container, posts, ctx) {
       }
     });
   }));
+  container.querySelectorAll('[data-post-report]').forEach((btn) => btn.addEventListener('click', async () => {
+    closeAllDropdowns();
+    const post = posts.find((p) => p.postId === btn.dataset.postReport);
+    if (!post) return;
+    const okUser = await requireUsernameOrPrompt(
+      { openModal, showToast, lang, appState, photoMap, onProfileUpdated },
+      localizedText(lang, 'Şikayet göndermek için önce kullanıcı adı oluşturmalısın.', 'Create a username before submitting a report.')
+    );
+    if (!okUser) return;
+    openReportModal({
+      openModal,
+      showToast,
+      lang,
+      targetType: post.isPrivatePost ? 'private_post' : 'post',
+      targetId: post.postId,
+      targetOwnerUid: post.ownerUid,
+      targetOwnerUsername: post.ownerUsername || '',
+      snapshotText: post.caption || post.attachedItemName || '',
+      onReported: () => {
+        feedPostsCache = feedPostsCache.filter((x) => x.postId !== post.postId);
+        savedPostsCache = savedPostsCache.filter((x) => x.postId !== post.postId);
+        onRefreshPosts?.();
+      },
+      onBlocked: (blockedUid) => {
+        feedPostsCache = feedPostsCache.filter((x) => x.ownerUid !== blockedUid);
+        savedPostsCache = savedPostsCache.filter((x) => x.ownerUid !== blockedUid);
+        invalidateFeedBlockedCache();
+        onRefreshPosts?.();
+      }
+    });
+  }));
   container.querySelectorAll('[data-post-del]').forEach((btn) => btn.addEventListener('click', async () => {
     closeAllDropdowns();
     const post = posts.find((p) => p.postId === btn.dataset.postDel);
@@ -2407,6 +2492,7 @@ export function renderSocialFeedTab(ctx) {
       </div>
 
       <div class="stack" id="fPostsMount">
+        ${renderBanBannerHtml(getCachedActiveBan(myUid), lang)}
         ${!isSavedTab && feedLoadError ? `<div class="card muted-note" role="alert">${escHtml(feedLoadError)}</div>` : ''}
         ${isInitialLoading ? `
           <div class="card muted-note" style="text-align:center; padding:28px;">${localizedText(lang, isSavedTab ? 'Kaydedilenler yükleniyor...' : 'Sosyal akış yükleniyor...', isSavedTab ? 'Loading saved posts...' : 'Loading feed...')}</div>
@@ -2534,6 +2620,9 @@ export function renderSocialFeedTab(ctx) {
 
   const reloadCloud = async () => {
     const request = ++feedRequest;
+    fetchMyBanStatus().then((ban) => {
+      if (ban && request === feedRequest && mainContent.querySelector('#fPostsMount')) drawFeed();
+    }).catch(() => {});
     try {
       const loaded = await fetchFeedPosts({ followingOnly: feedActiveFilter === 'FOLLOWING' });
       if (request !== feedRequest) return;

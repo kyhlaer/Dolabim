@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="camera_temp"
+        path="camera_temp/" />
+    <cache-path
+        name="dm_videos"
+        path="dm_videos/" />
+    <cache-path
+        name="social_captures"
+        path="social_captures/" />
+</paths>

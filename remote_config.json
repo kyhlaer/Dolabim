@@ -17,5 +17,7 @@
   "proSubtitle": "",
   "proPurchaseUrl": "",
   "proUnlockCodes": [],
-  "minRecommendedVersion": "1.43.1"
+  "minRecommendedVersion": "1.43.310",
+  "latestVersion": "1.43.310",
+  "latestApkUrl": "https://github.com/kyhlaer/Dolabim/releases/download/v1.43.310/Dolabim-v1.43.310.apk"
 }

@@ -43,16 +43,26 @@ const GIF_SPECS = [
 
 let cachedPresets = null;
 
+const UNSAFE_GIF_URL_EXT_RE = /\.(?:svgz?|html?|xhtml|xml|m?js|php)(?:[?#].*)?$/i;
+
 export function isSafeExternalGifUrl(raw) {
   try {
     const trimmed = String(raw || '').trim();
     if (!trimmed || trimmed.length > 600) return false;
     if (/[\s\x00-\x1F\x7F]/.test(trimmed)) return false;
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('vbscript:')) return false;
     const u = new URL(trimmed);
     if (u.protocol !== 'https:') return false;
     if (u.username || u.password) return false;
     if (u.port !== '' && u.port !== '443') return false;
-    return ALLOWED_GIF_HOSTS.has(u.hostname.toLowerCase().replace(/\.$/, ''));
+    if (!ALLOWED_GIF_HOSTS.has(u.hostname.toLowerCase().replace(/\.$/, ''))) return false;
+    let decoded = trimmed;
+    try { decoded = decodeURIComponent(trimmed); } catch {}
+    if (UNSAFE_GIF_URL_EXT_RE.test(u.pathname || '') || UNSAFE_GIF_URL_EXT_RE.test(trimmed) || UNSAFE_GIF_URL_EXT_RE.test(decoded)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }

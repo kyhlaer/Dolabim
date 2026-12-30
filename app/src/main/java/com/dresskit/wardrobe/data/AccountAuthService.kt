@@ -1802,6 +1802,7 @@ object AccountAuthService {
     suspend fun signOutSocialAccount(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             clearActiveOtpChallenge()
+            SafetyAndModerationService.clearSafetyCaches()
             AnalyticsService.clearSocialAuthSession(context)
             SocialProfileService.saveLocalProfile(context, LocalProfileConfig())
             SocialProfileService.invalidateProfileHeaderCache()

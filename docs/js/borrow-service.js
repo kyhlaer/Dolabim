@@ -12,6 +12,13 @@ import {
   normalizeUsername
 } from './social.js';
 import { sendNotificationBestEffort } from './social-feed.js';
+import { assertTextAllowed } from './content-moderation.js';
+import {
+  assertNotBannedOrMuted,
+  checkBorrowRateLimit,
+  recordBorrowCreated,
+  recordBorrowDeclinedOrCancelled
+} from './safety-guard.js';
 
 const FS_BASE = 'https://firestore.googleapis.com/v1/projects/dolabim-stats/databases/(default)/documents';
 const MIN_VALID_EPOCH_MS = 1700000000001;
@@ -535,6 +542,11 @@ export async function sendBorrowRequest({
     err.code = 'USERNAME_REQUIRED';
     throw err;
   }
+  await assertNotBannedOrMuted({ action: 'borrow' });
+  if (String(note || '').trim()) {
+    assertTextAllowed(String(note || '').trim().slice(0, 140), { field: 'borrow_note' });
+  }
+  await checkBorrowRateLimit({ ownerUid: String(ownerHeader?.uid || '').trim(), itemId: String(item?.itemId || '').trim() });
   const auth = await ensureFirebaseAuth();
   if (!auth?.uid || !auth?.idToken) throw new Error('Sunucuya bağlanılamadı');
   const myUid = auth.uid;
@@ -618,6 +630,7 @@ export async function sendBorrowRequest({
     if (!createRes.ok) {
       throw new Error(`Ödünç isteği oluşturulamadı (${createRes.status})`);
     }
+    await recordBorrowCreated().catch(() => {});
     emitBorrowUpdated(request);
 
     const notifPayload = buildBorrowNotificationPayload('borrow_request', request);
@@ -687,6 +700,9 @@ export async function respondToBorrowRequest(reqId, accept, myProfile = loadLoca
       { fields: borrowRequestToFields(updated) }
     );
     if (!patchRes.ok) throw new Error(`Ödünç isteği güncellenemedi (${patchRes.status})`);
+    if (!accept) {
+      recordBorrowDeclinedOrCancelled(updated.ownerUid, updated.itemId);
+    }
     emitBorrowUpdated(updated);
 
     const notifType = accept ? 'borrow_accepted' : 'borrow_declined';
@@ -741,6 +757,7 @@ export async function cancelBorrowRequest(reqId) {
       { fields: borrowRequestToFields(updated) }
     );
     if (!patchRes.ok) throw new Error(`İstek geri çekilemedi (${patchRes.status})`);
+    recordBorrowDeclinedOrCancelled(updated.ownerUid, updated.itemId);
     emitBorrowUpdated(updated);
     trackFeature('borrow_request_cancel');
     return updated;

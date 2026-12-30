@@ -31,10 +31,13 @@ class WardrobeRepository(private val context: Context) {
     private val _outfits = MutableStateFlow<List<Outfit>>(emptyList())
     val outfits: StateFlow<List<Outfit>> = _outfits.asStateFlow()
 
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
     suspend fun load() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!dataFile.exists()) return@withLock
             try {
+                if (!dataFile.exists()) return@withLock
                 val root = JSONObject(dataFile.readText())
                 val itemsArray = root.optJSONArray("items") ?: JSONArray()
                 val loadedItems = buildList {
@@ -58,6 +61,8 @@ class WardrobeRepository(private val context: Context) {
                 _outfits.value = loadedOutfits
             } catch (_: Exception) {
                 // Keep existing state if file was unreadable
+            } finally {
+                _isLoaded.value = true
             }
         }
     }

@@ -57,9 +57,12 @@ import {
   applyFetchedPriceToItem,
   calculateDiscountPercent,
   cleanBrandForNotes,
+  closePriceDropBrowserNotification,
   fetchProductMetadata,
   fetchProductPrice,
+  formatPriceDropNotificationContent,
   isPriceReminderEnabled,
+  isSafeOpenItemId,
   isSafeProductUrl,
   markAutoPriceCheckDone,
   markPriceCheckError,
@@ -145,7 +148,7 @@ import {
 import { openCropperQueueModal, openSingleDataUrlCropModal } from './cropper-modal.js';
 import { openBackgroundMaskEditorModal, resolveBgActionMode } from './bg-mask-editor.js';
 import { openVirtualTryOn3DModal } from './tryon3d-modal.js';
-import { svgIcon } from './icons.js';
+import { svgIcon, whatsNewSvgIcon } from './icons.js';
 import {
   endFeatureTimer,
   getAuthAccountState,
@@ -357,9 +360,17 @@ async function checkSingleWishlistItemPrice(targetItemId) {
         `🔥 İndirimde! ${target.name}: ${oldFmt} → ${res.formatted}${pctSuffix}`,
         `🔥 On Sale! ${target.name}: ${oldFmt} → ${res.formatted}${pctSuffix}`
       );
+      const notifContent = formatPriceDropNotificationContent(target.name, oldFmt, res.formatted, {
+        discountPercent: res.discountPercent,
+        lang
+      });
       showToast(msg);
-      showPriceDropBrowserNotification(localizedText(lang, '🔥 İndirim Yakalandı!', '🔥 Price Drop Alert!'), msg);
+      showPriceDropBrowserNotification(notifContent.title, notifContent.body, {
+        itemId: target.id,
+        onClick: openWishlistItemFromNotification
+      });
     } else if (res.discountEnded) {
+      closePriceDropBrowserNotification(target.id);
       showToast(localizedText(lang, `İndirim sona erdi. Güncel fiyat: ${res.formatted}`, `Discount ended. Updated price: ${res.formatted}`));
     } else if (res.priceIncreased) {
       showToast(localizedText(lang, `Fiyat güncellendi: ${res.formatted}`, `Price updated: ${res.formatted}`));
@@ -392,6 +403,7 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
   let droppedCount = 0;
   let failedCount = 0;
   const dropSummaries = [];
+  const droppedNotifications = [];
   try {
     for (let i = 0; i < tracked.length; i++) {
       const item = tracked[i];
@@ -411,7 +423,19 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
           const oldVal = res.previousPrice > 0
             ? res.previousPrice
             : Math.max(Number(res.updatedItem.originalPrice) || 0, Number(res.updatedItem.previousPrice) || 0);
-          dropSummaries.push(`${latest.name}: ${formatPrice(oldVal, res.formatted || latest.priceText || '')} → ${res.formatted}`);
+          const oldFmt = oldVal > 0
+            ? formatPrice(oldVal, res.formatted || latest.priceText || '')
+            : (latest.priceText || '');
+          dropSummaries.push(`${latest.name}: ${oldFmt} → ${res.formatted}`);
+          droppedNotifications.push({
+            itemId: latest.id,
+            itemName: latest.name,
+            oldFmt,
+            newFmt: res.formatted,
+            discountPercent: res.discountPercent
+          });
+        } else if (res.discountEnded) {
+          closePriceDropBrowserNotification(latest.id);
         }
       } else {
         failedCount += 1;
@@ -429,7 +453,16 @@ async function checkAllWishlistPricesNow({ silent = false } = {}) {
       const title = localizedText(lang, `🔥 ${droppedCount} üründe indirim!`, `🔥 ${droppedCount} item(s) on sale!`);
       const body = dropSummaries.slice(0, 3).join(' · ');
       showToast(`${title} ${body}`);
-      showPriceDropBrowserNotification(title, body);
+      droppedNotifications.forEach((n) => {
+        const notifContent = formatPriceDropNotificationContent(n.itemName, n.oldFmt, n.newFmt, {
+          discountPercent: n.discountPercent,
+          lang
+        });
+        showPriceDropBrowserNotification(notifContent.title, notifContent.body, {
+          itemId: n.itemId,
+          onClick: openWishlistItemFromNotification
+        });
+      });
     } else if (!silent) {
       showToast(checked > 0
         ? localizedText(lang, `${checked} ürün kontrol edildi, yeni indirim yok.`, `${checked} item(s) checked, no new price drops.`)
@@ -2919,97 +2952,120 @@ function openItemDetailModal(itemId) {
   const lang = getLang();
   const st = S();
   let pageIdx = 0;
+  let onDetailKeyDown = null;
   const relatedOutfits = (appState.outfits || []).filter((o) => (o.itemIds || []).includes(item.id));
 
   openModal({
     title: '',
-    headerLeftHtml: `<button type="button" class="btn-icon-ghost id-header-icon-btn" id="idBackBtn" aria-label="${localizedText(lang, 'Geri', 'Back')}" style="color:var(--ink);">${svgIcon('arrowBack', 24)}</button>`,
+    headerLeftHtml: `
+      <button type="button" class="btn-icon-ghost id-header-icon-btn" id="idBackBtn" aria-label="${localizedText(lang, 'Geri', 'Back')}" style="color:var(--ink);">${svgIcon('arrowBack', 24)}</button>
+      <span class="id-header-context">${esc(displayCategory(item.category, lang))}</span>
+    `,
     headerRightHtml: `
       <button type="button" class="btn-icon-ghost id-header-icon-btn" id="idShareBtn" aria-label="${localizedText(lang, 'Paylaş', 'Share')}" style="color:var(--ink);">${svgIcon('shareOutlined', 24)}</button>
       <button type="button" class="btn-icon-ghost id-header-icon-btn" id="idFavBtn" aria-label="Favori" style="color:${item.isFavorite ? 'var(--accent)' : 'var(--ink)'};">${svgIcon(item.isFavorite ? 'favoriteFilled' : 'favoriteBorder', 24)}</button>
       <button type="button" class="btn-icon-ghost id-header-icon-btn" id="idEditBtn" aria-label="${localizedText(lang, 'Düzenle', 'Edit')}" style="color:var(--ink);">${svgIcon('editOutlined', 24)}</button>
-      <button type="button" class="btn-icon-ghost id-header-icon-btn" id="idDeleteBtn" aria-label="${localizedText(lang, 'Sil', 'Delete')}" style="color:var(--danger-vivid, #EF4444);">${svgIcon('deleteOutline', 24)}</button>
+      <button type="button" class="btn-icon-ghost id-header-icon-btn id-header-delete-btn" id="idDeleteBtn" aria-label="${localizedText(lang, 'Sil', 'Delete')}" style="color:var(--danger-vivid, #DC2626);">${svgIcon('deleteOutline', 24)}</button>
     `,
     hideCloseX: true,
     fullscreen: true,
+    panelClass: 'item-detail-modal',
     bodyHtml: `
       ${(() => {
+        const initPhotos = activePhotoIds(item);
+        const initHasPhotos = initPhotos.length > 0;
         const initOrig = Boolean(item.useOriginalPhotos && !item.useCatalogPhotos);
         const initCatalog = Boolean(item.useCatalogPhotos && item.catalogPhotoFileNames?.[0] && photoMap.get(item.catalogPhotoFileNames[0]));
         const hasInitCatalogSlot = Boolean(item.catalogPhotoFileNames?.[0] && photoMap.get(item.catalogPhotoFileNames[0]));
         return `
-      <div id="idStage" style="position:relative; width:100%; aspect-ratio:1/1; flex-shrink:0; background:${initOrig ? 'var(--photo-surface)' : '#fff'}; border:1px solid var(--border); border-radius:var(--card-radius); overflow:hidden; display:flex; align-items:center; justify-content:center; cursor:zoom-in;">
-        <img id="idMainImg" src="${esc(safeImgSrc(coverUrlOf(item) || ''))}" style="width:100%; height:100%; object-fit:${initOrig ? 'cover' : 'contain'}; padding:${initOrig ? '0' : '14px'};" />
-        <span id="idCounter" style="position:absolute; bottom:12px; right:12px; background:rgba(31,31,29,0.8); color:#fff; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; display:inline-flex; align-items:center; gap:5px;">${svgIcon('zoomIn', 14)} <span id="idCounterTxt">1 / ${Math.max(1, activePhotoIds(item).length)}</span></span>
-      </div>
-      <div class="btn-row" id="idModeRow">
-        <button type="button" class="mode-select-btn ${!initOrig && !initCatalog ? 'selected' : ''}" id="idModeStudio">${svgIcon('autoFix', 15)} ${localizedText(lang, 'Arka Planı Kaldır', 'Remove BG', 'Hintergrund', 'Sans fond', 'Sin fondo', '去背景')}</button>
-        <button type="button" class="mode-select-btn ${initOrig ? 'selected' : ''}" id="idModeOrig">${svgIcon('photoLibrary', 15)} ${localizedText(lang, 'Orijinal', 'Original', 'Original', 'Original', 'Original', '原图')}</button>
-      </div>
-      <button type="button" class="btn-accent-outline ${initCatalog ? 'selected' : ''}" id="idFlatLayBtn">${svgIcon('autoAwesome', 16)} ${hasInitCatalogSlot ? localizedText(lang, 'Katalog Fotoğrafı Kullan', 'Use Catalog Photo', 'Katalogfoto verwenden', 'Utiliser photo catalogue', 'Usar foto de catálogo', '使用商品图') : localizedText(lang, 'Katalog Fotoğrafı Oluştur', 'Create Catalog Photo', 'Katalogfoto erstellen', 'Créer photo catalogue', 'Crear foto de catálogo', '生成商品图')}</button>
-      <div class="chip-row flush" id="idThumbs" style="display:none;"></div>
-      <div id="idPhotoActions" class="id-photo-actions-stack" style="display:none;"></div>
+      <div class="id-split-container${initHasPhotos ? '' : ' no-photos'}" id="idSplitContainer">
+        <div class="id-media-col${initPhotos.length > 1 ? ' has-thumbs' : ''}" id="idMediaCol"${initHasPhotos ? '' : ' style="display:none;"'}>
+          <div id="idStage" class="id-stage ${initOrig ? 'is-orig' : 'is-studio'}" style="background:${initOrig ? 'var(--photo-surface)' : '#fff'};">
+            <img id="idMainImg" src="${esc(safeImgSrc(coverUrlOf(item) || ''))}" style="width:100%; height:100%; object-fit:${initOrig ? 'cover' : 'contain'}; padding:${initOrig ? '0' : '14px'};" />
+            <button type="button" class="id-stage-nav id-stage-prev" id="idStagePrev" aria-label="${localizedText(lang, 'Önceki fotoğraf', 'Previous photo')}" style="display:${initPhotos.length > 1 ? '' : 'none'};">${svgIcon('chevronLeft', 20)}</button>
+            <button type="button" class="id-stage-nav id-stage-next" id="idStageNext" aria-label="${localizedText(lang, 'Sonraki fotoğraf', 'Next photo')}" style="display:${initPhotos.length > 1 ? '' : 'none'};">${svgIcon('chevronRight', 20)}</button>
+            <span id="idCounter" style="position:absolute; bottom:12px; right:12px; background:rgba(31,31,29,0.8); color:#fff; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; display:inline-flex; align-items:center; gap:5px;">${svgIcon('zoomIn', 14)} <span id="idCounterTxt">1 / ${Math.max(1, initPhotos.length)}</span></span>
+          </div>
+          <div class="chip-row flush id-thumbs" id="idThumbs" style="display:none;"></div>
+        </div>
+        <div class="id-controls-col" id="idControlsCol">
+          <div class="id-controls-inner" id="idControlsInner">
+          <div class="btn-row" id="idModeRow">
+            <button type="button" class="mode-select-btn ${!initOrig && !initCatalog ? 'selected' : ''}" id="idModeStudio">${svgIcon('autoFix', 15)} ${localizedText(lang, 'Arka Planı Kaldır', 'Remove Background', 'Hintergrund', 'Sans fond', 'Sin fondo', '去背景')}</button>
+            <button type="button" class="mode-select-btn ${initOrig ? 'selected' : ''}" id="idModeOrig">${svgIcon('photo', 15)} ${localizedText(lang, 'Orijinal', 'Original', 'Original', 'Original', 'Original', '原图')}</button>
+          </div>
+          <button type="button" class="btn-accent-outline id-catalog-btn ${initCatalog ? 'selected' : ''}" id="idFlatLayBtn">${svgIcon('autoAwesome', 16)} ${hasInitCatalogSlot ? localizedText(lang, 'Katalog Fotoğrafı Kullan', 'Use Catalog Photo', 'Katalogfoto verwenden', 'Utiliser photo catalogue', 'Usar foto de catálogo', '使用商品图') : localizedText(lang, 'Katalog Fotoğrafı Oluştur', 'Create Catalog Photo', 'Katalogfoto erstellen', 'Créer photo catalogue', 'Crear foto de catálogo', '生成商品图')}</button>
+          <div id="idPhotoActions" class="id-photo-actions-stack" style="display:none;"></div>
 
-      <div id="idWishCardMount" style="display:none;"></div>
+          <div id="idWishCardMount" style="display:none;"></div>
 
-      <div class="card" id="idAddPhotosCard" style="padding:14px;">
-        <div style="font-size:15px; font-weight:600; color:var(--ink); margin-bottom:10px;">${localizedText(lang, 'Bu kıyafete yeni fotoğraf ekle', 'Add more angles to this piece')}</div>
-        <div class="btn-row" style="gap:10px; flex-wrap:nowrap;">
-          <button type="button" class="btn-primary photo-action-btn" id="idAddCamBtn">${svgIcon('camera', 17)} ${localizedText(lang, 'Kamera', 'Camera')}</button>
-          <button type="button" class="btn-secondary photo-action-btn" id="idAddGalBtn">${svgIcon('photoLibrary', 17)} ${localizedText(lang, 'Galeri', 'Gallery')}</button>
+          <div class="card" id="idAddPhotosCard" style="padding:14px;">
+            <div style="font-size:15px; font-weight:600; color:var(--ink); margin-bottom:10px;">${localizedText(lang, 'Bu kıyafete yeni fotoğraf ekle', 'Add more angles to this piece')}</div>
+            <div class="btn-row" style="gap:10px; flex-wrap:nowrap;">
+              <button type="button" class="btn-primary photo-action-btn" id="idAddCamBtn">${svgIcon('camera', 17)} ${localizedText(lang, 'Kamera', 'Camera')}</button>
+              <button type="button" class="btn-secondary photo-action-btn" id="idAddGalBtn">${svgIcon('photoLibrary', 17)} ${localizedText(lang, 'Galeri', 'Gallery')}</button>
+            </div>
+          </div>
+
+          <label class="exclude-outfit-row ${item.excludeFromOutfits ? 'active' : ''}" id="idExcludeOutfitsRow">
+            <span class="exclude-outfit-leading">
+              <span class="exclude-outfit-icon">${svgIcon('visibilityOff', 18)}</span>
+              <span class="exclude-outfit-copy">
+                <span class="exclude-outfit-title">${localizedText(lang, 'Kombin önerilerinden hariç tut', 'Exclude from outfit suggestions')}</span>
+                <span class="exclude-outfit-sub">${localizedText(lang, 'Bu parça otomatik kombin önerilerinde kullanılmaz', "This item won't be used in automatic outfit suggestions")}</span>
+              </span>
+            </span>
+            <input type="checkbox" class="exclude-toggle-switch" id="idExcludeOutfitsInput" ${item.excludeFromOutfits ? 'checked' : ''} />
+          </label>
+
+          <div class="card" id="idDetailsCard" style="padding:16px; display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <h3 style="margin:0; font-size:20px; font-weight:600; color:var(--ink); flex:1; min-width:0;">${esc(item.name || displaySubCategory(item.subCategory, lang))}</h3>
+              ${!item.isWishlist ? `<button type="button" class="chip-pill" id="idWearBtn" title="Basılı tut: miktarı düzenle"><span style="color:var(--accent);">${svgIcon('checkCircle', 15)}</span> ${esc(st.wornBtn)}${item.wearCount > 0 ? ` (${item.wearCount})` : ''}</button>` : ''}
+            </div>
+            <div class="wrap-row">
+              <span class="detail-tag-chip">${esc(displayCategory(item.category, lang))}</span>
+              <span class="detail-tag-chip">${esc(displaySubCategory(item.subCategory, lang))}</span>
+              <span class="detail-tag-chip">${esc(displayStyle(item.styleTag, lang))}</span>
+              ${(item.seasons || []).map((se) => `<span class="detail-tag-chip">${esc(displaySeason(se, lang))}</span>`).join('')}
+            </div>
+            ${((item.colors || []).length > 0 || (item.extractedHexes || []).length > 0) ? `
+              <div>
+                <div style="font-size:12px; font-weight:500; color:var(--ink-muted); margin-bottom:6px;">${localizedText(lang, 'Renk Paleti', 'Color Palette')}</div>
+                <div class="wrap-row" style="gap:10px 12px;">
+                  ${(item.colors || []).length > 0
+                    ? item.colors.map((c) => `<span style="display:inline-flex; align-items:center; gap:6px; font-size:14px; color:var(--ink);"><span class="color-dot" style="width:16px; height:16px; background:${sanitizeHexColor(getColorHex(c))};"></span>${esc(displayColor(c, lang))}</span>`).join('')
+                    : (item.extractedHexes || []).map((hx) => `<span class="color-dot" style="width:18px; height:18px; background:${sanitizeHexColor(hx)};"></span>`).join('')
+                  }
+                </div>
+              </div>
+            ` : ''}
+            ${item.notes ? `
+              <div>
+                <div style="font-size:12px; font-weight:500; color:var(--ink-muted); margin-bottom:4px;">${localizedText(lang, 'Notlar', 'Notes')}</div>
+                <p style="margin:0; font-size:14px; color:var(--ink); line-height:1.45;">${esc(item.notes)}</p>
+              </div>
+            ` : ''}
+            ${relatedOutfits.length > 0 ? `
+              <div>
+                <div style="font-size:12px; font-weight:500; color:var(--ink-muted); margin-bottom:4px;">${localizedText(lang, 'Kullanıldığı Kombinler', 'Featured in Outfits')}</div>
+                <div style="display:flex; flex-direction:column; gap:4px;">
+                  ${relatedOutfits.map((o) => `<div style="font-size:14px; color:var(--ink);">• ${esc(o.title)}</div>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+          </div>
         </div>
       </div>`;
       })()}
-
-      <label class="exclude-outfit-row ${item.excludeFromOutfits ? 'active' : ''}" id="idExcludeOutfitsRow">
-        <span class="exclude-outfit-leading">
-          <span class="exclude-outfit-icon">${svgIcon('visibilityOff', 18)}</span>
-          <span class="exclude-outfit-copy">
-            <span class="exclude-outfit-title">${localizedText(lang, 'Kombin önerilerinden hariç tut', 'Exclude from outfit suggestions')}</span>
-            <span class="exclude-outfit-sub">${localizedText(lang, 'Bu parça otomatik kombin önerilerinde kullanılmaz', "This item won't be used in automatic outfit suggestions")}</span>
-          </span>
-        </span>
-        <input type="checkbox" class="exclude-toggle-switch" id="idExcludeOutfitsInput" ${item.excludeFromOutfits ? 'checked' : ''} />
-      </label>
-
-      <div class="card" id="idDetailsCard" style="padding:16px; display:flex; flex-direction:column; gap:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <h3 style="margin:0; font-size:20px; font-weight:600; color:var(--ink); flex:1; min-width:0;">${esc(item.name || displaySubCategory(item.subCategory, lang))}</h3>
-          ${!item.isWishlist ? `<button type="button" class="chip-pill" id="idWearBtn" title="Basılı tut: miktarı düzenle"><span style="color:var(--accent);">${svgIcon('checkCircle', 15)}</span> ${esc(st.wornBtn)}${item.wearCount > 0 ? ` (${item.wearCount})` : ''}</button>` : ''}
-        </div>
-        <div class="wrap-row">
-          <span class="detail-tag-chip">${esc(displayCategory(item.category, lang))}</span>
-          <span class="detail-tag-chip">${esc(displaySubCategory(item.subCategory, lang))}</span>
-          <span class="detail-tag-chip">${esc(displayStyle(item.styleTag, lang))}</span>
-          ${(item.seasons || []).map((se) => `<span class="detail-tag-chip">${esc(displaySeason(se, lang))}</span>`).join('')}
-        </div>
-        ${((item.colors || []).length > 0 || (item.extractedHexes || []).length > 0) ? `
-          <div>
-            <div style="font-size:12px; font-weight:500; color:var(--ink-muted); margin-bottom:6px;">${localizedText(lang, 'Renk Paleti', 'Color Palette')}</div>
-            <div class="wrap-row" style="gap:10px 12px;">
-              ${(item.colors || []).length > 0
-                ? item.colors.map((c) => `<span style="display:inline-flex; align-items:center; gap:6px; font-size:14px; color:var(--ink);"><span class="color-dot" style="width:16px; height:16px; background:${sanitizeHexColor(getColorHex(c))};"></span>${esc(displayColor(c, lang))}</span>`).join('')
-                : (item.extractedHexes || []).map((hx) => `<span class="color-dot" style="width:18px; height:18px; background:${sanitizeHexColor(hx)};"></span>`).join('')
-              }
-            </div>
-          </div>
-        ` : ''}
-        ${item.notes ? `
-          <div>
-            <div style="font-size:12px; font-weight:500; color:var(--ink-muted); margin-bottom:4px;">${localizedText(lang, 'Notlar', 'Notes')}</div>
-            <p style="margin:0; font-size:14px; color:var(--ink); line-height:1.45;">${esc(item.notes)}</p>
-          </div>
-        ` : ''}
-        ${relatedOutfits.length > 0 ? `
-          <div>
-            <div style="font-size:12px; font-weight:500; color:var(--ink-muted); margin-bottom:4px;">${localizedText(lang, 'Kullanıldığı Kombinler', 'Featured in Outfits')}</div>
-            <div style="display:flex; flex-direction:column; gap:4px;">
-              ${relatedOutfits.map((o) => `<div style="font-size:14px; color:var(--ink);">• ${esc(o.title)}</div>`).join('')}
-            </div>
-          </div>
-        ` : ''}
-      </div>
     `,
+    onClose: () => {
+      if (onDetailKeyDown) {
+        document.removeEventListener('keydown', onDetailKeyDown);
+        onDetailKeyDown = null;
+      }
+    },
     onMount: (close, modalEl) => {
       modalEl.querySelector('#idBackBtn')?.addEventListener('click', close);
       const getLatest = () => (appState.items || []).find((x) => x.id === itemId);
@@ -3064,9 +3120,9 @@ function openItemDetailModal(itemId) {
           metaParts.push(localizedText(lang, 'Fiyat güncel', 'Price verified'));
         }
         mount.innerHTML = `
-          <div class="card" style="background:var(--accent-soft); border-color:var(--accent); display:flex; flex-direction:column; gap:10px;">
+          <div class="card" style="background:var(--accent-soft); border-color:color-mix(in srgb, var(--accent) 50%, transparent); display:flex; flex-direction:column; gap:10px; padding:16px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <strong style="display:inline-flex; align-items:center; gap:6px; font-size:15px;">${svgIcon('bookmarkBorder', 16)} ${esc(st.wishlist)}</strong>
+              <strong style="display:inline-flex; align-items:center; gap:8px; font-size:15px; font-weight:600; color:var(--ink);"><span style="color:var(--accent);">${svgIcon('bookmarkBorder', 18)}</span> ${esc(st.wishlist)}</strong>
               <div style="display:inline-flex; align-items:center; gap:8px;">
                 ${onSale && origPriceVal > curPriceVal + 0.5 ? `<span class="price-old-strike">${esc(formatPrice(origPriceVal, cur.priceText || ''))}</span>` : ''}
                 ${cur.priceText
@@ -3112,19 +3168,36 @@ function openItemDetailModal(itemId) {
         const cur = getLatest();
         if (!cur) { close(); return; }
         const photos = activePhotoIds(cur);
+        const hasPhotos = photos.length > 0;
+        const splitContainer = modalEl.querySelector('#idSplitContainer');
+        const mediaCol = modalEl.querySelector('#idMediaCol');
+        if (splitContainer) splitContainer.classList.toggle('no-photos', !hasPhotos);
+        if (mediaCol) {
+          mediaCol.style.display = hasPhotos ? '' : 'none';
+          mediaCol.classList.toggle('has-thumbs', photos.length > 1);
+        }
         pageIdx = Math.min(pageIdx, Math.max(0, photos.length - 1));
         const hasCatalogAtSlot = Boolean(cur.catalogPhotoFileNames?.[pageIdx] && photoMap.get(cur.catalogPhotoFileNames[pageIdx]));
         const isOrig = Boolean(cur.useOriginalPhotos && !cur.useCatalogPhotos);
         const isCatalog = Boolean(cur.useCatalogPhotos && hasCatalogAtSlot);
         const imgEl = modalEl.querySelector('#idMainImg');
-        imgEl.src = safeImgSrc(photoMap.get(photos[pageIdx]));
-        imgEl.style.objectFit = isOrig ? 'cover' : 'contain';
-        imgEl.style.padding = isOrig ? '0' : '14px';
-        modalEl.querySelector('#idStage').style.background = isOrig ? 'var(--photo-surface)' : '#fff';
-        modalEl.querySelector('#idCounterTxt').textContent = `${pageIdx + 1} / ${Math.max(1, photos.length)}`;
+        const stageNode = modalEl.querySelector('#idStage');
+        const prevBtn = modalEl.querySelector('#idStagePrev');
+        const nextBtn = modalEl.querySelector('#idStageNext');
+        if (hasPhotos) {
+          imgEl.src = safeImgSrc(photoMap.get(photos[pageIdx]));
+          imgEl.style.objectFit = isOrig ? 'cover' : 'contain';
+          imgEl.style.padding = isOrig ? '0' : '14px';
+          stageNode.style.background = isOrig ? 'var(--photo-surface)' : '#fff';
+          stageNode.classList.toggle('is-orig', isOrig);
+          stageNode.classList.toggle('is-studio', !isOrig);
+          if (prevBtn) prevBtn.style.display = photos.length > 1 ? '' : 'none';
+          if (nextBtn) nextBtn.style.display = photos.length > 1 ? '' : 'none';
+          modalEl.querySelector('#idCounterTxt').textContent = `${pageIdx + 1} / ${Math.max(1, photos.length)}`;
+        }
         renderWishCard(cur);
 
-        const hasOrigPairs = (cur.originalPhotoFileNames?.length || 0) === (cur.photoFileNames?.length || 0) && (cur.originalPhotoFileNames?.length || 0) > 0;
+        const hasOrigPairs = hasPhotos && (cur.originalPhotoFileNames?.length || 0) === (cur.photoFileNames?.length || 0) && (cur.originalPhotoFileNames?.length || 0) > 0;
         const modeRow = modalEl.querySelector('#idModeRow');
         if (modeRow) modeRow.style.display = hasOrigPairs ? 'flex' : 'none';
         const idModeStudioBtn = modalEl.querySelector('#idModeStudio');
@@ -3141,6 +3214,7 @@ function openItemDetailModal(itemId) {
         modalEl.querySelector('#idModeOrig').classList.toggle('selected', isOrig);
         const flatLayBtn = modalEl.querySelector('#idFlatLayBtn');
         if (flatLayBtn) {
+          flatLayBtn.style.display = hasPhotos ? '' : 'none';
           flatLayBtn.classList.toggle('selected', isCatalog);
           if (!flatLayBtn.disabled) {
             flatLayBtn.innerHTML = `${svgIcon('autoAwesome', 16)} ${hasCatalogAtSlot
@@ -3168,10 +3242,10 @@ function openItemDetailModal(itemId) {
           photoActions.style.display = 'flex';
           const showCover = pageIdx !== 0;
           photoActions.innerHTML = `
-            <button type="button" class="btn-secondary" id="idEditPhotoBtn">${svgIcon('crop', 17)} ${localizedText(lang, 'Fotoğrafı Düzenle', 'Edit Photo', 'Foto bearbeiten', 'Modifier la photo', 'Editar foto', '编辑照片')}</button>
+            <button type="button" class="btn-secondary" id="idEditPhotoBtn">${svgIcon('crop', 16)} ${localizedText(lang, 'Fotoğrafı Düzenle', 'Edit Photo', 'Foto bearbeiten', 'Modifier la photo', 'Editar foto', '编辑照片')}</button>
             <div class="id-photo-actions-row ${showCover ? '' : 'single-col'}">
-              ${showCover ? `<button type="button" class="btn-secondary" id="idSetCoverBtn">${svgIcon('starOutline', 17)} ${localizedText(lang, 'Kapak Yap', 'Set Cover')}</button>` : ''}
-              <button type="button" class="btn-danger-outline" id="idDelPhotoBtn">${svgIcon('deleteOutline', 17)} ${localizedText(lang, 'Fotoğrafı Sil', 'Delete Photo')}</button>
+              ${showCover ? `<button type="button" class="btn-secondary" id="idSetCoverBtn">${svgIcon('starOutline', 16)} ${localizedText(lang, 'Kapak Yap', 'Set Cover')}</button>` : ''}
+              <button type="button" class="btn-danger-outline" id="idDelPhotoBtn">${svgIcon('deleteOutline', 16)} ${localizedText(lang, 'Fotoğrafı Sil', 'Delete Photo')}</button>
             </div>
           `;
           photoActions.querySelector('#idEditPhotoBtn')?.addEventListener('click', () => {
@@ -3327,6 +3401,26 @@ function openItemDetailModal(itemId) {
         if (count <= 1) return;
         navigateDetailPhoto((pageIdx + delta + count) % count, delta);
       };
+      modalEl.querySelector('#idStagePrev')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stepDetailPhoto(-1);
+      });
+      modalEl.querySelector('#idStageNext')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stepDetailPhoto(1);
+      });
+      onDetailKeyDown = (e) => {
+        if (!modalEl.isConnected || modalRoot.lastElementChild !== modalEl) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          close();
+        } else if (e.key === 'ArrowLeft') {
+          stepDetailPhoto(-1);
+        } else if (e.key === 'ArrowRight') {
+          stepDetailPhoto(1);
+        }
+      };
+      document.addEventListener('keydown', onDetailKeyDown);
       let idSwipeX = null;
       let idSwipeY = null;
       let idSwipeLock = null;
@@ -5871,6 +5965,10 @@ async function openSettingsModal(opts) {
             'Tüm dolap verilerin yalnızca kendi cihazında saklanır. Yüklenen fotoğraflardaki EXIF/GPS konum verileri otomatik silinir, API anahtarları tarayıcıda AES-256-GCM ile şifrelenir.',
             'All wardrobe data stays exclusively on your device. Photo EXIF/GPS metadata is automatically stripped, and API keys are encrypted locally using AES-256-GCM.')}
         </p>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:2px;">
+          <a href="./privacy.html" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none; flex:1 1 140px; justify-content:center;">${svgIcon('shield', 14)} ${localizedText(lang, 'Gizlilik & Kurallar', 'Privacy & Guidelines')}</a>
+          <a href="./delete-account.html" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" style="text-decoration:none; flex:1 1 140px; justify-content:center;">${svgIcon('deleteOutline', 14)} ${localizedText(lang, 'Hesap Silme Bilgisi', 'Account Deletion Info')}</a>
+        </div>
       </div>
 
       <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 2px; cursor:pointer;">
@@ -6414,23 +6512,88 @@ async function syncInboxSession() {
   }
 }
 
+let launchedFromNotification = false;
+
+function closeAllModalsForNavigation() {
+  while (modalStack.length > 0) {
+    const top = modalStack.pop();
+    try { top?.closeDom?.(); } catch {}
+  }
+  setModalScrollLock(false);
+}
+
+function openWishlistItemFromNotification(itemId) {
+  if (!isSafeOpenItemId(itemId)) return false;
+  const item = (appState.items || []).find((x) => x.id === itemId);
+  document.getElementById('splashScreen')?.classList.add('fade-out');
+  closeAllModalsForNavigation();
+  wFilterCat = null;
+  wFilterSub = null;
+  wFilterColor = null;
+  wFilterSeason = null;
+  wFilterStyle = null;
+  wFavOnly = false;
+  wOnSaleOnly = false;
+  wShowSearch = false;
+  wSearchQuery = '';
+  wWishOnly = item ? Boolean(item.isWishlist) : true;
+  currentTab = 0;
+  tabBackStack.length = 0;
+  tabReturnScrollY[0] = 0;
+  const dockEl = document.getElementById('bottomDock');
+  if (dockEl) dockEl.style.setProperty('--dock-idx', '0');
+  document.querySelectorAll('.dock-btn').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.tab) === 0);
+  });
+  syncDesktopSidebar();
+  renderCurrentTab();
+  programmaticScrollUntil = Date.now() + 250;
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  if (item) {
+    openItemDetailModal(item.id);
+    return true;
+  }
+  showToast(localizedText(
+    getLang(),
+    'Bu ürün artık istek listende bulunmuyor.',
+    'This item is no longer in your wishlist.'
+  ));
+  return false;
+}
+
 function initInboxNotifications() {
   window.addEventListener('dolabim-auth-account-changed', () => handleSocialAccountChanged());
+  const url = new URL(location.href);
+  const wishItemId = url.searchParams.get('wishlistItem');
+  if (wishItemId !== null) {
+    url.searchParams.delete('wishlistItem');
+    history.replaceState(history.state, '', url);
+    if (isSafeOpenItemId(wishItemId)) {
+      launchedFromNotification = true;
+      openWishlistItemFromNotification(wishItemId);
+    }
+  }
+  const route = url.searchParams.get('inbox');
+  if (route) {
+    url.searchParams.delete('inbox');
+    history.replaceState(history.state, '', url);
+    launchedFromNotification = true;
+    if (route === 'activity') openActivityModal();
+    else if (/^dm-[a-zA-Z0-9_-]{1,128}$/.test(route)) openDmChat(route.slice(3));
+  }
   if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data?.type === 'dolabim-open-item' && isSafeOpenItemId(event.data.itemId)) {
+      openWishlistItemFromNotification(event.data.itemId);
+      event.ports?.[0]?.postMessage({ ok: true });
+    }
+  });
   const sync = () => syncInboxSession().catch(() => {});
   sync();
   setInterval(sync, 120000);
   document.addEventListener('visibilitychange', sync);
   window.addEventListener('inbox-session-changed', sync);
   window.addEventListener('storage', sync);
-  const url = new URL(location.href);
-  const route = url.searchParams.get('inbox');
-  if (route) {
-    url.searchParams.delete('inbox');
-    history.replaceState(history.state, '', url);
-    if (route === 'activity') openActivityModal();
-    else if (/^dm-[a-zA-Z0-9_-]{1,128}$/.test(route)) openDmChat(route.slice(3));
-  }
 }
 
 function startActivityPolling() {
@@ -6692,7 +6855,7 @@ async function bootstrap() {
 
   setTimeout(() => {
     document.getElementById('splashScreen')?.classList.add('fade-out');
-    if (!deepLink) {
+    if (!deepLink && !launchedFromNotification) {
       maybeShowWhatsNewOnFirstLoad();
     }
   }, 550);
@@ -6727,7 +6890,7 @@ function openWhatsNewModal({ replaceHistory = false } = {}) {
       <div class="whats-new-list">
         ${items.map((h) => `
           <div class="whats-new-item">
-            <span class="whats-new-icon">${svgIcon(h.icon || 'autoAwesome', 17)}</span>
+            <span class="whats-new-icon">${whatsNewSvgIcon(h.icon, 21)}</span>
             <div class="whats-new-text">
               <strong>${esc(isTr ? h.titleTr : h.titleEn)}</strong>
               <span>${esc(isTr ? h.descTr : h.descEn)}</span>

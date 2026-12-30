@@ -39,7 +39,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.rememberPagerState
 import com.dresskit.wardrobe.ui.components.BalancedHorizontalPager
+import com.dresskit.wardrobe.ui.components.CommunityGuidelinesConsentDialog
+import com.dresskit.wardrobe.ui.components.ReportContentDialog
 import com.dresskit.wardrobe.ui.components.ZoomablePhotoLightboxDialog
+import com.dresskit.wardrobe.data.ContentModerationEngine
+import com.dresskit.wardrobe.data.SafetyAndModerationService
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +62,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -387,6 +392,7 @@ fun ShareGarmentDialog(
 
     var curProfile by remember { mutableStateOf(profile) }
     var isUploading by remember { mutableStateOf(true) }
+    var uploadStatusText by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var sharedData by remember { mutableStateOf<SharedGarmentData?>(null) }
 
@@ -421,9 +427,17 @@ fun ShareGarmentDialog(
 
     LaunchedEffect(item.id) {
         isUploading = true
+        uploadStatusText = null
         errorMsg = null
-        val res = SocialProfileService.shareGarment(context, item, curProfile)
+        val res = SocialProfileService.shareGarment(
+            context = context,
+            item = item,
+            profile = curProfile,
+            lang = lang,
+            onStatus = { status -> scope.launch { uploadStatusText = status } }
+        )
         isUploading = false
+        uploadStatusText = null
         res.onSuccess { sharedData = it }
             .onFailure { errorMsg = it.message ?: "Link oluşturulamadı" }
     }
@@ -527,7 +541,7 @@ fun ShareGarmentDialog(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = localizedText(lang, "Paylaşım linki hazırlanıyor...", "Creating share link..."),
+                            text = uploadStatusText ?: localizedText(lang, "Paylaşım linki hazırlanıyor...", "Creating share link..."),
                             style = MaterialTheme.typography.bodySmall,
                             color = secondaryInk
                         )
@@ -542,9 +556,17 @@ fun ShareGarmentDialog(
                         onClick = {
                             scope.launch {
                                 isUploading = true
+                                uploadStatusText = null
                                 errorMsg = null
-                                val res = SocialProfileService.shareGarment(context, item, curProfile)
+                                val res = SocialProfileService.shareGarment(
+                                    context = context,
+                                    item = item,
+                                    profile = curProfile,
+                                    lang = lang,
+                                    onStatus = { status -> scope.launch { uploadStatusText = status } }
+                                )
                                 isUploading = false
+                                uploadStatusText = null
                                 res.onSuccess { sharedData = it }
                                     .onFailure { errorMsg = it.message }
                             }
@@ -1300,6 +1322,7 @@ fun ProfileHubScreen(
     var editCustomItems by remember(myProfile.customShowcaseItems) { mutableStateOf(myProfile.customShowcaseItems) }
     var usernameAvailability by remember { mutableStateOf<Boolean?>(null) }
     var isSavingProfile by remember { mutableStateOf(false) }
+    var saveStatusText by remember { mutableStateOf<String?>(null) }
 
     // Refresh social stats & pending requests in parallel (SWR)
     suspend fun refreshMySocialMeta() {
@@ -1348,6 +1371,41 @@ fun ProfileHubScreen(
     LaunchedEffect(Unit) {
         AnalyticsService.trackFeature("profile_open")
         refreshMySocialMeta()
+    }
+
+    var pendingGuidelinesProfileDraft by remember { mutableStateOf<LocalProfileConfig?>(null) }
+
+    pendingGuidelinesProfileDraft?.let { draftToSave ->
+        CommunityGuidelinesConsentDialog(
+            lang = lang,
+            onAccepted = {
+                val targetDraft = draftToSave
+                pendingGuidelinesProfileDraft = null
+                scope.launch {
+                    isSavingProfile = true
+                    saveStatusText = null
+                    AnalyticsService.trackFeature("profile_edit")
+                    val res = SocialProfileService.saveAndSyncProfile(
+                        context = context,
+                        draft = targetDraft,
+                        items = items,
+                        outfits = outfits,
+                        lang = lang,
+                        onStatus = { status -> scope.launch { saveStatusText = status } }
+                    )
+                    isSavingProfile = false
+                    saveStatusText = null
+                    res.onSuccess { updated ->
+                        onProfileUpdated(updated)
+                        Toast.makeText(context, localizedText(lang, "Profil güncellendi ve senkronize edildi", "Profile saved & synced"), Toast.LENGTH_SHORT).show()
+                        subTab = 0
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Hata", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onDismiss = { pendingGuidelinesProfileDraft = null }
+        )
     }
 
     // Add Custom Showcase Piece dialog when user picks a photo
@@ -1433,8 +1491,6 @@ fun ProfileHubScreen(
                         )
                         val updatedCustomList = listOf(nextItem) + editCustomItems
                         val updatedSections = if ("custom" in editSections) editSections else (editSections + "custom")
-                        editCustomItems = updatedCustomList
-                        editSections = updatedSections
                         showAddCustomDialog = false
                         onConsumeCustomPhotoDataUrl()
                         scope.launch {
@@ -1442,8 +1498,20 @@ fun ProfileHubScreen(
                                 showcaseSections = updatedSections,
                                 customShowcaseItems = updatedCustomList
                             )
-                            SocialProfileService.saveAndSyncProfile(context, nextCfg, items, outfits)
-                                .onSuccess { onProfileUpdated(it) }
+                            SocialProfileService.saveAndSyncProfile(
+                                context = context,
+                                draft = nextCfg,
+                                items = items,
+                                outfits = outfits,
+                                lang = lang,
+                                onStatus = { status -> scope.launch { Toast.makeText(context, status, Toast.LENGTH_SHORT).show() } }
+                            ).onSuccess {
+                                editCustomItems = updatedCustomList
+                                editSections = updatedSections
+                                onProfileUpdated(it)
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: localizedText(lang, "Görsel eklenemedi", "Could not add image"), Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = DressKitStyle.buttonBg(), contentColor = DressKitStyle.buttonFg())
@@ -2561,6 +2629,13 @@ fun ProfileHubScreen(
                                             ).show()
                                             return@Button
                                         }
+                                        if (cleanNewUser.isNotBlank()) {
+                                            val modRes = ContentModerationEngine.validateUsernameModeration(cleanNewUser, lang)
+                                            if (!modRes.allowed) {
+                                                Toast.makeText(context, modRes.message, Toast.LENGTH_LONG).show()
+                                                return@Button
+                                            }
+                                        }
                                         val draft = myProfile.copy(
                                             username = cleanNewUser,
                                             displayName = editDisplayName.trim(),
@@ -2576,11 +2651,24 @@ fun ProfileHubScreen(
                                             pendingNewAccountDraft = draft
                                             return@Button
                                         }
+                                        if (!SafetyAndModerationService.hasAcceptedCommunityGuidelinesLocally(context)) {
+                                            pendingGuidelinesProfileDraft = draft
+                                            return@Button
+                                        }
                                         scope.launch {
                                             isSavingProfile = true
+                                            saveStatusText = null
                                             AnalyticsService.trackFeature("profile_edit")
-                                            val res = SocialProfileService.saveAndSyncProfile(context, draft, items, outfits)
+                                            val res = SocialProfileService.saveAndSyncProfile(
+                                                context = context,
+                                                draft = draft,
+                                                items = items,
+                                                outfits = outfits,
+                                                lang = lang,
+                                                onStatus = { status -> scope.launch { saveStatusText = status } }
+                                            )
                                             isSavingProfile = false
+                                            saveStatusText = null
                                             res.onSuccess { updated ->
                                                 onProfileUpdated(updated)
                                                 Toast.makeText(context, localizedText(lang, "Profil güncellendi ve senkronize edildi", "Profile saved & synced"), Toast.LENGTH_SHORT).show()
@@ -2600,6 +2688,10 @@ fun ProfileHubScreen(
                                 ) {
                                     if (isSavingProfile) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = DressKitStyle.buttonFg())
+                                        if (!saveStatusText.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(saveStatusText!!, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                        }
                                     } else {
                                         Text(localizedText(lang, "Profili Kaydet & Yayınla", "Save & Publish Profile"), fontWeight = FontWeight.Bold)
                                     }
@@ -2643,6 +2735,7 @@ fun OtherProfileDialog(
     var followBusy by remember { mutableStateOf(false) }
     var blockBusy by remember { mutableStateOf(false) }
     var showBlockConfirm by remember { mutableStateOf(false) }
+    var showReportProfile by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf("all") }
     var inspectShowcase by remember { mutableStateOf<ShowcaseItemData?>(null) }
     var followListModal by remember { mutableStateOf<Pair<String, List<PublicProfileHeader>>?>(null) }
@@ -2673,6 +2766,21 @@ fun OtherProfileDialog(
 
     LaunchedEffect(targetUidOrUsername, isUsername) {
         reload(silent = initialCachedBundle != null)
+    }
+
+    if (showReportProfile) {
+        bundle?.header?.let { target ->
+            ReportContentDialog(
+                lang = lang,
+                targetType = "profile",
+                targetId = target.uid,
+                targetOwnerUid = target.uid,
+                targetOwnerUsername = target.username,
+                snapshotText = listOf(target.displayName, target.bio).filter { it.isNotBlank() }.joinToString(" — "),
+                onBlocked = { scope.launch { reload() } },
+                onDismiss = { showReportProfile = false }
+            )
+        }
     }
 
     if (showBlockConfirm) {
@@ -3253,6 +3361,21 @@ fun OtherProfileDialog(
                                                         Spacer(modifier = Modifier.width(5.dp))
                                                         Text(localizedText(lang, "Engelle", "Block"), color = dangerInk, fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { showReportProfile = true },
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = DressKitStyle.cardSurface(),
+                                                        contentColor = dangerInk
+                                                    ),
+                                                    border = BorderStroke(1.dp, dangerInk.copy(alpha = 0.60f)),
+                                                    shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                                                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                                ) {
+                                                    Icon(Icons.Outlined.Flag, contentDescription = null, modifier = Modifier.size(15.dp), tint = dangerInk)
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Text(localizedText(lang, "Şikayet Et", "Report"), color = dangerInk, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                                 }
                                             }
                                         } else {
@@ -4288,6 +4411,7 @@ fun ShareOutfitDialog(
 
     var curProfile by remember { mutableStateOf(profile) }
     var isUploading by remember { mutableStateOf(true) }
+    var uploadStatusText by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var sharedData by remember { mutableStateOf<SharedOutfitData?>(null) }
 
@@ -4321,6 +4445,7 @@ fun ShareOutfitDialog(
 
     suspend fun uploadOutfitShare() {
         isUploading = true
+        uploadStatusText = null
         errorMsg = null
         val res = SocialProfileService.shareOutfit(
             context = context,
@@ -4330,9 +4455,12 @@ fun ShareOutfitDialog(
             harmonyNote = harmonyNote,
             weatherLabel = weatherLabel,
             notes = "",
-            profile = curProfile
+            profile = curProfile,
+            lang = lang,
+            onStatus = { status -> scope.launch { uploadStatusText = status } }
         )
         isUploading = false
+        uploadStatusText = null
         res.onSuccess { sharedData = it }
             .onFailure { errorMsg = it.message ?: localizedText(lang, "Link oluşturulamadı", "Could not create link") }
     }
@@ -4451,7 +4579,7 @@ fun ShareOutfitDialog(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = DressKitStyle.accentColor())
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(localizedText(lang, "Kombin linki hazırlanıyor...", "Creating outfit link..."), style = MaterialTheme.typography.bodySmall, color = secondaryInk)
+                        Text(uploadStatusText ?: localizedText(lang, "Kombin linki hazırlanıyor...", "Creating outfit link..."), style = MaterialTheme.typography.bodySmall, color = secondaryInk)
                     }
                 } else if (errorMsg != null) {
                     Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = DressKitColors.DangerRust)
@@ -4672,7 +4800,7 @@ fun SharedOutfitViewerDialog(
                             // Sharer header
                             item {
                                 val ownerTag = if (s.ownerUsername.isNotBlank()) "@${s.ownerUsername}"
-                                else s.ownerDisplayName.ifBlank { localizedText(lang, "Dolabım Kullanıcısı", "DressKit User") }
+                                else s.ownerDisplayName.ifBlank { localizedText(lang, "Dolabım Kullanıcısı", "Dolabım User") }
                                 Surface(
                                     shape = RoundedCornerShape(DressKitStyle.cardCorner()),
                                     color = DressKitStyle.cardSurface(),

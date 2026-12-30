@@ -55,6 +55,16 @@ import {
   signInWithOAuthProviderUncommitted,
   translateOAuthError
 } from './oauth-auth.js';
+import {
+  assertTextAllowed,
+  assertUsernameAllowed,
+  isReservedUsername
+} from './content-moderation.js';
+import { moderateImagesForCloudUpload } from './media-moderation.js';
+import {
+  assertNotBannedOrMuted,
+  checkFollowOrLikeDebounce
+} from './safety-guard.js';
 
 const FIREBASE_PROJECT_ID = 'dolabim-stats';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -380,7 +390,6 @@ export async function compressAvatarPair(dataUrl) {
 export async function compressAvatarThumbFromDataUrl(dataUrl) {
   const safe = safeImgSrc(dataUrl);
   if (!safe) return '';
-  if (safe.length <= AVATAR_THUMB_MAX_CHARS) return safe;
   try {
     const img = await loadImg(safe);
     const side = Math.min(img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1);
@@ -808,7 +817,7 @@ function randomShareId() {
 
 export async function checkUsernameAvailable(raw) {
   const norm = normalizeUsername(raw);
-  if (!isValidUsername(norm)) return false;
+  if (!isValidUsername(norm) || isReservedUsername(norm)) return false;
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Sunucuya bağlanılamadı');
   const res = await execFs('GET', `${FS_BASE}/usernames/${encodeURIComponent(norm)}`, auth.idToken);
@@ -841,6 +850,7 @@ function allItemCloudPhotoSrcs(item, photoMap) {
 }
 
 export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang = 'TR', opts = {}) {
+  await assertNotBannedOrMuted({ action: 'profile', lang });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı', 'Connection failed'));
   const { uid, idToken } = auth;
@@ -850,8 +860,13 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
   if (cleanUser && !isValidUsername(cleanUser)) {
     throw new Error(localizedText(lang, 'Kullanıcı adı 3-24 karakter olmalı (a-z, 0-9, _, .)', 'Username must be 3-24 chars (a-z, 0-9, _, .)'));
   }
+  if (cleanUser) {
+    assertUsernameAllowed(cleanUser, lang);
+  }
   const cleanDisplay = (draft.displayName || '').trim().slice(0, 50) || cleanUser;
   const cleanBio = (draft.bio || '').trim().slice(0, 220);
+  assertTextAllowed(cleanDisplay, { field: 'display_name', lang });
+  assertTextAllowed(cleanBio, { field: 'bio', lang });
   const cleanTags = [...new Set((draft.styleTags || []).map((t) => String(t).trim().slice(0, 24)).filter(Boolean))].slice(0, 4);
   const nowMs = safeNowMs();
   const oldUser = normalizeUsername(prev.username);
@@ -892,10 +907,23 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
     await execFs('DELETE', `${FS_BASE}/usernames/${encodeURIComponent(oldUser)}`, idToken).catch(() => {});
   }
 
+  const onStatus = typeof opts?.onStatus === 'function' ? opts.onStatus : null;
   const avatarForPublic = isSafeImageDataUrl(draft.avatarBase64 || '', 75000) ? draft.avatarBase64 : '';
   const avatarThumb = isSafeImageDataUrl(draft.avatarThumbBase64 || '', 35000)
     ? draft.avatarThumbBase64
     : (avatarForPublic.length <= 35000 ? avatarForPublic : '');
+
+  if (avatarForPublic && (avatarForPublic !== prev.avatarBase64 || !prev.lastSyncedAtMs)) {
+    await moderateImagesForCloudUpload({
+      images: [avatarForPublic],
+      context: 'avatar',
+      text: cleanDisplay,
+      idToken,
+      uid,
+      lang,
+      onStatus
+    });
+  }
 
   const pubRes = await execFs('PATCH', `${FS_BASE}/public_profiles/${encodeURIComponent(uid)}`, idToken, {
     fields: {
@@ -1009,6 +1037,26 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
   }
 
   const existingDocs = await listCollectionDocs(idToken, `public_profiles/${encodeURIComponent(uid)}/showcase`);
+  const existingPhotoById = new Map();
+  for (const doc of existingDocs) {
+    const docId = (doc.name || '').split('/').pop() || '';
+    if (docId) existingPhotoById.set(docId, fsStr(doc.fields, 'photoBase64'));
+  }
+  const newShowcasePhotos = desired
+    .filter((sc) => sc.photoBase64 && existingPhotoById.get(sc.itemId) !== sc.photoBase64)
+    .map((sc) => sc.photoBase64);
+  if (newShowcasePhotos.length > 0) {
+    await moderateImagesForCloudUpload({
+      images: newShowcasePhotos,
+      context: 'showcase',
+      text: cleanDisplay,
+      idToken,
+      uid,
+      lang,
+      onStatus
+    });
+  }
+
   for (const doc of existingDocs) {
     const docId = (doc.name || '').split('/').pop() || '';
     if (docId && !usedIds.has(docId)) {
@@ -1059,7 +1107,10 @@ export async function saveAndSyncProfile(draft, items, outfits, photoMap, lang =
   return finalProfile;
 }
 
-export async function shareGarment(item, profile, photoMap, lang = 'TR') {
+export async function shareGarment(item, profile, photoMap, lang = 'TR', opts = {}) {
+  const itemNameCheck = (item.name || displaySubCategory(item.subCategory, lang) || 'Kıyafet').trim().slice(0, 120) || 'Kıyafet';
+  assertTextAllowed(itemNameCheck, { field: 'shared_item_name', lang });
+  assertTextAllowed(String(item.notes || '').slice(0, 600), { field: 'shared_item_notes', lang });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı', 'Connection failed'));
   const { uid, idToken } = auth;
@@ -1073,6 +1124,16 @@ export async function shareGarment(item, profile, photoMap, lang = 'TR') {
   if (photos.length === 0) {
     throw new Error(localizedText(lang, 'Paylaşılacak kıyafet fotoğrafı bulunamadı', 'No garment photo found to share'));
   }
+
+  await moderateImagesForCloudUpload({
+    images: photos,
+    context: 'share',
+    text: itemNameCheck,
+    idToken,
+    uid,
+    lang,
+    onStatus: typeof opts?.onStatus === 'function' ? opts.onStatus : null
+  });
 
   const shareId = randomShareId();
   const nowMs = safeNowMs();
@@ -1516,6 +1577,8 @@ function requireLocalUsernameOrThrow() {
 
 export async function followUser(targetProfile) {
   requireLocalUsernameOrThrow();
+  await assertNotBannedOrMuted({ action: 'follow' });
+  checkFollowOrLikeDebounce({ kind: 'follow', targetKey: targetProfile?.uid || '' });
   if (!isValidUsername(targetProfile?.username || '')) {
     throw new Error('Bu kullanıcı henüz kullanıcı adı oluşturmamış');
   }
@@ -1556,6 +1619,7 @@ export async function unfollowOrCancel(followerUid, targetUid) {
   if (!UID_REGEX.test(String(followerUid || '')) || !UID_REGEX.test(String(targetUid || ''))) {
     throw new Error('Geçersiz kullanıcı');
   }
+  checkFollowOrLikeDebounce({ kind: 'follow', targetKey: targetUid });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   if (auth.uid !== followerUid && auth.uid !== targetUid) {
@@ -1647,6 +1711,8 @@ export async function fetchLikeInfo(targetKey) {
 }
 
 export async function toggleLike(targetKey) {
+  await assertNotBannedOrMuted({ action: 'like' });
+  checkFollowOrLikeDebounce({ kind: 'like', targetKey });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error('Bağlantı kurulamadı');
   const cleanKey = String(targetKey || '').trim().slice(0, 120);
@@ -1786,8 +1852,11 @@ export async function shareOutfit({
   notes = '',
   profile,
   photoMap,
-  lang = 'TR'
+  lang = 'TR',
+  onStatus = null
 }) {
+  assertTextAllowed(String(title || '').trim().slice(0, 120), { field: 'shared_outfit_title', lang });
+  assertTextAllowed(String(notes || '').trim().slice(0, 600), { field: 'shared_outfit_notes', lang });
   const auth = await ensureFirebaseAuth();
   if (!auth) throw new Error(localizedText(lang, 'Sunucuya bağlanılamadı', 'Connection failed'));
   const { uid, idToken } = auth;
@@ -1829,6 +1898,19 @@ export async function shareOutfit({
       notes: String(item.notes || '').slice(0, 160),
       photoIndex: photoStr ? photoCount - 1 : -1,
       photoBase64: photoStr
+    });
+  }
+
+  const outfitPhotos = sharedPieces.map((p) => p.photoBase64).filter(Boolean);
+  if (outfitPhotos.length > 0) {
+    await moderateImagesForCloudUpload({
+      images: outfitPhotos,
+      context: 'share',
+      text: cleanTitle,
+      idToken,
+      uid,
+      lang,
+      onStatus
     });
   }
 

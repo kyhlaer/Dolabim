@@ -84,6 +84,10 @@ import {
   upsertReaction
 } from './dm-service.js';
 import {
+  ensureCommunityGuidelinesConsent,
+  openReportModal
+} from './safety-ui.js';
+import {
   formatPinRemainingLabel,
   MAX_DM_ACTIVE_PINS,
   openPinDurationPickerModal
@@ -1176,7 +1180,8 @@ export function openDmChatModal(ctx) {
         const hasCopy = Boolean(msg.text && msg.text.trim());
         const canEdit = includeActions && isMine && canEditDmMessage(msg);
         const canDelete = includeActions && isMine && !msg.isDeleted;
-        const showActions = includeActions && (hasCopy || canEdit || canPin || canDelete);
+        const canReport = includeActions && !isMine && !msg.isDeleted;
+        const showActions = includeActions && (hasCopy || canEdit || canPin || canDelete || canReport);
         if (!canReact && !showActions) return;
 
         dismissReactionOverlay();
@@ -1316,6 +1321,28 @@ export function openDmChatModal(ctx) {
                 () => handleUnpinDmPin(msg.msgId)
               );
             }
+          }
+          if (canReport) {
+            addAction(
+              'flag',
+              localizedText(lang, 'Şikayet Et', 'Report'),
+              () => openReportModal({
+                openModal,
+                showToast,
+                lang,
+                targetType: 'dm_message',
+                targetId: msg.msgId,
+                targetOwnerUid: msg.senderUid,
+                targetOwnerUsername: msg.senderUsername || partner?.username || '',
+                convId: conv.convId,
+                snapshotText: msg.text || msg.sharedPostCaption || '',
+                onBlocked: () => {
+                  isBlockedByMe = true;
+                  renderComposer();
+                }
+              }),
+              true
+            );
           }
           if (canDelete) {
             addAction(
@@ -2066,6 +2093,8 @@ export function openDmChatModal(ctx) {
         const sendTextMsg = async () => {
           const val = (txtEl?.value || '').trim();
           if (!val || sending) return;
+          const acceptedCg = await ensureCommunityGuidelinesConsent({ openModal, showToast, lang });
+          if (!acceptedCg) return;
           txtEl.value = '';
           sending = true;
           try {
@@ -2096,7 +2125,14 @@ export function openDmChatModal(ctx) {
             if (!f) return;
             setChatActivityState(conv.convId, 'uploading_photo');
             const dataUrl = await preparePhotoDataUrlForDm(f);
-            const res = await sendMessage({ conv, msgType: 'photo', mediaBase64: dataUrl, mediaMime: 'image/jpeg' });
+            const res = await sendMessage({
+              conv,
+              msgType: 'photo',
+              mediaBase64: dataUrl,
+              mediaMime: 'image/jpeg',
+              lang,
+              onStatus: (msg) => showToast(msg)
+            });
             conv = res.conversation;
             messages = [...messages.filter((x) => x.msgId !== res.message.msgId), res.message];
             renderMessages(true);
@@ -2122,7 +2158,13 @@ export function openDmChatModal(ctx) {
             if (vf.size > 7500000) { showToast(localizedText(lang, 'Video boyutu max 7.5 MB olabilir', 'Video max size 7.5 MB')); return; }
             await validateUploadedVideoFile(vf);
             setChatActivityState(conv.convId, 'uploading_photo');
-            const res = await sendMessage({ conv, msgType: 'video', videoFile: vf });
+            const res = await sendMessage({
+              conv,
+              msgType: 'video',
+              videoFile: vf,
+              lang,
+              onStatus: (msg) => showToast(msg)
+            });
             conv = res.conversation;
             messages = [...messages.filter((x) => x.msgId !== res.message.msgId), res.message];
             renderMessages(true);
@@ -2443,6 +2485,9 @@ export async function openReplyPostInDmModal(ctx) {
         const txt = (modalEl.querySelector('#prText')?.value || '').trim();
         if (!txt && !photoBase64) { showToast(localizedText(lang, 'Metin veya fotoğraf ekle', 'Add text or photo')); return; }
         busy = true;
+        const sendBtn = modalEl.querySelector('#prSend');
+        const origSendText = sendBtn ? sendBtn.textContent : '';
+        if (sendBtn) sendBtn.disabled = true;
         try {
           const sum = await getOrCreateConversation(post.ownerUid);
           await sendMessage({
@@ -2451,7 +2496,11 @@ export async function openReplyPostInDmModal(ctx) {
             text: txt,
             mediaBase64: photoBase64,
             mediaMime: photoBase64 ? 'image/jpeg' : '',
-            sharedPost: post
+            sharedPost: post,
+            lang,
+            onStatus: (msg) => {
+              if (sendBtn) sendBtn.textContent = msg;
+            }
           });
           showToast(localizedText(lang, 'Özel sohbete gönderildi!', 'Sent in private chat!'));
           close();
@@ -2459,6 +2508,10 @@ export async function openReplyPostInDmModal(ctx) {
         } catch (err) {
           showToast(sanitizeErrorMessage(err));
           busy = false;
+          if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.textContent = origSendText;
+          }
         }
       });
     }

@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import com.dresskit.wardrobe.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -75,6 +76,14 @@ object AppUpdateManager {
     private const val KEY_SNOOZED_VERSION = "snoozed_version"
     const val KEY_LAST_SEEN_WHATS_NEW_VERSION = "last_seen_whats_new_version"
 
+    val isSelfUpdaterEnabled: Boolean
+        get() = BuildConfig.ENABLE_SELF_UPDATER
+
+    val distributionChannel: String
+        get() = BuildConfig.DISTRIBUTION_CHANNEL
+
+    fun shouldRunSelfUpdateFlow(enabled: Boolean = isSelfUpdaterEnabled): Boolean = enabled
+
     /**
      * Returns true when the installed [currentVersion] has not yet been acknowledged in the
      * "What's New" modal (including users upgrading from older versions where [lastSeenVersion] is null/blank).
@@ -109,17 +118,11 @@ object AppUpdateManager {
     private val MD_PREFIX_REGEX = Regex("""^\s*(?:[#>*•\-]+|\d+[.)])\s*""")
     private val MD_INLINE_REGEX = Regex("""[*_`~]+""")
 
-    val DEFAULT_WHATS_NEW_TR: List<String> = listOf(
-        "Tablet Yatay Modda 1:1 Web Masaüstü Deneyimi: Sol menü, marka başlığı, 5 sekme sırası, sekme başına değişen ana aksiyon tuşu (Kombinler'de 'Kombin Oluştur', Sosyal'de 'Paylaş', İlham'da 'Stil Keşfi') ve sayfa hizalamaları Web PC sürümüyle birebir eşitlendi.",
-        "Dolabım Ana Ekranında Yatayda 4 Kıyafet: Hem Web hem Android tablet yatay modunda Dolabım ekranı artık yan yana 4 kıyafet kartı sığacak şekilde geniş ızgarayla açılır.",
-        "Sol Menü Tuşunda Kış & Kar Birikimi: Web masaüstündeki kar birikintisi, 4 mini yılbaşı süslemesi ve sekme geçişinde kar silkelenmesi animasyonu Android tablet yatay moduna birebir taşındı."
-    )
+    val DEFAULT_WHATS_NEW_TR: List<String>
+        get() = WhatsNewCatalog.defaultBulletsTr
 
-    val DEFAULT_WHATS_NEW_EN: List<String> = listOf(
-        "1:1 Desktop Experience on Landscape Tablets: The left sidebar, brand header, 5-tab navigation order, context-aware primary button ('Create Outfit' on Outfits, 'Post' on Social, 'Style Discovery' on Inspiration), and page widths now match Web PC identically.",
-        "4-Column Wardrobe Grid in Tablet Landscape: Both Web and Android display 4 clothing cards per row on the Wardrobe home screen in landscape tablet mode.",
-        "Winter Snow & Holiday Ornaments on Sidebar CTA: Curved snow accumulation, 4 miniature holiday ornaments (single pine tree when collapsed), and tab-switch snow shedding now mirror Web PC on Android landscape tablets."
-    )
+    val DEFAULT_WHATS_NEW_EN: List<String>
+        get() = WhatsNewCatalog.defaultBulletsEn
 
     /**
      * Parses a GitHub Release markdown body into clean, user-friendly bullet points,
@@ -198,6 +201,7 @@ object AppUpdateManager {
     }
 
     fun snoozeUpdate(context: Context, remoteVersion: String, durationMillis: Long) {
+        if (!isSelfUpdaterEnabled) return
         val clamped = durationMillis.coerceIn(60_000L, 90L * 86_400_000L)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -221,6 +225,7 @@ object AppUpdateManager {
     }
 
     fun cleanStaleUpdateFiles(context: Context, maxAgeMs: Long = 86_400_000L) {
+        if (!isSelfUpdaterEnabled) return
         runCatching {
             val cutoff = System.currentTimeMillis() - maxAgeMs
             updatesDir(context).listFiles()?.forEach { f ->
@@ -235,6 +240,7 @@ object AppUpdateManager {
         context: Context,
         ignoreSnooze: Boolean = false
     ): AppUpdateInfo? = withContext(Dispatchers.IO) {
+        if (!isSelfUpdaterEnabled) return@withContext null
         val installedVer = getInstalledVersionName(context)
         val conn = SecurityGuards.openSafeHttpsGet(
             initialUrl = RELEASE_API_URL,
@@ -345,6 +351,11 @@ object AppUpdateManager {
         onProgress: (downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit,
         onVerifying: () -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (!isSelfUpdaterEnabled) {
+            return@withContext Result.failure(
+                UnsupportedOperationException("In-app APK updates are disabled for this distribution channel.")
+            )
+        }
         val dir = updatesDir(context)
         val partFile = File(dir, "$APK_FILENAME.part")
         val finalFile = File(dir, APK_FILENAME)
@@ -587,12 +598,13 @@ object AppUpdateManager {
     }
 
     fun canInstallPackages(context: Context): Boolean =
-        context.packageManager.canRequestPackageInstalls()
+        isSelfUpdaterEnabled && context.packageManager.canRequestPackageInstalls()
 
     fun createInstallPermissionIntent(context: Context): Intent =
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
 
     fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!isSelfUpdaterEnabled) return false
         return runCatching {
             val updatesRoot = updatesDir(context).canonicalPath + File.separator
             if (!apkFile.exists() || !apkFile.canonicalPath.startsWith(updatesRoot)) return false

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.HorizontalDivider
@@ -235,6 +236,7 @@ internal fun DmReactionActionOverlay(
     onEditMessage: (() -> Unit)?,
     onPinMessage: (() -> Unit)? = null,
     onUnpinMessage: (() -> Unit)? = null,
+    onReportMessage: (() -> Unit)? = null,
     onDeleteMessage: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
@@ -248,7 +250,7 @@ internal fun DmReactionActionOverlay(
     var visible by remember(anchor.message.msgId) { mutableStateOf(false) }
     LaunchedEffect(anchor.message.msgId) { visible = true }
 
-    val hasAnyAction = onCopyText != null || onEditMessage != null || onPinMessage != null || onUnpinMessage != null || onDeleteMessage != null
+    val hasAnyAction = onCopyText != null || onEditMessage != null || onPinMessage != null || onUnpinMessage != null || onReportMessage != null || onDeleteMessage != null
     val extendedSelected = myEmoji != null && myEmoji in DmMessageReaction.EXTENDED_EMOJIS
 
     BoxWithConstraints(
@@ -266,7 +268,7 @@ internal fun DmReactionActionOverlay(
             (if (canReact) 58 else 0) +
                 (if (canReact && expandedPicker) 108 else 0) +
                 (if (hasAnyAction) {
-                    val count = listOfNotNull(onCopyText, onEditMessage, onPinMessage, onUnpinMessage, onDeleteMessage).size
+                    val count = listOfNotNull(onCopyText, onEditMessage, onPinMessage, onUnpinMessage, onReportMessage, onDeleteMessage).size
                     12 + count * 46
                 } else 0)
         val estimatedMenuHeightPx = with(density) { estimatedMenuHeightDp.dp.toPx() }
@@ -468,6 +470,19 @@ internal fun DmReactionActionOverlay(
                                     onClick = {
                                         onDismiss()
                                         onUnpinMessage()
+                                    }
+                                )
+                            }
+                            if (onReportMessage != null) {
+                                if (renderedAny) HorizontalDivider(color = DressKitStyle.borderColor())
+                                renderedAny = true
+                                DmFloatingActionRow(
+                                    icon = Icons.Outlined.Flag,
+                                    label = localizedText(lang, "Şikayet Et", "Report"),
+                                    tint = dangerInk,
+                                    onClick = {
+                                        onDismiss()
+                                        onReportMessage()
                                     }
                                 )
                             }

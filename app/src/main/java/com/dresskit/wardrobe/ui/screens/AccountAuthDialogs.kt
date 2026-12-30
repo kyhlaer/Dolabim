@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MarkEmailRead
@@ -86,6 +87,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dresskit.wardrobe.data.AccountAuthService
 import com.dresskit.wardrobe.data.AnalyticsService
+import com.dresskit.wardrobe.data.ContentModerationEngine
+import com.dresskit.wardrobe.ui.components.PermanentDeleteAccountDialog
 import com.dresskit.wardrobe.data.OAuthAuthService
 import com.dresskit.wardrobe.data.OAuthProvider
 import com.dresskit.wardrobe.data.OtpCompletionResult
@@ -1325,6 +1328,11 @@ fun AccountAuthDialog(
                                         errorMsg = localizedText(lang, "Geçerli bir kullanıcı adı gir (en az 3 karakter).", "Enter a valid username (3-24 chars).")
                                         return@Button
                                     }
+                                    val modRes = ContentModerationEngine.validateUsernameModeration(cleanUser, lang)
+                                    if (!modRes.allowed) {
+                                        errorMsg = modRes.message
+                                        return@Button
+                                    }
                                     if (!alreadyLinked) {
                                         if (!AccountAuthService.isValidEmail(regEmail)) {
                                             errorMsg = localizedText(lang, "Lütfen geçerli bir e-posta adresi gir.", "Please enter a valid email address.")
@@ -1724,6 +1732,19 @@ fun AccountSecurityCard(
     var showAddCredsDialog by remember { mutableStateOf(false) }
     var authDialogMode by remember { mutableStateOf<AccountAuthMode?>(null) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+
+    if (showDeleteAccountDialog) {
+        PermanentDeleteAccountDialog(
+            lang = lang,
+            onDeleted = {
+                authRefreshTick++
+                onProfileUpdated(LocalProfileConfig())
+                onAccountChanged()
+            },
+            onDismiss = { showDeleteAccountDialog = false }
+        )
+    }
 
     if (showAddCredsDialog) {
         AddEmailPasswordDialog(
@@ -1872,6 +1893,23 @@ fun AccountSecurityCard(
                             softWrap = false
                         )
                     }
+                    OutlinedButton(
+                        onClick = { showDeleteAccountDialog = true },
+                        shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                        border = BorderStroke(1.dp, DressKitStyle.dangerColor().copy(alpha = 0.75f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = DressKitStyle.dangerColor(), modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = localizedText(lang, "Hesabımı Kalıcı Olarak Sil", "Permanently Delete Account"),
+                            color = DressKitStyle.dangerColor(),
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -1929,6 +1967,23 @@ fun AccountSecurityCard(
                         Text(
                             text = localizedText(lang, "Başka Hesaba Giriş Yap", "Sign In to Another Account"),
                             color = primaryInk,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showDeleteAccountDialog = true },
+                        shape = RoundedCornerShape(DressKitStyle.buttonCorner()),
+                        border = BorderStroke(1.dp, DressKitStyle.dangerColor().copy(alpha = 0.75f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = DressKitStyle.dangerColor(), modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = localizedText(lang, "Hesabımı Kalıcı Olarak Sil", "Permanently Delete Account"),
+                            color = DressKitStyle.dangerColor(),
                             fontSize = 12.5.sp,
                             maxLines = 1,
                             softWrap = false

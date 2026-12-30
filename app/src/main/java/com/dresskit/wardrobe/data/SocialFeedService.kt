@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.util.Base64
+import com.dresskit.wardrobe.model.AppLanguage
 import com.dresskit.wardrobe.model.ClothingItem
 import com.dresskit.wardrobe.model.CommentLikeState
 import com.dresskit.wardrobe.model.CommentPinData
@@ -462,7 +463,9 @@ object SocialFeedService {
 
             val sorted = collected.values
                 .filter { post ->
+                    val targetType = if (post.isPrivatePost) "private_post" else "post"
                     if (post.ownerUid in blockedUids) false
+                    else if (SafetyAndModerationService.isContentHiddenByReport(context, targetType, post.postId)) false
                     else if (!followingOnly) true
                     else post.ownerUid == myUid || post.ownerUid in acceptedFollowingUids
                 }
@@ -520,8 +523,15 @@ object SocialFeedService {
         mediaType: String, // "photo" | "video" | "text"
         photoDataUrls: List<String>,
         videoFile: File?,
-        attachedItem: ClothingItem?
+        attachedItem: ClothingItem?,
+        lang: AppLanguage = AppLanguage.TR,
+        onStatus: ((String) -> Unit)? = null
     ): Result<SocialPostData> = withContext(Dispatchers.IO) {
+        runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "post")
+            ContentModerationEngine.assertTextAllowed(caption.trim().take(800), field = "post_caption")
+            SafetyAndModerationService.checkPostRateLimit(context, isVideo = mediaType == "video")
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Sunucuya bağlanılamadı"))
         val (myUid, token) = creds
@@ -551,6 +561,20 @@ object SocialFeedService {
         if (mediaType == "photo" && cleanPhotos.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("En az 1 geçerli fotoğraf eklemelisin"))
         }
+        if (mediaType == "photo") {
+            runCatching {
+                MediaModerationClient.moderateImagesForCloudUpload(
+                    images = cleanPhotos,
+                    contextTag = "post",
+                    text = cleanCaption,
+                    idToken = token,
+                    uid = myUid,
+                    lang = lang,
+                    skipSessionCache = true,
+                    onStatus = onStatus
+                )
+            }.onFailure { return@withContext Result.failure(it) }
+        }
         if (mediaType == "text" && cleanCaption.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Gönderi açıklaması boş olamaz"))
         }
@@ -571,6 +595,17 @@ object SocialFeedService {
             posterBase64 = meta.first
             videoDurSec = meta.second.coerceIn(0, 60)
             videoMime = "video/mp4"
+
+            runCatching {
+                MediaModerationClient.moderateVideoForCloudUpload(
+                    videoFile = videoFile,
+                    posterBase64 = posterBase64,
+                    text = cleanCaption,
+                    idToken = token,
+                    lang = lang,
+                    onStatus = onStatus
+                )
+            }.onFailure { return@withContext Result.failure(it) }
 
             val rawBytes = videoFile.readBytes()
             val chunks = ArrayList<ByteArray>()
@@ -645,6 +680,7 @@ object SocialFeedService {
             return@withContext Result.failure(IllegalStateException(SocialProfileService.formatFsError(pCode, pBody, "Gönderi paylaşılamadı")))
         }
 
+        runCatching { SafetyAndModerationService.recordPostCreated(context, isVideo = mediaType == "video") }
         AnalyticsService.trackFeature("post_create", "$validKind/$mediaType")
         Result.success(
             SocialPostData(
@@ -737,6 +773,10 @@ object SocialFeedService {
         post: SocialPostData,
         newCaption: String
     ): Result<SocialPostData> = withContext(Dispatchers.IO) {
+        runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "post")
+            ContentModerationEngine.assertTextAllowed(newCaption.trim().take(800), field = "post_caption")
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
         val (myUid, token) = creds
@@ -956,6 +996,10 @@ object SocialFeedService {
         myProfile: LocalProfileConfig,
         post: SocialPostData
     ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "like")
+            SafetyAndModerationService.checkFollowOrLikeDebounce("like", "post_${post.postId}")
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
         val (myUid, token) = creds
@@ -1348,6 +1392,10 @@ object SocialFeedService {
         if (!POST_ID_REGEX.matches(post.postId) || !COMMENT_ID_REGEX.matches(comment.commentId)) {
             return@withContext Result.failure(SecurityException("Geçersiz yorum kimliği"))
         }
+        runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "like")
+            SafetyAndModerationService.checkFollowOrLikeDebounce("like", "comment_${comment.commentId}")
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
         val (myUid, token) = creds
@@ -1448,7 +1496,7 @@ object SocialFeedService {
                 val baseCol = postCollectionPath(post.ownerUid, post.isPrivatePost)
                 val docs = listCollectionPath(token, "$baseCol/${enc(post.postId)}/comments", strict = true)
                 docs.mapNotNull(::parseCommentDoc)
-                    .filter { it.authorUid !in blockedUids }
+                    .filter { it.authorUid !in blockedUids && !SafetyAndModerationService.isContentHiddenByReport(context, "comment", it.commentId) }
                     .sortedBy { it.createdAtMs }
             }.fold(
                 onSuccess = { Result.success(it) },
@@ -1469,8 +1517,15 @@ object SocialFeedService {
         mediaUrl: String,
         replyToCommentId: String = "",
         replyToAuthorUid: String = "",
-        replyToUsername: String = ""
+        replyToUsername: String = "",
+        lang: AppLanguage = AppLanguage.TR,
+        onStatus: ((String) -> Unit)? = null
     ): Result<PostCommentData> = withContext(Dispatchers.IO) {
+        runCatching {
+            SafetyAndModerationService.assertNotBannedOrMuted(context, action = "comment")
+            ContentModerationEngine.assertTextAllowed(text.trim().take(500), field = "comment")
+            SafetyAndModerationService.checkCommentRateLimit(context, post.postId, text)
+        }.onFailure { return@withContext Result.failure(it) }
         val creds = AnalyticsService.getOrCreateAuthCredentials(context)
             ?: return@withContext Result.failure(IllegalStateException("Bağlantı kurulamadı"))
         val (myUid, token) = creds
@@ -1497,6 +1552,21 @@ object SocialFeedService {
             validMediaType == "gif" && (cleanB64.isNotEmpty() || cleanUrl.isNotEmpty()) -> "gif"
             validMediaType == "image" && cleanB64.isNotEmpty() -> "image"
             else -> "none"
+        }
+
+        if ((finalType == "image" || finalType == "gif") && cleanB64.isNotEmpty()) {
+            runCatching {
+                MediaModerationClient.moderateImagesForCloudUpload(
+                    images = listOf(cleanB64),
+                    contextTag = "comment",
+                    text = rawText,
+                    idToken = token,
+                    uid = myUid,
+                    lang = lang,
+                    skipSessionCache = true,
+                    onStatus = onStatus
+                )
+            }.onFailure { return@withContext Result.failure(it) }
         }
 
         val cleanTargetCommentId = replyToCommentId.trim()
@@ -1536,6 +1606,7 @@ object SocialFeedService {
             return@withContext Result.failure(IllegalStateException(SocialProfileService.formatFsError(code, body, "Yorum gönderilemedi")))
         }
 
+        runCatching { SafetyAndModerationService.recordCommentCreated(context, post.postId, cleanText) }
         AnalyticsService.trackFeature("post_comment", if (effectiveParentId.isNotBlank()) "reply_$finalType" else finalType)
         val mediaFallback = if (finalType == "gif") "[GIF gönderdi]" else "[Fotoğraf gönderdi]"
         val cleanReplyTargetUid = replyToAuthorUid.trim()
@@ -2077,11 +2148,13 @@ object SocialFeedService {
 
     internal fun compressImageDataUrl(dataUrl: String, maxBytesChars: Int, maxSide: Int): String? {
         if (!dataUrl.startsWith("data:image/")) return null
-        if (dataUrl.startsWith("data:image/gif;") && dataUrl.length <= maxBytesChars) return dataUrl
-        if (dataUrl.length <= maxBytesChars) return dataUrl
+        if (dataUrl.startsWith("data:image/gif;")) {
+            return if (AnimatedGifGenerator.isSafeGifDataUrl(dataUrl, maxBytesChars)) dataUrl else null
+        }
         val comma = dataUrl.indexOf(',')
         if (comma <= 0) return null
         val bytes = runCatching { Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT) }.getOrNull() ?: return null
+        if (!SafetyAndModerationService.hasStrictSocialImageMagicBytes(bytes, allowGif = false)) return null
         val sourceBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         var scaledBmp: Bitmap? = null
         var lastW = -1
